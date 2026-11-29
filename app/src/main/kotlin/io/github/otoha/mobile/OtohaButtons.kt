@@ -1,26 +1,46 @@
 package io.github.otoha.mobile
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,4 +186,52 @@ internal fun OtohaAssistChip(onClick: () -> Unit, label: String, modifier: Modif
         modifier = modifier.then(press.modifier),
         interactionSource = press.interactionSource,
     )
+}
+
+/** Copies a work tag on long press and opens its filter on tap when available. */
+@Composable
+internal fun WorkTagChip(label: String, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    val clipboard = checkNotNull(LocalContext.current.getSystemService(ClipboardManager::class.java))
+    val copyTag = remember(clipboard, label) {
+        { clipboard.setPrimaryClip(ClipData.newPlainText("作品标签", label)) }
+    }
+    val copyActionLabel = "复制标签"
+    val press = rememberButtonPress()
+    val gestures = if (onClick == null) {
+        Modifier
+            .pointerInput(copyTag) { detectTapGestures(onLongPress = { copyTag() }) }
+            .semantics(mergeDescendants = true) {
+                onLongClick(label = copyActionLabel) {
+                    copyTag()
+                    true
+                }
+            }
+    } else {
+        Modifier.combinedClickable(
+            interactionSource = press.interactionSource,
+            indication = ripple(),
+            role = Role.Button,
+            onClick = onClick,
+            onLongClickLabel = copyActionLabel,
+            onLongClick = copyTag,
+        )
+    }
+    Surface(
+        modifier = modifier.then(press.modifier).minimumInteractiveComponentSize(),
+        shape = AssistChipDefaults.shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = AssistChipDefaults.assistChipBorder(enabled = true),
+    ) {
+        Box(
+            modifier = gestures
+                .heightIn(min = AssistChipDefaults.Height)
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+                ButtonLabel(label, maxLines = 1)
+            }
+        }
+    }
 }
