@@ -138,6 +138,7 @@ private const val PANEL_DURATION_MS = 280
 private const val PAGE_DURATION_MS = 220
 private const val PAGE_INITIAL_ALPHA = 0.65f
 private const val PLAYER_SHEET_HEIGHT_FRACTION = 0.9f
+private const val PLAYER_SEEK_STEP_MS = 5_000L
 private const val WORK_GRID_COLUMNS = 2
 private const val WORK_COVER_ASPECT_RATIO = 4f / 3f
 private val HeaderCoverWidth = 112.dp
@@ -1094,10 +1095,10 @@ private fun PlayerScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier = Modifier.padding(vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column {
+                Column(Modifier.padding(horizontal = 16.dp)) {
                     Slider(
                         value = if (dragging) slider else if (state.durationMs > 0)
                             (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f,
@@ -1127,6 +1128,12 @@ private fun PlayerScreen(
                     OtohaIconButton(onClick = player::previous, enabled = state.index > 0) {
                         Icon(painterResource(R.drawable.ic_player_previous), contentDescription = "上一曲")
                     }
+                    OtohaIconButton(
+                        onClick = { player.seekBy(-PLAYER_SEEK_STEP_MS) },
+                        enabled = state.connected && state.canSeek,
+                    ) {
+                        Icon(painterResource(R.drawable.ic_player_replay_5), contentDescription = "倒退 5 秒")
+                    }
                     val playPress = rememberButtonPress()
                     FilledIconButton(
                         onClick = player::toggle,
@@ -1139,11 +1146,20 @@ private fun PlayerScreen(
                             modifier = Modifier.size(30.dp),
                         )
                     }
+                    OtohaIconButton(
+                        onClick = { player.seekBy(PLAYER_SEEK_STEP_MS) },
+                        enabled = state.connected && state.canSeek,
+                    ) {
+                        Icon(painterResource(R.drawable.ic_player_forward_5), contentDescription = "快进 5 秒")
+                    }
                     OtohaIconButton(onClick = player::next, enabled = state.index < state.tracks.lastIndex) {
                         Icon(painterResource(R.drawable.ic_player_next), contentDescription = "下一曲")
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     PlayerOptionMenu(
                         label = "${state.speed.toString().removeSuffix(".0")}×",
                         description = "播放速度",

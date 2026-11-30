@@ -43,12 +43,21 @@ data class PlaybackUi(
     val recoveryStatus: RecoveryStatus = RecoveryStatus.NONE,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
+    val canSeek: Boolean = false,
     val speed: Float = 1f,
     val error: String? = null,
     val subtitleText: String = "",
     val subtitleError: String? = null,
     val subtitleLoading: Boolean = false,
 ) { val track: AudioTrack? get() = tracks.getOrNull(index) }
+
+/** Seeks relative to the current position within the active media item. */
+internal fun Player.seekBy(offsetMs: Long) {
+    if (!isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
+    val targetMs = (currentPosition + offsetMs).coerceAtLeast(0)
+    val durationMs = duration
+    seekTo(if (durationMs == C.TIME_UNSET) targetMs else targetMs.coerceAtMost(durationMs))
+}
 
 internal class ManualPlaybackRetry private constructor(
     val snapshot: PlaybackSnapshot,
@@ -191,6 +200,7 @@ class PlayerConnection(context: Context, private val store: AppStore) {
             recoveryStatus = recoveryStatus,
             positionMs = p.currentPosition.coerceAtLeast(0),
             durationMs = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: tracks.getOrNull(p.currentMediaItemIndex)?.durationMs ?: 0,
+            canSeek = p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
             speed = p.playbackParameters.speed,
             subtitleText = if (matchingSubtitle) SubtitleDisplay.textFor(subtitleCues, p.currentPosition) else "",
             subtitleError = if (matchingSubtitle) mutableState.value.subtitleError else null,
@@ -226,6 +236,10 @@ class PlayerConnection(context: Context, private val store: AppStore) {
     fun previous() { player?.seekToPreviousMediaItem() }
     fun next() { player?.seekToNextMediaItem() }
     fun seek(positionMs: Long) { player?.seekTo(positionMs.coerceAtLeast(0)) }
+    /** Skips within the active audio track without changing play intent. */
+    internal fun seekBy(offsetMs: Long) {
+        player?.seekBy(offsetMs)
+    }
     fun select(index: Int) { player?.seekToDefaultPosition(index) }
     fun speed(value: Float) { player?.setPlaybackSpeed(value) }
     fun pause() { player?.pause() }
