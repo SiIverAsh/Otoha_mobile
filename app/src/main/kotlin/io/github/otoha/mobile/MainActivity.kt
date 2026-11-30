@@ -964,8 +964,9 @@ private fun MiniPlayer(state: PlaybackUi, onOpenDetail: () -> Unit, onOpenPlayer
     }
 }
 
+/** Displays the active track, playback controls, and available track information. */
 @Composable
-private fun PlayerScreen(
+internal fun PlayerScreen(
     state: PlaybackUi,
     work: WorkSummary,
     player: PlayerConnection,
@@ -1057,7 +1058,6 @@ private fun PlayerScreen(
                 }
             }
         }
-        if (state.buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
         val manualRetry = state.recoveryStatus == RecoveryStatus.EXHAUSTED ||
             (state.recoveryStatus == RecoveryStatus.NONE && state.error != null)
         val statusText = state.recoveryStatus.message ?: state.error
@@ -1072,23 +1072,6 @@ private fun PlayerScreen(
                 enabled = state.connected && !retrying,
             )
         }
-        if (state.track?.subtitle != null) Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "实时字幕",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    SubtitleDisplay.content(state.subtitleText, state.subtitleLoading, state.subtitleError),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
-        }
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,
             shape = RoundedCornerShape(18.dp),
@@ -1098,26 +1081,37 @@ private fun PlayerScreen(
                 modifier = Modifier.padding(vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    Slider(
-                        value = if (dragging) slider else if (state.durationMs > 0)
-                            (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f,
-                        enabled = state.durationMs > 0,
-                        modifier = Modifier.semantics { contentDescription = "播放进度" },
-                        onValueChange = { dragging = true; slider = it },
-                        onValueChangeFinished = { player.seek((slider * state.durationMs).toLong()); dragging = false },
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            time(if (dragging) (slider * state.durationMs).toLong() else state.positionMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    Column {
+                        Slider(
+                            value = if (dragging) slider else if (state.durationMs > 0)
+                                (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f,
+                            enabled = state.durationMs > 0,
+                            modifier = Modifier.semantics { contentDescription = "播放进度" },
+                            onValueChange = { dragging = true; slider = it },
+                            onValueChangeFinished = {
+                                player.seek((slider * state.durationMs).toLong())
+                                dragging = false
+                            },
                         )
-                        Text(
-                            time(state.durationMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                time(if (dragging) (slider * state.durationMs).toLong() else state.positionMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                time(state.durationMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    // Seeking can briefly buffer, so draw the indicator over the timeline.
+                    if (state.buffering) {
+                        Box(Modifier.matchParentSize()) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
                     }
                 }
                 Row(
@@ -1179,6 +1173,24 @@ private fun PlayerScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
+        }
+        // Cue length can change mid-track without moving the playback controls.
+        if (state.track?.subtitle != null) Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "实时字幕",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    SubtitleDisplay.content(state.subtitleText, state.subtitleLoading, state.subtitleError),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
             }
         }
         AudioInfoCard(work = work, state = state, onFacet = onFacet)
