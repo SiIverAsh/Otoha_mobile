@@ -301,9 +301,23 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
                             ) {
                                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("接着听", style = MaterialTheme.typography.titleMedium)
-                                    Text(snapshot.work.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text("${snapshot.tracks.getOrNull(snapshot.index)?.title.orEmpty()} · ${time(snapshot.positionMs)}",
-                                        style = MaterialTheme.typography.bodySmall)
+                                    ScrollingTitle(snapshot.work.title)
+                                    val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
+                                        ?.takeIf(String::isNotBlank)
+                                    val position = time(snapshot.positionMs)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (trackTitle != null) {
+                                            ScrollingTitle(
+                                                trackTitle,
+                                                Modifier.weight(1f, fill = false),
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                        Text(
+                                            if (trackTitle == null) position else "· $position",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
                                     OtohaButton(
                                         enabled = playback.connected && !state.restoring,
                                         onClick = { vm.restore(snapshot); playerOpen = true },
@@ -629,13 +643,7 @@ private fun WorkCard(work: WorkSummary, onClick: () -> Unit) {
     ) {
         Cover(work, Modifier.fillMaxWidth().aspectRatio(WORK_COVER_ASPECT_RATIO))
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                work.title,
-                style = MaterialTheme.typography.titleSmall,
-                minLines = 2,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            ScrollingTitle(work.title, style = MaterialTheme.typography.titleSmall)
             val credit = listOf(work.workNumber, work.circle).filter(String::isNotBlank).joinToString(" · ")
             if (credit.isNotEmpty()) {
                 Text(
@@ -722,7 +730,11 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
             WorkCoverHeader(detail.summary) {
                 Text(detail.summary.workNumber, style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary)
-                Text(detail.summary.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                ScrollingTitle(
+                    detail.summary.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 val circle = detail.summary.facets.firstOrNull { it.kind == FacetKind.CIRCLE }
                 if (circle != null) OtohaAssistChip(onClick = { onFacet(circle) }, label = circle.name)
                 else Text(detail.summary.circle, style = MaterialTheme.typography.titleSmall)
@@ -760,10 +772,14 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
             }
             if (!hasSingleChapterQueue) {
                 item(key = "folder:$directory") {
-                    Text(sourceTitle ?: directory.joinToString(" / ").ifBlank { "作品音轨" },
-                        Modifier.padding(top = 10.dp).semantics { heading() },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary)
+                    val heading = Modifier.padding(top = 10.dp).semantics { heading() }
+                    val style = MaterialTheme.typography.labelLarge
+                    val color = MaterialTheme.colorScheme.primary
+                    if (sourceTitle != null) {
+                        ScrollingTitle(sourceTitle, heading, style = style, color = color)
+                    } else {
+                        Text(directory.joinToString(" / ").ifBlank { "作品音轨" }, heading, style = style, color = color)
+                    }
                 }
             }
             items(tracks, key = { "track:${it.id}" }) { track ->
@@ -780,7 +796,7 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             val trackTitle = if (track.clipStartMs == null && track.title == sourceTitle) "整轨播放"
                                 else track.title
-                            Text(trackTitle, style = MaterialTheme.typography.bodyMedium)
+                            ScrollingTitle(trackTitle, style = MaterialTheme.typography.bodyMedium)
                             Text(listOfNotNull(track.durationMs.takeIf { it > 0 }?.let(::time),
                                 if (track.isHls) "HLS" else null,
                                 track.chapters.takeIf { it.isNotEmpty() }?.let { "${it.size} 个章节" })
@@ -947,8 +963,7 @@ private fun MiniPlayer(state: PlaybackUi, onOpenDetail: () -> Unit, onOpenPlayer
         Column {
             Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(state.track?.title.orEmpty(), style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ScrollingTitle(state.track?.title.orEmpty(), style = MaterialTheme.typography.titleSmall)
                     Text(state.recoveryStatus.message ?: if (state.buffering) "正在缓冲…" else state.work?.circle.orEmpty(),
                         style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
@@ -1019,20 +1034,16 @@ internal fun PlayerScreen(
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
+            ScrollingTitle(
                 state.track?.title.orEmpty().ifBlank { work.title },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
             if (state.track?.title?.isNotBlank() == true) {
-                Text(
+                ScrollingTitle(
                     work.title,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             val credit = listOfNotNull(
@@ -1249,11 +1260,9 @@ internal fun PlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text("${index + 1}", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                    Text(
+                    ScrollingTitle(
                         track.title,
                         Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                         color = if (isCurrent) colors.primary else colors.onSurface,
                         style = MaterialTheme.typography.bodyMedium,
                     )
