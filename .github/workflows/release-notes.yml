@@ -55,11 +55,11 @@ jobs:
               return result.stdout;
             };
             const previous = (await runHelper(['previous-tag', ref], earlierTags.join('\n'))).trim();
-            const {data: latest, headers} = await github.rest.repos.getRelease({owner, repo, release_id: target.id});
+            const {data: latest} = await github.rest.repos.getRelease({owner, repo, release_id: target.id});
             const body = latest.body ?? '';
             const updated = await runHelper(['render', ref, previous], body);
             if (updated !== body) {
               await github.rest.repos.updateRelease({
-                owner, repo, release_id: target.id, body: updated, headers: {'if-match': headers.etag},
+                owner, repo, release_id: target.id, body: updated,
               });
             }
