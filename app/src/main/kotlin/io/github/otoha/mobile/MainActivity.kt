@@ -515,6 +515,13 @@ private fun CatalogScreen(
                 RecommendationStrip(recommendations, onOpen)
             }
         }
+        item(key = "catalog-work-list", span = { GridItemSpan(maxLineSpan) }) {
+            Text(
+                "作品列表",
+                modifier = Modifier.padding(top = 6.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
     }
 }
 
