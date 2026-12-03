@@ -1,10 +1,13 @@
 package io.github.otoha.mobile
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.AtomicFile
+import android.util.Log
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.WorkSummary
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
@@ -22,10 +25,11 @@ data class PersonalData(
     val showRestricted: Boolean = false,
     val asmrOneApiBaseUrl: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val listeningTimeMs: Long = 0L,
 )
 
 /** A small versioned, atomically replaced private store. Media bytes are never persisted. */
-class AppStore(context: Context) {
+class AppStore(context: Context, private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime) {
     private val file = AtomicFile(File(context.filesDir, "personal-data.json"))
     private val mutableData = MutableStateFlow(read())
     val data = mutableData.asStateFlow()
@@ -34,6 +38,8 @@ class AppStore(context: Context) {
     private val mutableSleepTimer = MutableStateFlow<SleepTimer>(SleepTimer.Off)
     internal val sleepTimer = mutableSleepTimer.asStateFlow()
     private val recording = RecordingPolicy()
+    private var listeningSinceMs: Long? = null
+    private var unsavedListeningMs = 0L
 
     private fun read(): PersonalData = runCatching {
         file.openRead().bufferedReader().use { appJson.decodeFromString<PersonalData>(it.readText()) }
@@ -68,11 +74,16 @@ class AppStore(context: Context) {
     fun setIncognito(value: Boolean) {
         recording.setIncognito(value)
         mutableIncognito.value = value
+        if (value) finishListening()
     }
     @Synchronized
-    fun beginPlayback(): String = recording.beginPlayback()
+    fun beginPlayback(): String {
+        finishListening()
+        return recording.beginPlayback()
+    }
     @Synchronized
-    fun continuePlayback(previousToken: String?): String? = recording.replacePlayback(previousToken)
+    fun continuePlayback(previousToken: String?): String? =
+        recording.replacePlayback(previousToken)?.also { finishListening() }
     internal fun setSleepTimer(timer: SleepTimer) {
         mutableSleepTimer.value = timer
     }
@@ -80,16 +91,42 @@ class AppStore(context: Context) {
     internal fun clearSleepTimer(timer: SleepTimer): Boolean =
         mutableSleepTimer.compareAndSet(timer, SleepTimer.Off)
 
+    /** Records elapsed playback time and the resume position in the same checkpoint. */
     @Synchronized
-    fun savePlayback(snapshot: PlaybackSnapshot, queueToken: String?) {
-        if (!recording.canRecord(queueToken)) return
-        update { data -> data.copy(snapshot = snapshot,
-            recent = (listOf(snapshot.work) + data.recent.filterNot { it.ref.key == snapshot.work.ref.key }).take(100)) }
+    fun savePlayback(snapshot: PlaybackSnapshot?, queueToken: String?, isPlaying: Boolean) {
+        val canRecord = recording.canRecord(queueToken)
+        writeCheckpoint(snapshot.takeIf { canRecord }, isPlaying = isPlaying && canRecord)
+    }
+
+    private fun finishListening() = writeCheckpoint(snapshot = null, isPlaying = false)
+
+    private fun writeCheckpoint(snapshot: PlaybackSnapshot?, isPlaying: Boolean) {
+        val nowMs = elapsedRealtime()
+        listeningSinceMs?.let { unsavedListeningMs += nowMs - it }
+        listeningSinceMs = nowMs.takeIf { isPlaying }
+        if (unsavedListeningMs == 0L && snapshot == null) return
+
+        try {
+            update { data ->
+                val totalMs = data.listeningTimeMs + unsavedListeningMs
+                if (snapshot == null) data.copy(listeningTimeMs = totalMs)
+                else data.copy(
+                    listeningTimeMs = totalMs,
+                    snapshot = snapshot,
+                    recent = (listOf(snapshot.work) + data.recent.filterNot { it.ref.key == snapshot.work.ref.key }).take(100),
+                )
+            }
+            unsavedListeningMs = 0L
+        } catch (error: IOException) {
+            Log.e("AppStore", "Could not save the playback checkpoint", error)
+        }
     }
 
     @Synchronized
     fun clearHistory() {
         recording.revoke()
-        update { it.copy(snapshot = null, recent = emptyList()) }
+        listeningSinceMs = null
+        unsavedListeningMs = 0L
+        update { it.copy(snapshot = null, recent = emptyList(), listeningTimeMs = 0L) }
     }
 }

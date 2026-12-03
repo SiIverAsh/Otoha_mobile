@@ -31,6 +31,13 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class PlayerInfoTest {
     @Test
+    fun listeningDurationKeepsTotalHoursAcrossDays() {
+        assertEquals("0:00", PlayerInfo.formatDuration(0L))
+        assertEquals("0:59", PlayerInfo.formatDuration(59_999L))
+        assertEquals("25:01:02", PlayerInfo.formatDuration(90_062_000L))
+    }
+
+    @Test
     fun formatLabelDetectsHlsAndExtensions() {
         val hls = AudioTrack("1", "Track 1", "https://cdn.example/a.m3u8", isHls = true)
         val mp3 = AudioTrack("2", "01_intro.mp3", "https://cdn.example/audio")

@@ -302,6 +302,10 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
                 tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible), "开始播放后会在这里留下记录",
                     recentGridState, vm::open,
                     leading = {
+                        Text(
+                            "累计收听时长 · ${time(personal.listeningTimeMs)}",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         personal.snapshot?.takeIf { vm.visible(it.work) }?.let { snapshot ->
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
@@ -847,7 +851,9 @@ private fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
     leading: (@Composable () -> Unit)? = null) {
     WorkGrid(gridState) {
         fullWidthItem { Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold) }
-        if (leading != null) fullWidthItem { leading() }
+        if (leading != null) fullWidthItem {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { leading() }
+        }
         items(works, key = { it.ref.key }) { work -> WorkCard(work) { onOpen(work) } }
         if (works.isEmpty()) fullWidthItem { EmptyState(empty) }
     }
@@ -900,7 +906,7 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
         HorizontalDivider()
         SettingSwitch("显示受限和未分级作品", "同时作用于浏览、收藏、最近收听与恢复入口", restricted, onRestricted)
         HorizontalDivider()
-        SettingSwitch("无痕聆听", "不保存个人收听历史和进度；退出后重新选曲才恢复记录。封面缓存单独管理。", incognito, onIncognito)
+        SettingSwitch("无痕聆听", "暂停记录收听历史、时长和进度。关闭后重新选曲才恢复记录。封面缓存单独管理。", incognito, onIncognito)
         HorizontalDivider()
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("ASMR.one 网络镜像", style = MaterialTheme.typography.titleMedium)
@@ -931,9 +937,9 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
         HorizontalDivider()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("个人数据", style = MaterialTheme.typography.titleMedium)
-            Text("收藏、最近收听和续播位置仅保存在这台设备上。", style = MaterialTheme.typography.bodyMedium,
+            Text("收藏、最近收听、累计收听时长和续播位置仅保存在这台设备上。", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.secondary)
-            OtohaOutlinedButton(onClick = { clearOpen = true }, label = "清除历史与续播位置")
+            OtohaOutlinedButton(onClick = { clearOpen = true }, label = "清除收听记录")
         }
         HorizontalDivider()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -961,7 +967,7 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
             color = MaterialTheme.colorScheme.secondary)
     }
     if (clearOpen) AlertDialog(onDismissRequest = { clearOpen = false }, title = { Text("清除收听记录？") },
-        text = { Text("最近收听与续播位置会被清除，收藏会保留。") },
+        text = { Text("最近收听与续播位置会被清除，累计收听时长也会归零。收藏会保留。") },
         confirmButton = { OtohaTextButton(onClick = { onClear(); clearOpen = false }, label = "清除") },
         dismissButton = { OtohaTextButton(onClick = { clearOpen = false }, label = "取消") })
 }

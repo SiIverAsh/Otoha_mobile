@@ -8,10 +8,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -27,8 +27,9 @@ import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.requestHeaders
-import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.SerializationException
+import okhttp3.OkHttpClient
 
 private const val WORK_EXTRA = "otoha.work"
 private const val TRACK_EXTRA = "otoha.track"
@@ -67,7 +68,8 @@ class PlaybackService : MediaSessionService() {
     private val checkpoint = object : Runnable {
         override fun run() {
             sleepController.checkCountdown(SystemClock.elapsedRealtime())
-            if (session?.player?.isPlaying == true) saveCheckpoint()
+            val player = session?.player
+            if (player?.isPlaying == true) saveCheckpoint(player)
             handler.postDelayed(this, 5_000)
         }
     }
@@ -80,11 +82,14 @@ class PlaybackService : MediaSessionService() {
             setHandleAudioBecomingNoisy(true)
             setWakeMode(C.WAKE_MODE_NETWORK)
             addListener(object : Player.Listener {
-                override fun onIsPlayingChanged(isPlaying: Boolean) { saveCheckpoint() }
-                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { saveCheckpoint() }
-                override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,
-                    newPosition: Player.PositionInfo, reason: Int) { saveCheckpoint() }
-                override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) { saveCheckpoint() }
+                override fun onEvents(player: Player, events: Player.Events) {
+                    if (session == null) return
+                    val checkpointChanged = events.containsAny(
+                        Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
+                    )
+                    if (checkpointChanged) saveCheckpoint(player)
+                }
             })
         }
         val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
@@ -123,12 +128,15 @@ class PlaybackService : MediaSessionService() {
         return detail
     }
 
-    private fun saveCheckpoint() {
-        val player = session?.player ?: return
-        runCatching {
-            store.savePlayback(player.playbackSnapshot() ?: return,
-                player.currentMediaItem?.mediaMetadata?.extras?.getString(RECORDING_TOKEN_EXTRA))
+    private fun saveCheckpoint(player: Player, isPlaying: Boolean = player.isPlaying) {
+        val snapshot = try {
+            player.playbackSnapshot()
+        } catch (_: SerializationException) {
+            Log.w("PlaybackService", "Could not decode the queue for the playback checkpoint")
+            null
         }
+        val token = player.currentMediaItem?.mediaMetadata?.extras?.getString(RECORDING_TOKEN_EXTRA)
+        store.savePlayback(snapshot, token, isPlaying = isPlaying)
     }
 
     override fun onDestroy() {
@@ -137,9 +145,12 @@ class PlaybackService : MediaSessionService() {
         sleepController.close()
         handler.removeCallbacks(checkpoint)
         store.setSleepTimer(SleepTimer.Off)
-        saveCheckpoint()
-        session?.run { player.release(); release() }
-        session = null
+        session?.run {
+            saveCheckpoint(player, isPlaying = false)
+            session = null
+            player.release()
+            release()
+        }
         super.onDestroy()
     }
 }
