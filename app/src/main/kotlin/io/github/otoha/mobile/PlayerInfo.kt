@@ -54,6 +54,8 @@ internal object PlayerInfo {
 
     fun ratingLabel(rating: ContentRating): String? = when (rating) {
         ContentRating.GENERAL -> "全年龄"
+        ContentRating.R15 -> "R15"
+        ContentRating.R18 -> "R18"
         ContentRating.RESTRICTED -> "受限"
         ContentRating.UNKNOWN -> null
     }

@@ -107,11 +107,12 @@ object AsmrOneParser {
             numericId?.let { "RJ" + it.toString().padStart(if (it < 1_000_000) 6 else 8, '0') }.orEmpty()
         }
         val category = item.string("age_category_string").trim().lowercase()
-        // Missing age data remains UNKNOWN; a false/missing nsfw flag alone is not proof of all-ages content.
         val rating = when {
-            category in setOf("adult", "r18", "r15") -> ContentRating.RESTRICTED
+            category == "r15" -> ContentRating.R15
+            category == "adult" || category == "r18" -> ContentRating.R18
+            // The NSFW flag has no specific age threshold.
             item["nsfw"].booleanValue() == true -> ContentRating.RESTRICTED
-            category in setOf("general", "all_ages") -> ContentRating.GENERAL
+            category == "general" || category == "all_ages" -> ContentRating.GENERAL
             else -> ContentRating.UNKNOWN
         }
         val circleObject = item["circle"] as? JsonObject

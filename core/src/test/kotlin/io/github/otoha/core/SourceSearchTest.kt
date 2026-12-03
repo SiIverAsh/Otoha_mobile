@@ -14,7 +14,10 @@ class SourceSearchTest {
         var requested = ""
         val client = AsmrOneClient(mirrors = listOf("https://example.test"), request = { url, _ ->
             requested = url
-            """{"works":[{"id":123456,"title":"Test work","nsfw":false}],"pagination":{"currentPage":2,"pageSize":30,"totalCount":61}}"""
+            """{
+                "works":[{"id":123456,"title":"Test work","age_category_string":"r15"}],
+                "pagination":{"currentPage":2,"pageSize":30,"totalCount":61}
+            }""".trimIndent()
         })
         val keyword = "耳かき A/B + C?x=#"
         val page = client.search("  $keyword  ", 2)
@@ -25,6 +28,7 @@ class SourceSearchTest {
         assertTrue(uri.rawQuery.contains("page=2"))
         assertEquals(2, page.page)
         assertEquals("Test work", page.works.single().title)
+        assertEquals(ContentRating.R15, page.works.single().rating)
         assertTrue(page.hasMore)
     }
 
@@ -55,10 +59,11 @@ class SourceSearchTest {
         val second = client.search(keyword, 2)
         assertEquals(listOf("/", "/page/2/"), requests.map { it.path })
         assertTrue(requests.all { URLDecoder.decode(it.rawQuery, "UTF-8") == "s=$keyword" })
-        assertEquals(listOf(ContentRating.GENERAL, ContentRating.RESTRICTED), first.works.map { it.rating })
+        assertEquals(listOf(ContentRating.GENERAL, ContentRating.R18), first.works.map { it.rating })
         assertTrue(first.hasMore)
         assertEquals(2, second.page)
         assertEquals("RJ777777", second.works.single().workNumber)
+        assertEquals(ContentRating.R18, second.works.single().rating)
         assertFalse(second.hasMore)
     }
 

@@ -26,8 +26,27 @@ class AsmrOneParserTest {
         assertEquals("https://images.example/cover.jpg", first.coverUrl)
         assertEquals(listOf("Voice"), first.actors)
         assertEquals(listOf("掏耳"), first.tags)
-        assertEquals(listOf(ContentRating.GENERAL, ContentRating.UNKNOWN, ContentRating.RESTRICTED, ContentRating.RESTRICTED), page.works.map { it.rating })
+        assertEquals(
+            listOf(ContentRating.GENERAL, ContentRating.UNKNOWN, ContentRating.RESTRICTED, ContentRating.R15),
+            page.works.map { it.rating },
+        )
         assertFalse(AsmrOneParser.catalog("""{"works":[],"pagination":{"currentPage":3,"pageSize":4,"totalCount":9}}""", 3).hasMore)
+    }
+
+    @Test fun workKeepsExactAgeRatingsAndDistinguishesCoarseMetadata() {
+        val cases = mapOf(
+            "\"age_category_string\":\" all_ages \"" to ContentRating.GENERAL,
+            "\"age_category_string\":\" R15 \",\"nsfw\":true" to ContentRating.R15,
+            "\"age_category_string\":\"adult\"" to ContentRating.R18,
+            "\"age_category_string\":\"r18\"" to ContentRating.R18,
+            "\"nsfw\":true" to ContentRating.RESTRICTED,
+            "\"nsfw\":false" to ContentRating.UNKNOWN,
+        )
+        for ((metadata, expectedRating) in cases) {
+            val work = AsmrOneParser.work("""{"id":123,"title":"Work",$metadata}""")
+            assertEquals(metadata, expectedRating, work.rating)
+        }
+        assertEquals(ContentRating.UNKNOWN, AsmrOneParser.work("""{"id":123,"title":"Work"}""").rating)
     }
 
     @Test fun tracksKeepDirectoryBoundariesSiblingSubtitlesAndStableIds() {

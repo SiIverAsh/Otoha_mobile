@@ -310,6 +310,7 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
                                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("接着听", style = MaterialTheme.typography.titleMedium)
                                     ScrollingTitle(snapshot.work.title)
+                                    WorkRatingBadge(snapshot.work.rating)
                                     val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
                                         ?.takeIf(String::isNotBlank)
                                     val position = time(snapshot.positionMs)
@@ -640,7 +641,7 @@ private fun PageLoadStatus(request: CatalogUi.Request, onPage: (Int) -> Unit) {
 }
 
 @Composable
-private fun WorkCard(work: WorkSummary, onClick: () -> Unit) {
+internal fun WorkCard(work: WorkSummary, onClick: () -> Unit) {
     val press = rememberButtonPress()
     Card(
         onClick = onClick,
@@ -652,6 +653,7 @@ private fun WorkCard(work: WorkSummary, onClick: () -> Unit) {
         Cover(work, Modifier.fillMaxWidth().aspectRatio(WORK_COVER_ASPECT_RATIO))
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             ScrollingTitle(work.title, style = MaterialTheme.typography.titleSmall)
+            WorkRatingBadge(work.rating)
             val credit = listOf(work.workNumber, work.circle).filter(String::isNotBlank).joinToString(" · ")
             if (credit.isNotEmpty()) {
                 Text(
@@ -743,6 +745,7 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
+                WorkRatingBadge(detail.summary.rating)
                 val circle = detail.summary.facets.firstOrNull { it.kind == FacetKind.CIRCLE }
                 if (circle != null) {
                     WorkFacetChip(label = circle.name, useCopyMenu = true, onClick = { onFacet(circle) })
@@ -1321,6 +1324,16 @@ private fun PlayerBadge(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+@Composable
+private fun WorkRatingBadge(rating: ContentRating) {
+    val label = PlayerInfo.ratingLabel(rating) ?: return
+    PlayerBadge(
+        text = label,
+        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    )
 }
 
 @Composable

@@ -62,7 +62,7 @@ class Asmr18FacetTest {
         val page = Asmr18Parser.parseFacetCatalog(actor, 2, archive)
         assertEquals(2, page.page)
         assertEquals(3, page.works.size)
-        assertEquals(listOf(ContentRating.GENERAL, ContentRating.RESTRICTED, ContentRating.RESTRICTED), page.works.map { it.rating })
+        assertEquals(listOf(ContentRating.GENERAL, ContentRating.R18, ContentRating.R18), page.works.map { it.rating })
         assertEquals("General work", page.works.first().title)
         assertTrue(page.hasMore)
         // An archive membership does not supply the other tags/actors/circle of its cards.

@@ -5,8 +5,16 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class SourceId { ASMR_ONE, ASMR18 }
 
+/** The age classification available for a work. */
 @Serializable
-enum class ContentRating { GENERAL, RESTRICTED, UNKNOWN }
+enum class ContentRating {
+    GENERAL,
+    R15,
+    R18,
+    // Also used by saved works from versions that grouped R15 and R18.
+    RESTRICTED,
+    UNKNOWN,
+}
 
 @Serializable
 enum class FacetKind { TAG, ACTOR, CIRCLE }

@@ -79,15 +79,19 @@ class CatalogSelectionTest {
         assertFalse(gate.accepts(newA, a, 1))
     }
 
-    @Test fun `safe display counts hidden adult and unknown items without misreporting no upstream data`() {
-        val works = ContentRating.entries.mapIndexed { index, rating ->
-            WorkSummary(WorkRef(SourceId.ASMR18, "$index"), "作品$index", rating = rating)
+    @Test fun `safe display only shows all ages and counts every hidden rating`() {
+        val ratings = listOf(
+            ContentRating.GENERAL, ContentRating.R15, ContentRating.R18,
+            ContentRating.RESTRICTED, ContentRating.UNKNOWN,
+        )
+        val works = ratings.mapIndexed { index, rating ->
+            WorkSummary(WorkRef(SourceId.ASMR_ONE, "$index"), "作品$index", rating = rating)
         }
-        val safe = CatalogVisibility.from(works, false)
-        assertEquals(3, safe.loadedCount)
-        assertEquals(2, safe.hiddenCount)
+        val safe = CatalogVisibility.from(works, showRestricted = false)
+        assertEquals(5, safe.loadedCount)
+        assertEquals(4, safe.hiddenCount)
         assertEquals(listOf(ContentRating.GENERAL), safe.visible.map { it.rating })
-        val all = CatalogVisibility.from(works, true)
+        val all = CatalogVisibility.from(works, showRestricted = true)
         assertEquals(works, all.visible)
         assertEquals(0, all.hiddenCount)
     }
@@ -107,7 +111,7 @@ class CatalogSelectionTest {
     }
 
     @Test fun `search source reports loading failed empty and filtered pages distinctly`() {
-        val hiddenWork = WorkSummary(WorkRef(SourceId.ASMR_ONE, "1"), "作品", rating = ContentRating.RESTRICTED)
+        val hiddenWork = WorkSummary(WorkRef(SourceId.ASMR_ONE, "1"), "作品", rating = ContentRating.R15)
         val firstPage = CatalogUi(page = 1)
         assertEquals(null, CatalogUi().searchStatus(false))
         assertEquals("搜索中", CatalogUi(request = CatalogUi.Request(1)).searchStatus(false))

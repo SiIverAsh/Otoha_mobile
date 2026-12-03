@@ -78,7 +78,7 @@ class Asmr18ParserTest {
             <a data-value="NaN">Bad</a><a data-value="-10">Bad</a><a data-value="Infinity">Bad</a></div></div>
         """.trimIndent()
         val work = Asmr18Parser.parseWork("https://asmr18.fans/boys/rj123456/", html)
-        assertEquals(ContentRating.RESTRICTED, work.summary.rating)
+        assertEquals(ContentRating.R18, work.summary.rating)
         assertEquals(2, work.tracks.size)
         assertEquals("SEあり", work.tracks[0].title)
         assertEquals("SEなし", work.tracks[1].title)
@@ -131,6 +131,8 @@ class Asmr18ParserTest {
         assertTrue(page.works.all { it.rating == ContentRating.GENERAL })
         assertTrue(page.hasMore)
         assertEquals(SourceId.ASMR18, page.works.first().ref.source)
+        val adultWork = Asmr18Parser.parseCatalog("boys", 1, html).works.single()
+        assertEquals(ContentRating.R18, adultWork.rating)
     }
 
     @Test fun distinguishesChallengeChangedMarkupAndExplicitEmptyCatalog() {

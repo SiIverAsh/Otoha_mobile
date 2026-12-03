@@ -252,7 +252,8 @@ object Asmr18Parser {
             Chapter(title, startMs)
         }
 
-    private fun rating(category: String) = if (category == "allages") ContentRating.GENERAL else ContentRating.RESTRICTED
+    private fun rating(category: String): ContentRating =
+        if (category == "allages") ContentRating.GENERAL else ContentRating.R18
 
     private fun imageUrl(image: Element): String = sequenceOf("data-src", "data-lazy-src", "src")
         .map { image.absUrl(it) }.firstOrNull { it.startsWith("https://") }.orEmpty()
