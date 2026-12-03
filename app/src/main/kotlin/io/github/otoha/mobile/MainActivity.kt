@@ -675,8 +675,21 @@ private fun WorkCard(work: WorkSummary, onClick: () -> Unit) {
     }
 }
 
+/** Builds the artwork request with the headers required by the work's source. */
 @Composable
-private fun Cover(work: WorkSummary, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
+internal fun rememberCoverRequest(work: WorkSummary): ImageRequest {
+    val context = LocalContext.current
+    return remember(context, work.ref.source, work.coverUrl) {
+        ImageRequest.Builder(context)
+            .data(work.coverUrl)
+            .apply { work.ref.source.requestHeaders().forEach { (name, value) -> addHeader(name, value) } }
+            .build()
+    }
+}
+
+/** Displays a work's artwork with a musical note as its placeholder. */
+@Composable
+internal fun Cover(work: WorkSummary, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
     Box(
         modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),
         contentAlignment = Alignment.Center,
@@ -688,15 +701,8 @@ private fun Cover(work: WorkSummary, modifier: Modifier = Modifier, contentScale
             color = MaterialTheme.colorScheme.primary,
         )
         if (work.coverUrl.isNotBlank()) {
-            val context = LocalContext.current
-            val request = remember(context, work.ref.source, work.coverUrl) {
-                ImageRequest.Builder(context)
-                    .data(work.coverUrl)
-                    .apply { work.ref.source.requestHeaders().forEach { (name, value) -> addHeader(name, value) } }
-                    .build()
-            }
             AsyncImage(
-                model = request,
+                model = rememberCoverRequest(work),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
@@ -1026,20 +1032,13 @@ internal fun PlayerScreen(
             OtohaTextButton(onClick = onFavorite, label = if (favorite) "♥ 已收藏" else "♡ 收藏")
             OtohaTextButton(onClick = onOpenDetail, label = "作品详情 ›")
         }
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Cover(
-                work = work,
-                modifier = Modifier
-                    .widthIn(max = 280.dp)
-                    .fillMaxWidth()
-                    .aspectRatio(WORK_COVER_ASPECT_RATIO)
-                    .clip(RoundedCornerShape(18.dp))
-                    .semantics {
-                        role = Role.Image
-                        contentDescription = if (work.coverUrl.isBlank()) "暂无作品封面" else "作品封面"
-                    },
-                contentScale = ContentScale.Fit,
-            )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PlayerRecord(work = work, isPlaying = state.connected && state.isPlaying)
+            PlayerLevelMeter(audioLevel = player.audioLevel, modifier = Modifier.width(132.dp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             ScrollingTitle(

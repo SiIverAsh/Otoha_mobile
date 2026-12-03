@@ -1,14 +1,22 @@
 package io.github.otoha.mobile
 
 import android.app.Application
+import android.content.Context
 import io.github.otoha.core.Asmr18Client
 import io.github.otoha.core.AsmrOneClient
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceHttp
 import io.github.otoha.core.SourceId
 
+/** Gets the process owner shared by the playback service and its UI connection. */
+internal val Context.otohaApplication: OtohaApplication
+    get() = checkNotNull(applicationContext as? OtohaApplication) {
+        "Playback requires OtohaApplication as the application context"
+    }
+
 class OtohaApplication : Application() {
     val store by lazy { AppStore(this) }
+    internal val audioMeter = PlaybackAudioMeter()
     internal val crashReports by lazy { CrashReports(this) }
     private val http by lazy { SourceHttp() }
     private val defaultAsmrOne by lazy { AsmrOneClient(http) }
