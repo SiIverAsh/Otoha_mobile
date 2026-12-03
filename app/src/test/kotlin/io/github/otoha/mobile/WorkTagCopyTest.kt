@@ -6,11 +6,13 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -41,23 +43,86 @@ import java.time.Duration
 @LooperMode(LooperMode.Mode.PAUSED)
 class WorkTagCopyTest {
     private val tag = FacetValue(SourceId.ASMR_ONE, FacetKind.TAG, "1", "雨音 · 助眠")
+    private val voiceActor = FacetValue(SourceId.ASMR_ONE, FacetKind.ACTOR, "2", "春野 夕")
+    private val circle = FacetValue(SourceId.ASMR_ONE, FacetKind.CIRCLE, "3", "月灯工房")
     private val work = WorkSummary(
         ref = WorkRef(SourceId.ASMR_ONE, "123456"),
         title = "雨夜",
         tags = listOf(tag.name),
         facets = listOf(tag),
     )
+    private val creditedWork = work.copy(actors = listOf(voiceActor.name), circle = circle.name)
 
     @Test
-    fun detailTagLongPressCopiesTheLabelAndTapStillFilters() {
+    fun detailVoiceActorLongPressOffersToCopyAndShortTapFilters() {
+        assertDetailFacetCopiesAndFilters(voiceActor)
+    }
+
+    @Test
+    fun detailCircleLongPressOffersToCopyAndShortTapFilters() {
+        assertDetailFacetCopiesAndFilters(circle)
+    }
+
+    @Test
+    fun detailVoiceActorWithoutFilterMetadataCanStillBeCopied() {
+        assertPlainDetailLabelCopies(voiceActor.name)
+    }
+
+    @Test
+    fun detailCircleWithoutFilterMetadataCanStillBeCopied() {
+        assertPlainDetailLabelCopies(circle.name)
+    }
+
+    @Test
+    fun detailAlsoCopiesNamesMissingFromPartialFilterMetadata() {
+        val plainActor = "夏目 由"
+        val plainTag = "環境音"
+        val partialWork = creditedWork.copy(
+            actors = listOf(voiceActor.name, plainActor),
+            tags = listOf(tag.name, plainTag),
+            facets = listOf(tag, voiceActor),
+        )
+
+        assertPlainDetailLabelCopies(plainActor, partialWork)
+        assertPlainDetailLabelCopies(plainTag, partialWork)
+    }
+
+    private fun assertDetailFacetCopiesAndFilters(facet: FacetValue) {
+        val detail = WorkDetail(creditedWork.copy(facets = listOf(tag, voiceActor, circle)), emptyList())
+        var selected: FacetValue? = null
+        inspectTag(
+            content = { DetailScreen(detail, false, true, {}, { selected = it }, {}) },
+            shownLabel = facet.name,
+        ) { node, clipboard, view, frames ->
+            assertDetailCopyAction(node, clipboard, view, frames, facet.name)
+            assertNull(selected)
+
+            touch(node, view, Duration.ZERO)
+            assertEquals(facet, selected)
+        }
+    }
+
+    private fun assertPlainDetailLabelCopies(label: String, summary: WorkSummary = creditedWork) {
+        val detail = WorkDetail(summary, emptyList())
+        inspectTag(
+            content = { DetailScreen(detail, false, true, {}, {}, {}) },
+            shownLabel = label,
+        ) { node, clipboard, view, frames ->
+            assertDetailCopyAction(node, clipboard, view, frames, label)
+            assertNull(node.config.getOrNull(SemanticsActions.OnClick))
+        }
+    }
+
+    @Test
+    fun detailTagLongPressOffersToCopyAndShortTapFilters() {
         var selected: FacetValue? = null
         inspectTag({
             DetailScreen(WorkDetail(work, emptyList()), false, true, {}, { selected = it }, {})
-        }) { node, clipboard, view ->
-            longPress(node, view)
-            assertEquals(tag.name, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        }) { node, clipboard, view, frames ->
+            assertDetailCopyAction(node, clipboard, view, frames, tag.name)
             assertNull(selected)
-            assertTrue(checkNotNull(node.config[SemanticsActions.OnClick].action)())
+
+            touch(node, view, Duration.ZERO)
             assertEquals(tag, selected)
         }
     }
@@ -67,7 +132,7 @@ class WorkTagCopyTest {
         var selected: FacetValue? = null
         inspectTag({
             AudioInfoCard(work, PlaybackUi(), onFacet = { selected = it })
-        }) { node, clipboard, _ ->
+        }) { node, clipboard, _, _ ->
             assertCopied(node, clipboard)
             assertNull(selected)
             assertTrue(checkNotNull(node.config[SemanticsActions.OnClick].action)())
@@ -80,18 +145,49 @@ class WorkTagCopyTest {
         val plainWork = work.copy(tags = listOf(tag.name, "環境音"), facets = emptyList())
         inspectTag({
             DetailScreen(WorkDetail(plainWork, emptyList()), false, true, {}, {}, {})
-        }) { node, clipboard, view ->
-            longPress(node, view)
-            assertEquals(tag.name, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        }) { node, clipboard, view, frames ->
+            assertDetailCopyAction(node, clipboard, view, frames, tag.name)
             assertNull(node.config.getOrNull(SemanticsActions.OnClick))
         }
         inspectTag({
             AudioInfoCard(plainWork, PlaybackUi())
-        }) { node, clipboard, _ ->
+        }) { node, clipboard, _, _ ->
             assertCopied(node, clipboard)
             assertNull(node.config.getOrNull(SemanticsActions.OnClick))
         }
     }
+
+    private fun assertDetailCopyAction(
+        node: SemanticsNode,
+        clipboard: ClipboardManager,
+        view: View,
+        frames: ComposeTestFrames,
+        expected: String,
+    ) {
+        assertNull(findCopyAction())
+        longPress(node, view)
+        frames.advance(24)
+        assertNull("Long press must leave the clipboard alone", clipboard.primaryClip)
+
+        val copy = checkNotNull(findCopyAction()) { "Long press must show the 复制 action" }
+        assertTrue(checkNotNull(copy.config[SemanticsActions.OnClick].action)())
+        frames.advance(24)
+
+        assertEquals(expected, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        assertNull("The copy action should dismiss after use", findCopyAction())
+    }
+
+    private fun findCopyAction(): SemanticsNode? =
+        WindowInspector.getGlobalWindowViews()
+            .filterIsInstance<AbstractComposeView>()
+            .mapNotNull { it.getChildAt(0) as? RootForTest }
+            .flatMap { root ->
+                root.measureAndLayoutForTest()
+                root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
+            }
+            .singleOrNull {
+                it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "复制" } == true
+            }
 
     private fun assertCopied(node: SemanticsNode, clipboard: ClipboardManager) {
         val copy = node.config.getOrNull(SemanticsActions.OnLongClick)?.action
@@ -101,6 +197,11 @@ class WorkTagCopyTest {
     }
 
     private fun longPress(node: SemanticsNode, view: View) {
+        val holdTimeMs = ViewConfiguration.getLongPressTimeout().toLong() + 50
+        touch(node, view, Duration.ofMillis(holdTimeMs))
+    }
+
+    private fun touch(node: SemanticsNode, view: View, holdTime: Duration) {
         val point = node.boundsInRoot.center
         val downTime = SystemClock.uptimeMillis()
         fun sendEvent(action: Int) {
@@ -113,14 +214,14 @@ class WorkTagCopyTest {
         }
 
         sendEvent(MotionEvent.ACTION_DOWN)
-        val holdTimeMs = ViewConfiguration.getLongPressTimeout().toLong() + 50
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(holdTimeMs))
+        shadowOf(Looper.getMainLooper()).idleFor(holdTime)
         sendEvent(MotionEvent.ACTION_UP)
     }
 
     private fun inspectTag(
         content: @Composable () -> Unit,
-        inspect: (SemanticsNode, ClipboardManager, View) -> Unit,
+        shownLabel: String = tag.name,
+        inspect: (SemanticsNode, ClipboardManager, View, ComposeTestFrames) -> Unit,
     ) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         var composeRoot: RootForTest? = null
@@ -138,9 +239,9 @@ class WorkTagCopyTest {
                 val node = root.semanticsOwner
                     .getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
                     .single {
-                        it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == tag.name
+                        it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == shownLabel } == true
                     }
-                inspect(node, clipboard, checkNotNull(root as? View))
+                inspect(node, clipboard, checkNotNull(root as? View), frames)
             }
         } finally {
             controller.pause().stop().destroy()

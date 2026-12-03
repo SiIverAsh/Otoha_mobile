@@ -744,27 +744,26 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
                     fontWeight = FontWeight.SemiBold,
                 )
                 val circle = detail.summary.facets.firstOrNull { it.kind == FacetKind.CIRCLE }
-                if (circle != null) OtohaAssistChip(onClick = { onFacet(circle) }, label = circle.name)
-                else Text(detail.summary.circle, style = MaterialTheme.typography.titleSmall)
+                if (circle != null) {
+                    WorkFacetChip(label = circle.name, useCopyMenu = true, onClick = { onFacet(circle) })
+                } else if (detail.summary.circle.isNotBlank()) {
+                    WorkFacetChip(label = detail.summary.circle, useCopyMenu = true)
+                }
                 OtohaOutlinedButton(onClick = onFavorite, label = if (favorite) "♥ 已收藏" else "♡ 收藏")
                 DlsiteProductButton(detail.summary)
             }
         }
         item {
-            val actorFacets = detail.summary.facets.filter { it.kind == FacetKind.ACTOR }
-            if (actorFacets.isNotEmpty()) DetailFacetChips(actorFacets, onFacet)
-            else if (detail.summary.actors.isNotEmpty()) Text(detail.summary.actors.joinToString(" / "), Modifier.padding(top = 10.dp),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary)
-            val tagFacets = PlayerInfo.tagFacets(detail.summary)
-            val tagLabels = PlayerInfo.tagLabels(detail.summary)
-            if (tagFacets.isNotEmpty() || tagLabels.isNotEmpty()) {
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    WorkTagChips(tagFacets, tagLabels, onFacet, maxWidth = 240.dp)
-                }
-            }
+            DetailFacetChips(
+                facets = detail.summary.facets.filter { it.kind == FacetKind.ACTOR },
+                labels = detail.summary.actors,
+                onFacet = onFacet,
+            )
+            DetailFacetChips(
+                facets = PlayerInfo.tagFacets(detail.summary),
+                labels = PlayerInfo.tagLabels(detail.summary),
+                onFacet = onFacet,
+            )
         }
         item {
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -820,10 +819,21 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
 }
 
 @Composable
-private fun DetailFacetChips(values: List<FacetValue>, onFacet: (FacetValue) -> Unit) {
+private fun DetailFacetChips(facets: List<FacetValue>, labels: List<String>, onFacet: (FacetValue) -> Unit) {
+    if (facets.isEmpty() && labels.isEmpty()) return
+    val facetNames = facets.mapTo(mutableSetOf()) { it.name }
+    val modifier = Modifier.widthIn(max = 240.dp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        values.forEach { value ->
-            OtohaAssistChip(onClick = { onFacet(value) }, label = value.name, modifier = Modifier.widthIn(max = 240.dp))
+        facets.forEach { facet ->
+            WorkFacetChip(
+                label = facet.name,
+                modifier = modifier,
+                useCopyMenu = true,
+                onClick = { onFacet(facet) },
+            )
+        }
+        labels.filterNot(facetNames::contains).forEach { label ->
+            WorkFacetChip(label = label, modifier = modifier, useCopyMenu = true)
         }
     }
 }
@@ -1389,11 +1399,11 @@ private fun WorkTagChips(
     val modifier = Modifier.widthIn(max = maxWidth)
     if (facets.isNotEmpty() && onFacet != null) {
         facets.forEach { facet ->
-            WorkTagChip(label = facet.name, modifier = modifier, onClick = { onFacet(facet) })
+            WorkFacetChip(label = facet.name, modifier = modifier, onClick = { onFacet(facet) })
         }
     } else {
         val visibleLabels = labels.ifEmpty { facets.map { it.name } }
-        visibleLabels.forEach { label -> WorkTagChip(label = label, modifier = modifier) }
+        visibleLabels.forEach { label -> WorkFacetChip(label = label, modifier = modifier) }
     }
 }
 
