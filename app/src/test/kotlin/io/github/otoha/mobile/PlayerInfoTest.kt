@@ -1,13 +1,21 @@
 package io.github.otoha.mobile
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import io.github.otoha.core.AudioTrack
 import io.github.otoha.core.Chapter
 import io.github.otoha.core.ContentRating
@@ -18,12 +26,14 @@ import io.github.otoha.core.Subtitle
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
@@ -170,6 +180,49 @@ class PlayerInfoTest {
                 assertTrue(texts.contains("MP3"))
                 assertTrue(texts.contains("3:05"))
                 assertTrue(texts.contains("助眠"))
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun audioInfoCardShowsAllOfALongValueAtLargeFontSize() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val work = WorkSummary(
+            ref = WorkRef(SourceId.ASMR_ONE, "123456"),
+            title = "雨夜安眠",
+            actors = listOf("星野 Hoshino Akane", "白石 Shiraishi Natsuki", "雨宮 Amemiya Haruka", "藤沢 Fujisawa Aoi"),
+        )
+        val actors = work.actors.joinToString(" / ")
+        var composeRoot: RootForTest? = null
+
+        try {
+            ComposeTestFrames(controller.get()) {
+                val view = LocalView.current
+                SideEffect { composeRoot = view as? RootForTest }
+                val density = Density(LocalDensity.current.density, fontScale = 2f)
+                CompositionLocalProvider(LocalDensity provides density) {
+                    MaterialTheme {
+                        AudioInfoCard(work, PlaybackUi(durationMs = 300_000L), modifier = Modifier.width(272.dp))
+                    }
+                }
+            }.use { frames ->
+                frames.advance(24)
+                val nodes = checkNotNull(composeRoot).semanticsOwner
+                    .getAllSemanticsNodes(mergingEnabled = false, skipDeactivatedNodes = true)
+                val value = nodes.single {
+                    it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == actors
+                }
+                val layouts = mutableListOf<TextLayoutResult>()
+                val getLayout = checkNotNull(value.config[SemanticsActions.GetTextLayoutResult].action)
+                assertTrue(getLayout(layouts))
+                val layout = layouts.single()
+
+                assertTrue("Long metadata should be allowed to span more than two lines", layout.lineCount > 2)
+                assertFalse("The last name should remain visible", layout.hasVisualOverflow)
+                assertEquals(actors.length, layout.getLineEnd(layout.lineCount - 1))
             }
         } finally {
             controller.pause().stop().destroy()

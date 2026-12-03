@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -121,6 +120,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -728,8 +728,21 @@ internal fun WorkCard(
     }
 }
 
+/** Builds the artwork request with the headers required by the work's source. */
 @Composable
-private fun Cover(work: WorkSummary, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
+internal fun rememberCoverRequest(work: WorkSummary): ImageRequest {
+    val context = LocalContext.current
+    return remember(context, work.ref.source, work.coverUrl) {
+        ImageRequest.Builder(context)
+            .data(work.coverUrl)
+            .apply { work.ref.source.requestHeaders().forEach { (name, value) -> addHeader(name, value) } }
+            .build()
+    }
+}
+
+/** Displays a work's artwork with a musical note as its placeholder. */
+@Composable
+internal fun Cover(work: WorkSummary, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
     Box(
         modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),
         contentAlignment = Alignment.Center,
@@ -741,15 +754,8 @@ private fun Cover(work: WorkSummary, modifier: Modifier = Modifier, contentScale
             color = MaterialTheme.colorScheme.primary,
         )
         if (work.coverUrl.isNotBlank()) {
-            val context = LocalContext.current
-            val request = remember(context, work.ref.source, work.coverUrl) {
-                ImageRequest.Builder(context)
-                    .data(work.coverUrl)
-                    .apply { work.ref.source.requestHeaders().forEach { (name, value) -> addHeader(name, value) } }
-                    .build()
-            }
             AsyncImage(
-                model = request,
+                model = rememberCoverRequest(work),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
@@ -1044,10 +1050,22 @@ private fun MiniPlayer(state: PlaybackUi, onOpenDetail: () -> Unit, onOpenPlayer
         modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "查看作品详情", onClick = onOpenDetail)) {
         Column {
             Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                val trackTitle = state.track?.title?.takeIf(String::isNotBlank)
+                val playbackStatus = state.recoveryStatus.message ?: "正在缓冲…".takeIf { state.buffering }
                 Column(Modifier.weight(1f)) {
-                    ScrollingTitle(state.track?.title.orEmpty(), style = MaterialTheme.typography.titleSmall)
-                    Text(state.recoveryStatus.message ?: if (state.buffering) "正在缓冲…" else state.work?.circle.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    ScrollingTitle(
+                        trackTitle ?: state.work?.title.orEmpty(),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    val supportingText = playbackStatus ?: state.work?.circle.orEmpty()
+                    if (supportingText.isNotBlank()) {
+                        Text(
+                            supportingText,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = if (playbackStatus == null) 1 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 OtohaTextButton(onClick = onToggle, label = if (state.showPause) "暂停" else "播放")
                 OtohaIconButton(onClick = onOpenPlayer) {
@@ -1086,42 +1104,35 @@ internal fun PlayerScreen(
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             PlayerBadge(
                 text = PlayerInfo.playbackStatus(state, incognito),
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             )
-            Spacer(Modifier.weight(1f))
             OtohaTextButton(onClick = onFavorite, label = if (favorite) "♥ 已收藏" else "♡ 收藏")
             OtohaTextButton(onClick = onOpenDetail, label = "作品详情 ›")
         }
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Cover(
-                work = work,
-                modifier = Modifier
-                    .widthIn(max = 280.dp)
-                    .fillMaxWidth()
-                    .aspectRatio(WORK_COVER_ASPECT_RATIO)
-                    .clip(RoundedCornerShape(18.dp))
-                    .semantics {
-                        role = Role.Image
-                        contentDescription = if (work.coverUrl.isBlank()) "暂无作品封面" else "作品封面"
-                    },
-                contentScale = ContentScale.Fit,
-            )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PlayerRecord(work = work, isPlaying = state.connected && state.isPlaying)
+            PlayerLevelMeter(audioLevel = player.audioLevel, modifier = Modifier.width(132.dp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val trackTitle = state.track?.title?.takeIf(String::isNotBlank)
             ScrollingTitle(
-                state.track?.title.orEmpty().ifBlank { work.title },
+                trackTitle ?: work.title,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
-            if (state.track?.title?.isNotBlank() == true) {
+            if (trackTitle != null && trackTitle != work.title) {
                 ScrollingTitle(
                     work.title,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1283,14 +1294,22 @@ internal fun PlayerScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val colors = MaterialTheme.colorScheme
                 Text(
                     "实时字幕",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.primary,
                 )
                 Text(
                     SubtitleDisplay.content(state.subtitleText, state.subtitleLoading, state.subtitleError),
-                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp),
+                    color = when {
+                        state.subtitleError != null -> colors.error
+                        state.subtitleLoading || state.subtitleText.isBlank() -> colors.onSurfaceVariant
+                        else -> colors.onSurface
+                    },
+                    minLines = 2,
                 )
             }
         }
@@ -1370,6 +1389,16 @@ internal fun PlayerScreen(
 }
 
 @Composable
+private fun WorkRatingBadge(rating: ContentRating) {
+    val label = PlayerInfo.ratingLabel(rating) ?: return
+    PlayerBadge(
+        text = label,
+        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    )
+}
+
+@Composable
 private fun PlayerBadge(
     text: String,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1385,16 +1414,6 @@ private fun PlayerBadge(
             overflow = TextOverflow.Ellipsis,
         )
     }
-}
-
-@Composable
-private fun WorkRatingBadge(rating: ContentRating) {
-    val label = PlayerInfo.ratingLabel(rating) ?: return
-    PlayerBadge(
-        text = label,
-        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-    )
 }
 
 @Composable
@@ -1424,24 +1443,22 @@ internal fun AudioInfoCard(
                 fontWeight = FontWeight.SemiBold,
             )
             rows.forEach { row ->
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
                         row.label,
+                        modifier = Modifier.padding(end = 12.dp).alignByBaseline(),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
                         row.value,
-                        modifier = Modifier.weight(1f),
-                        textAlign = TextAlign.End,
-                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.alignByBaseline(),
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

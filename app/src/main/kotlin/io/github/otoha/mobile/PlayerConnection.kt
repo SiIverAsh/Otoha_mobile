@@ -51,6 +51,7 @@ data class PlaybackUi(
     val subtitleText: String = "",
     val subtitleError: String? = null,
     val subtitleLoading: Boolean = false,
+    val isPlaying: Boolean = false,
 ) { val track: AudioTrack? get() = tracks.getOrNull(index) }
 
 /** Seeks relative to the current position within the active media item. */
@@ -88,6 +89,7 @@ internal class ManualPlaybackRetry private constructor(
 
 class PlayerConnection(context: Context, private val store: AppStore) {
     private val appContext = context.applicationContext
+    val audioLevel = appContext.otohaApplication.audioMeter.level
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(PlaybackUi())
     val state = mutableState.asStateFlow()
@@ -146,7 +148,7 @@ class PlayerConnection(context: Context, private val store: AppStore) {
                 override fun onDisconnected(controller: MediaController) {
                     if (!closed && generation == connectionGeneration && player === controller) {
                         player = null
-                        mutableState.value = mutableState.value.copy(connected = false,
+                        mutableState.value = mutableState.value.copy(connected = false, isPlaying = false,
                             error = "播放器连接已断开，请重试")
                     }
                 }
@@ -160,7 +162,7 @@ class PlayerConnection(context: Context, private val store: AppStore) {
                 refresh()
             }.onFailure {
                 if (!closed && generation == connectionGeneration)
-                    mutableState.value = mutableState.value.copy(connected = false,
+                    mutableState.value = mutableState.value.copy(connected = false, isPlaying = false,
                         error = "无法连接播放器：${it.message ?: "请重试"}")
             }
         }, ContextCompat.getMainExecutor(appContext))
@@ -173,7 +175,7 @@ class PlayerConnection(context: Context, private val store: AppStore) {
         player = null
         future?.let { MediaController.releaseFuture(it) }
         future = null
-        mutableState.value = mutableState.value.copy(connected = false, error = null)
+        mutableState.value = mutableState.value.copy(connected = false, isPlaying = false, error = null)
         connect()
     }
 
@@ -198,6 +200,7 @@ class PlayerConnection(context: Context, private val store: AppStore) {
         mutableState.value = mutableState.value.copy(connected = true, work = work, tracks = tracks,
             index = p.currentMediaItemIndex.coerceAtLeast(0),
             showPause = p.playWhenReady && p.playbackState != Player.STATE_ENDED,
+            isPlaying = p.isPlaying,
             buffering = p.playbackState == Player.STATE_BUFFERING,
             recoveryStatus = recoveryStatus,
             positionMs = p.currentPosition.coerceAtLeast(0),

@@ -64,7 +64,8 @@ class PlaybackService : MediaSessionService() {
     private lateinit var network: PlaybackNetworkMonitor
     private lateinit var sleepController: PlaybackSleepController
     private val handler = Handler(Looper.getMainLooper())
-    private val store get() = (application as OtohaApplication).store
+    private val store get() = otohaApplication.store
+    private val audioMeter get() = otohaApplication.audioMeter
     private val checkpoint = object : Runnable {
         override fun run() {
             sleepController.checkCountdown(SystemClock.elapsedRealtime())
@@ -76,7 +77,11 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this).setMediaSourceFactory(SourceMediaFactory(this)).build().apply {
+        val player = ExoPlayer.Builder(this, MeteredRenderersFactory(this, audioMeter))
+            .setMediaSourceFactory(SourceMediaFactory(this))
+            .setDeviceVolumeControlEnabled(true)
+            .build()
+        player.apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
             setHandleAudioBecomingNoisy(true)
@@ -84,6 +89,8 @@ class PlaybackService : MediaSessionService() {
             addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (session == null) return
+                    val audible = player.isPlaying && !player.isDeviceMuted && player.deviceVolume > 0
+                    audioMeter.setOutputGain(if (audible) player.volume else 0f)
                     val checkpointChanged = events.containsAny(
                         Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
                         Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
@@ -123,7 +130,7 @@ class PlaybackService : MediaSessionService() {
 
     private suspend fun refreshDetail(ref: WorkRef): WorkDetail {
         val mirror = store.data.value.asmrOneApiBaseUrl
-        val detail = (application as OtohaApplication).source(ref.source).detail(ref)
+        val detail = otohaApplication.source(ref.source).detail(ref)
         check(ref.source != SourceId.ASMR_ONE || store.data.value.asmrOneApiBaseUrl == mirror) { "音源镜像已切换" }
         return detail
     }
@@ -140,6 +147,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        audioMeter.setOutputGain(0f)
         network.close()
         recovery.close()
         sleepController.close()
