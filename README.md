@@ -4,6 +4,10 @@
 
 支持 **Android 8.0 及以上**。在发布页的 **Assets** 中下载 `Otoha-Mobile-vX.Y.Z.apk` 即可安装。[下载 APK](https://github.com/SiIverAsh/Otoha_mobile/releases)
 
+打开「设置 → 版本更新」会自动检查 GitHub Release，预发布版会单独标注。
+有新版本时点「下载并安装」，按 Android 提示确认即可覆盖更新并保留本机数据。
+首次更新时，系统可能会要求允许 Otoha 安装应用。
+
 ## 🎵 功能描述
 
 | 功能 | 用法 |
