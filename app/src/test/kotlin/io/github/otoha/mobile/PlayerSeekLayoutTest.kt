@@ -93,6 +93,21 @@ class PlayerSeekLayoutTest {
         }
     }
 
+    @Test
+    fun sourceBadgeUpdatesWhenPlaybackSwitchesSources() {
+        val state = mutableStateOf(PlaybackUi(work = work, tracks = listOf(track)))
+
+        inspectPlayer(state) { frames, nodes ->
+            nodes().assertVisibleSource("音源 · ASMR.one")
+
+            val asmr18Work = work.copy(ref = WorkRef(SourceId.ASMR18, "allages/rj123456"))
+            state.value = state.value.copy(work = asmr18Work)
+            frames.advance(4)
+
+            nodes().assertVisibleSource("音源 · ASMR18")
+        }
+    }
+
     private fun inspectPlayer(
         state: MutableState<PlaybackUi>,
         inspect: (ComposeTestFrames, () -> List<SemanticsNode>) -> Unit,
@@ -110,9 +125,10 @@ class PlayerSeekLayoutTest {
                 val view = LocalView.current
                 SideEffect { composeRoot = view as? RootForTest }
                 MaterialTheme {
+                    val playback = state.value
                     PlayerScreen(
-                        state = state.value,
-                        work = work,
+                        state = playback,
+                        work = checkNotNull(playback.work),
                         player = player,
                         incognito = false,
                         sleepTimer = SleepTimer.Off,
@@ -136,6 +152,15 @@ class PlayerSeekLayoutTest {
             player.close()
             controller.pause().stop().destroy()
         }
+    }
+
+    private fun List<SemanticsNode>.assertVisibleSource(label: String) {
+        val source = single { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.startsWith("音源 · ") } == true
+        }
+        assertEquals(label, source.config[SemanticsProperties.Text].single().text)
+        assertTrue(source.boundsInRoot.width > 0f)
+        assertTrue(source.boundsInRoot.height > 0f)
     }
 
     private fun List<SemanticsNode>.timelinePositions(): List<Offset> =

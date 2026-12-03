@@ -70,7 +70,7 @@ internal object PlayerInfo {
     }
 
     fun badges(work: WorkSummary, state: PlaybackUi): List<String> = buildList {
-        add(work.ref.source.displayName())
+        add("音源 · ${work.ref.source.displayName()}")
         if (work.workNumber.isNotBlank()) add(work.workNumber)
         add(formatLabel(state.track))
         state.track?.subtitle?.let { add("${it.format.uppercase()} 字幕") }

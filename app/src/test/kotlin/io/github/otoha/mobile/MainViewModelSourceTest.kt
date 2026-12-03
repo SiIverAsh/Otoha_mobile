@@ -1,5 +1,7 @@
 package io.github.otoha.mobile
 
+import android.content.ComponentName
+import android.os.Looper
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
@@ -18,12 +20,14 @@ import io.github.otoha.core.WorkSummary
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -36,7 +40,7 @@ class MainViewModelSourceTest {
         val application = checkNotNull(RuntimeEnvironment.getApplication() as? OtohaApplication)
         val sources = listOf(one, eighteen).associateBy { it.source }
         val factory = viewModelFactory {
-            initializer { MainViewModel(application, sources::getValue) }
+            initializer { MainViewModel(application, sources::getValue, Dispatchers.Unconfined) }
         }
         ViewModelProvider.create(modelStore, factory)[MainViewModel::class]
     }
@@ -72,6 +76,7 @@ class MainViewModelSourceTest {
         assertEquals(listOf(eighteen.work), viewModel.state.value.catalog.works)
         assertEquals(listOf(BrowseFilters(listOf(one.tag))), one.filteredRequests)
         assertEquals(listOf(BrowseFilters(listOf(eighteen.tag))), eighteen.filteredRequests)
+        assertEquals(listOf(eighteen.tag, one.tag), viewModel.store.data.value.recentTagClicks.map { it.tag })
     }
 
     @Test
@@ -115,10 +120,59 @@ class MainViewModelSourceTest {
         assertEquals(eighteen.detail, viewModel.state.value.detail)
     }
 
+    @Test
+    fun recommendationsUseBothSourcesAndRespectTheVisibilitySettings() {
+        val application = RuntimeEnvironment.getApplication()
+        shadowOf(application).declareComponentUnbindable(ComponentName(application, PlaybackService::class.java))
+        val asmrOneTag = one.tag.copy(name = "掏耳", queryValue = "耳かき")
+        val asmr18Tag = eighteen.tag.copy(
+            id = "https://asmr18.fans/genre/ear-cleaning/",
+            name = "耳かき",
+            queryValue = "https://asmr18.fans/genre/ear-cleaning/",
+        )
+        one.tagOptions = listOf(asmrOneTag)
+        eighteen.tagOptions = listOf(asmr18Tag)
+        val asmrOneWork = one.work.copy(facets = listOf(asmrOneTag))
+        val asmr18Work = eighteen.work.copy(
+            ref = WorkRef(SourceId.ASMR18, "allages/rj234567"),
+            workNumber = "RJ234567",
+        )
+        val restricted = asmr18Work.copy(
+            ref = WorkRef(SourceId.ASMR18, "boys/rj345678"), workNumber = "RJ345678", rating = ContentRating.R18,
+        )
+        one.taggedPages = mapOf(1 to listOf(asmrOneWork))
+        eighteen.taggedPages = mapOf(1 to listOf(restricted), 2 to listOf(asmr18Work))
+
+        viewModel.setRecommendationsVisible(visible = true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(emptyList<BrowseFilters>(), one.filteredRequests)
+        assertEquals(emptyList<BrowseFilters>(), eighteen.filteredRequests)
+
+        viewModel.store.toggleFavorite(
+            asmrOneWork.copy(ref = WorkRef(SourceId.ASMR_ONE, "456789"), workNumber = "RJ456789"),
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(setOf(asmrOneWork.ref, asmr18Work.ref), viewModel.state.value.recommendations.map { it.ref }.toSet())
+        assertEquals(listOf(BrowseFilters(listOf(asmrOneTag))), one.filteredRequests)
+        assertEquals(List(2) { BrowseFilters(listOf(asmr18Tag)) }, eighteen.filteredRequests)
+        assertEquals(listOf(1, 2), eighteen.pagesRequested)
+
+        viewModel.setRestricted(enabled = true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(3, viewModel.state.value.recommendations.size)
+        assertEquals(2, eighteen.filteredRequests.size)
+
+        viewModel.store.setIncognito(value = true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(emptyList<WorkSummary>(), viewModel.state.value.recommendations)
+    }
+
     private class TestSource(override val source: SourceId, id: String, audioUrl: String) : SourceClient {
         val work = WorkSummary(WorkRef(source, id), "Work", workNumber = "RJ123456", rating = ContentRating.GENERAL)
         val detail = WorkDetail(work, listOf(AudioTrack("audio", "Track", audioUrl)))
         val tag = FacetValue(source, FacetKind.TAG, "1", "Tag")
+        var tagOptions = listOf(tag)
+        var taggedPages = mapOf(1 to listOf(work), 2 to listOf(work))
         val pagesRequested = mutableListOf<Int>()
         val filteredRequests = mutableListOf<BrowseFilters>()
         val detailRequests = mutableListOf<WorkRef>()
@@ -130,13 +184,15 @@ class MainViewModelSourceTest {
         }
 
         override suspend fun filteredBrowse(page: Int, category: String, filters: BrowseFilters): CatalogPage {
-            if (!filters.isEmpty) filteredRequests += filters
-            return browse(page, category)
+            if (filters.isEmpty) return browse(page, category)
+            filteredRequests += filters
+            pagesRequested += page
+            return CatalogPage(taggedPages.getValue(page), page, hasMore = page + 1 in taggedPages)
         }
 
         override suspend fun search(keyword: String, page: Int): CatalogPage = browse(page)
 
-        override suspend fun facetOptions(kind: FacetKind): List<FacetValue> = listOf(tag.copy(kind = kind))
+        override suspend fun facetOptions(kind: FacetKind): List<FacetValue> = tagOptions.map { it.copy(kind = kind) }
 
         override suspend fun detail(ref: WorkRef): WorkDetail {
             detailRequests += ref

@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Log
+import io.github.otoha.core.FacetKind
+import io.github.otoha.core.FacetValue
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.WorkSummary
 import java.io.File
@@ -15,6 +17,12 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 internal val appJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+private const val TAG_CLICK_INTERVAL_MS = 24 * 60 * 60 * 1_000L
+private const val MAX_RECENT_TAG_CLICKS = 100
+
+/** A tag explicitly selected by the listener and its wall-clock timestamp. */
+@Serializable
+data class TagClick(val tag: FacetValue, val clickedAtMs: Long)
 
 @Serializable
 data class PersonalData(
@@ -26,10 +34,15 @@ data class PersonalData(
     val asmrOneApiBaseUrl: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val listeningTimeMs: Long = 0L,
+    val recentTagClicks: List<TagClick> = emptyList(),
 )
 
 /** A small versioned, atomically replaced private store. Media bytes are never persisted. */
-class AppStore(context: Context, private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime) {
+class AppStore(
+    context: Context,
+    private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
+    private val currentTimeMillis: () -> Long = System::currentTimeMillis,
+) {
     private val file = AtomicFile(File(context.filesDir, "personal-data.json"))
     private val mutableData = MutableStateFlow(read())
     val data = mutableData.asStateFlow()
@@ -62,6 +75,26 @@ class AppStore(context: Context, private val elapsedRealtime: () -> Long = Syste
     fun toggleFavorite(work: WorkSummary) = update { data ->
         data.copy(favorites = if (data.favorites.any { it.ref.key == work.ref.key })
             data.favorites.filterNot { it.ref.key == work.ref.key } else listOf(work) + data.favorites)
+    }
+
+    /** Keeps at most one recommendation signal per source tag within 24 hours. */
+    @Synchronized
+    fun recordTagClick(tag: FacetValue) {
+        if (tag.kind != FacetKind.TAG || mutableIncognito.value) return
+        val nowMs = currentTimeMillis()
+        val alreadyRecorded = mutableData.value.recentTagClicks.any { click ->
+            click.tag.key == tag.key && nowMs - click.clickedAtMs in 0L until TAG_CLICK_INTERVAL_MS
+        }
+        if (alreadyRecorded) return
+
+        try {
+            update { data ->
+                val clicks = (listOf(TagClick(tag, nowMs)) + data.recentTagClicks).take(MAX_RECENT_TAG_CLICKS)
+                data.copy(recentTagClicks = clicks)
+            }
+        } catch (error: IOException) {
+            Log.w("AppStore", "Could not save a tag click", error)
+        }
     }
 
     fun setRestricted(value: Boolean) = update { it.copy(showRestricted = value) }
@@ -127,6 +160,6 @@ class AppStore(context: Context, private val elapsedRealtime: () -> Long = Syste
         recording.revoke()
         listeningSinceMs = null
         unsavedListeningMs = 0L
-        update { it.copy(snapshot = null, recent = emptyList(), listeningTimeMs = 0L) }
+        update { it.copy(snapshot = null, recent = emptyList(), listeningTimeMs = 0L, recentTagClicks = emptyList()) }
     }
 }

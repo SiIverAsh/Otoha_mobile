@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
@@ -82,6 +83,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -142,6 +144,7 @@ private const val PLAYER_SEEK_STEP_MS = 5_000L
 private const val WORK_GRID_COLUMNS = 2
 private const val WORK_COVER_ASPECT_RATIO = 4f / 3f
 private val HeaderCoverWidth = 112.dp
+private val RecommendationCardWidth = 144.dp
 private val PanelSizeSpec = tween<IntSize>(PANEL_DURATION_MS, easing = FastOutSlowInEasing)
 private val PanelFloatSpec = tween<Float>(PANEL_DURATION_MS, easing = FastOutSlowInEasing)
 private val PageEntranceSpec = tween<Float>(PAGE_DURATION_MS, easing = FastOutSlowInEasing)
@@ -199,6 +202,9 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
     val snackbar = remember { SnackbarHostState() }
     val detail = state.detail
     val inDetail = detail != null || state.detailLoading
+    val isDiscoveryVisible = tab == 0 && !inDetail && !searchOpen
+    val showRecommendations = isDiscoveryVisible && !incognito &&
+        state.filters.isEmpty && state.category == "allages"
     val active = playback.work?.takeIf(vm::visible)
     val pageMotion = remember(inDetail, searchOpen, tab) { Animatable(0f) }
 
@@ -206,6 +212,12 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
         state.message?.let { snackbar.showSnackbar(it); vm.message(null) }
     }
     LaunchedEffect(pageMotion) { pageMotion.animateTo(1f, PageEntranceSpec) }
+    if (showRecommendations) {
+        DisposableEffect(vm) {
+            vm.setRecommendationsVisible(true)
+            onDispose { vm.setRecommendationsVisible(false) }
+        }
+    }
     BackHandler(searchOpen && !inDetail) { searchOpen = false }
     BackHandler(inDetail) { vm.closeDetail() }
 
@@ -293,9 +305,13 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
                 tab == 0 -> {
                     val selection = CatalogSelection(state.source, state.category, state.filters)
                     val key = selection.key
+                    val recommendations = if (showRecommendations) {
+                        state.recommendations.filter(vm::visible)
+                    } else emptyList()
                     CatalogScreen(state, catalogGridState, personal.showRestricted, vm::selectSource, vm::selectCategory,
                         vm::open, { vm.loadCatalogPage(key, it) },
-                        { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 })
+                        { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
+                        recommendations = recommendations)
                 }
                 tab == 1 -> LocalWorks("收藏", personal.favorites.filter(vm::visible), "把喜欢的作品留在这里",
                     favoritesGridState, vm::open)
@@ -419,6 +435,7 @@ private fun CatalogScreen(
     onPage: (Int) -> Unit,
     onPickFacet: (FacetKind) -> Unit, onRemoveFacet: (FacetKind) -> Unit, onClearFacets: () -> Unit,
     onDisplaySettings: () -> Unit,
+    recommendations: List<WorkSummary>,
 ) {
     PagedWorkList(state.catalog, gridState, restricted, onOpen, onPage, onDisplaySettings,
         if (state.filters.isEmpty) "音源暂未返回作品" else "音源没有返回符合当前条件的作品",
@@ -491,6 +508,28 @@ private fun CatalogScreen(
                 categories.forEach { (id, title) ->
                     OtohaFilterChip(selected = state.category == id, onClick = { onCategory(id) }, label = title)
                 }
+            }
+        }
+        if (recommendations.isNotEmpty()) {
+            item(key = "recommendations", span = { GridItemSpan(maxLineSpan) }) {
+                RecommendationStrip(recommendations, onOpen)
+            }
+        }
+    }
+}
+
+/** Shows personalized recommendations with the provider identified on each card. */
+@Composable
+internal fun RecommendationStrip(works: List<WorkSummary>, onOpen: (WorkSummary) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "猜你喜欢",
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleMedium,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(works, key = { it.ref.key }) { work ->
+                WorkCard(work, Modifier.width(RecommendationCardWidth), showSource = true) { onOpen(work) }
             }
         }
     }
@@ -645,11 +684,16 @@ private fun PageLoadStatus(request: CatalogUi.Request, onPage: (Int) -> Unit) {
 }
 
 @Composable
-internal fun WorkCard(work: WorkSummary, onClick: () -> Unit) {
+internal fun WorkCard(
+    work: WorkSummary,
+    modifier: Modifier = Modifier,
+    showSource: Boolean = false,
+    onClick: () -> Unit,
+) {
     val press = rememberButtonPress()
     Card(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().then(press.modifier),
+        modifier = modifier.fillMaxWidth().then(press.modifier),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         shape = RoundedCornerShape(18.dp),
         interactionSource = press.interactionSource,
@@ -658,7 +702,10 @@ internal fun WorkCard(work: WorkSummary, onClick: () -> Unit) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             ScrollingTitle(work.title, style = MaterialTheme.typography.titleSmall)
             WorkRatingBadge(work.rating)
-            val credit = listOf(work.workNumber, work.circle).filter(String::isNotBlank).joinToString(" · ")
+            val source = work.ref.source.takeIf { showSource }?.displayName().orEmpty()
+            val credit = listOf(source, work.workNumber, work.circle)
+                .filter(String::isNotBlank)
+                .joinToString(" · ")
             if (credit.isNotEmpty()) {
                 Text(
                     credit,
@@ -904,9 +951,14 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
             }
         }
         HorizontalDivider()
-        SettingSwitch("显示受限和未分级作品", "同时作用于浏览、收藏、最近收听与恢复入口", restricted, onRestricted)
+        SettingSwitch("显示受限和未分级作品", "同时作用于浏览、推荐、收藏、最近收听与恢复入口", restricted, onRestricted)
         HorizontalDivider()
-        SettingSwitch("无痕聆听", "暂停记录收听历史、时长和进度。关闭后重新选曲才恢复记录。封面缓存单独管理。", incognito, onIncognito)
+        SettingSwitch(
+            "无痕聆听",
+            "暂停记录收听历史、时长、进度和点过的标签，并隐藏猜你喜欢。关闭后重新选曲才恢复收听记录。封面缓存单独管理。",
+            incognito,
+            onIncognito,
+        )
         HorizontalDivider()
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("ASMR.one 网络镜像", style = MaterialTheme.typography.titleMedium)
@@ -937,8 +989,11 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
         HorizontalDivider()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("个人数据", style = MaterialTheme.typography.titleMedium)
-            Text("收藏、最近收听、累计收听时长和续播位置仅保存在这台设备上。", style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.secondary)
+            Text(
+                "收藏、最近收听、累计收听时长、续播位置和点过的标签仅保存在本机。推荐时会向音源查询匹配的标签。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.secondary,
+            )
             OtohaOutlinedButton(onClick = { clearOpen = true }, label = "清除收听记录")
         }
         HorizontalDivider()
@@ -967,7 +1022,7 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
             color = MaterialTheme.colorScheme.secondary)
     }
     if (clearOpen) AlertDialog(onDismissRequest = { clearOpen = false }, title = { Text("清除收听记录？") },
-        text = { Text("最近收听与续播位置会被清除，累计收听时长也会归零。收藏会保留。") },
+        text = { Text("最近收听、续播位置和点过的标签会被清除，累计收听时长也会归零。收藏会保留。") },
         confirmButton = { OtohaTextButton(onClick = { onClear(); clearOpen = false }, label = "清除") },
         dismissButton = { OtohaTextButton(onClick = { clearOpen = false }, label = "取消") })
 }

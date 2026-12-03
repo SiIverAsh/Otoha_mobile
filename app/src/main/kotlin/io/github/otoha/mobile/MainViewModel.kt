@@ -1,6 +1,7 @@
 package io.github.otoha.mobile
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
@@ -16,16 +17,24 @@ import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
+import java.io.IOException
 import java.net.URI
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val RECOMMENDATION_LIMIT = 8
+private const val RECOMMENDATION_REFERENCE_LIMIT = 200
 
 data class CatalogUi(
     val works: List<WorkSummary> = emptyList(),
@@ -68,6 +77,7 @@ data class MainUi(
     val message: String? = null,
     val restoring: Boolean = false,
     val clearingCoverCache: Boolean = false,
+    val recommendations: List<WorkSummary> = emptyList(),
 )
 
 data class FacetPickerUi(
@@ -83,6 +93,7 @@ data class FacetPickerUi(
 class MainViewModel internal constructor(
     private val app: OtohaApplication,
     private val sourceFor: (SourceId) -> SourceClient,
+    private val recommendationDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : AndroidViewModel(app) {
     constructor(application: Application) : this(application as OtohaApplication, application::source)
 
@@ -94,6 +105,8 @@ class MainViewModel internal constructor(
     private val searchPages = CatalogPageCache<SourceId>(capacity = 8)
     private val knownWorks = mutableMapOf<String, WorkSummary>()
     private val facetCache = mutableMapOf<Pair<SourceId, FacetKind>, List<FacetValue>>()
+    private val recommendationsVisible = MutableStateFlow(false)
+    private val recommendationCatalog = RecommendationCatalog(sourceFor, ::revision)
     private var facetJob: Job? = null
     private var facetGeneration = 0
     private val browseRequests = CatalogRequestGate()
@@ -111,6 +124,78 @@ class MainViewModel internal constructor(
     init {
         rememberWorks(store.data.value.favorites + store.data.value.recent)
         loadCatalogPage(1)
+        viewModelScope.launch {
+            combine(recommendationsVisible, store.incognito, store.data) { visible, incognito, data ->
+                if (visible && !incognito) RecommendationPreferences.from(data) else null
+            }.distinctUntilChanged().collectLatest { preferences ->
+                mutableState.value = state.value.copy(recommendations = emptyList())
+                if (preferences != null) loadRecommendations(preferences)
+            }
+        }
+    }
+
+    /** Loads personalized results only while the unfiltered discovery screen is visible. */
+    internal fun setRecommendationsVisible(visible: Boolean) {
+        recommendationsVisible.value = visible
+    }
+
+    private suspend fun loadRecommendations(preferences: RecommendationPreferences) {
+        val favorites = CatalogVisibility.from(preferences.favorites, preferences.showRestricted).visible
+        val interests = WorkRecommendations.interests(
+            favorites, preferences.tagClicks, System.currentTimeMillis(),
+        )
+        if (interests.isEmpty()) return
+
+        val referenceWorks = knownWorks.values.toList().takeLast(RECOMMENDATION_REFERENCE_LIMIT).filter(::visible)
+        val localCandidates = referenceWorks.map { RecommendationCandidate(it) }
+        val tagsByInterest = interests.entries.sortedByDescending { it.value }.map { it.key }
+        val knownTags = (favorites + referenceWorks).flatMap { it.facets } +
+            preferences.tagClicks.map { it.tag }
+        val localResults = rankRecommendations(preferences, interests, localCandidates)
+        if (!canPublishRecommendations(preferences)) return
+        mutableState.value = state.value.copy(recommendations = localResults)
+
+        val remote = recommendationCatalog.load(
+            tagsByInterest,
+            knownTags.filter { it.kind == FacetKind.TAG && it.queryValue.isNotBlank() },
+            showRestricted = preferences.showRestricted,
+            loadTagOptions = ::recommendationTagOptions,
+        )
+        val results = rankRecommendations(preferences, interests, localCandidates + remote)
+        if (canPublishRecommendations(preferences)) {
+            mutableState.value = state.value.copy(recommendations = results)
+        }
+    }
+
+    private fun canPublishRecommendations(preferences: RecommendationPreferences): Boolean =
+        recommendationsVisible.value && !store.incognito.value && preferences == RecommendationPreferences.from(store.data.value)
+
+    private suspend fun rankRecommendations(
+        preferences: RecommendationPreferences,
+        interests: Map<String, Double>,
+        candidates: List<RecommendationCandidate>,
+    ): List<WorkSummary> {
+        val visibleCandidates = candidates.filter { preferences.showRestricted || it.work.rating == ContentRating.GENERAL }
+        return withContext(recommendationDispatcher) {
+            WorkRecommendations.rank(interests, visibleCandidates, preferences.favorites + preferences.recent)
+                .take(RECOMMENDATION_LIMIT)
+        }
+    }
+
+    private suspend fun recommendationTagOptions(source: SourceId): List<FacetValue> {
+        val key = source to FacetKind.TAG
+        facetCache[key]?.let { return it }
+        val requestRevision = revision(source)
+        return try {
+            val options = fetchFacetOptions(source, FacetKind.TAG)
+            currentCoroutineContext().ensureActive()
+            if (requestRevision != revision(source)) return emptyList()
+            facetCache[key] = options
+            options
+        } catch (error: IOException) {
+            Log.w("MainViewModel", "Could not get tags from $source (${error.javaClass.simpleName})")
+            emptyList()
+        }
     }
 
     private fun selection(): CatalogSelection = CatalogSelection(state.value.source, state.value.category, state.value.filters)
@@ -139,6 +224,7 @@ class MainViewModel internal constructor(
     fun selectFacet(value: FacetValue) {
         val picker = state.value.facetPicker ?: return
         if (value.source != picker.source || value.kind != picker.kind) return
+        store.recordTagClick(value)
         closeDetail()
         switchCatalog(selection().withFacet(value), resetPage = true)
     }
@@ -146,6 +232,7 @@ class MainViewModel internal constructor(
     internal fun selectDetailFacet(work: WorkSummary, value: FacetValue) {
         val source = work.ref.source
         if (value.source != source) return
+        store.recordTagClick(value)
         closeDetail()
         switchCatalog(CatalogSelection(source).withFacet(value), resetPage = true)
     }
@@ -251,6 +338,12 @@ class MainViewModel internal constructor(
         return FacetPickerUi(source, kind, (remote + found + selected).distinctBy { it.key }
             .sortedBy { it.name.lowercase() }, found.size, remote.size, loading, error)
     }
+
+    private suspend fun fetchFacetOptions(source: SourceId, kind: FacetKind): List<FacetValue> =
+        sourceFor(source).facetOptions(kind).filter {
+            it.source == source && it.kind == kind && it.queryValue.isNotBlank()
+        }
+
     internal fun openFacetPicker(source: SourceId, kind: FacetKind, reload: Boolean = false) {
         if (state.value.source != source) return
         if (reload && state.value.facetPicker?.kind != kind) return
@@ -260,12 +353,9 @@ class MainViewModel internal constructor(
         val cached = facetCache.containsKey(source to kind)
         mutableState.value = state.value.copy(facetPicker = pickerState(source, kind, !cached || reload))
         if (cached && !reload) return
-        val client = sourceFor(source)
         facetJob = viewModelScope.launch {
             try {
-                val options = client.facetOptions(kind).filter {
-                    it.source == source && it.kind == kind && it.queryValue.isNotBlank()
-                }
+                val options = fetchFacetOptions(source, kind)
                 if (generation != facetGeneration || revision(source) != requestRevision || state.value.source != source) return@launch
                 facetCache[source to kind] = options
                 mutableState.value = state.value.copy(facetPicker = pickerState(source, kind, false))
@@ -391,6 +481,7 @@ class MainViewModel internal constructor(
             store.setAsmrOneApiBaseUrl(normalized)
             asmrOneRevision++
             catalogs.invalidate { it.source == SourceId.ASMR_ONE }
+            recommendationCatalog.invalidate(SourceId.ASMR_ONE)
             searchPages.invalidate { it == SourceId.ASMR_ONE }
             facetCache.keys.filter { it.first == SourceId.ASMR_ONE }.toList().forEach { facetCache.remove(it) }
             if (state.value.facetPicker?.source == SourceId.ASMR_ONE) closeFacetPicker()
@@ -433,6 +524,24 @@ class MainViewModel internal constructor(
     fun visible(work: WorkSummary): Boolean = store.data.value.showRestricted || work.rating == ContentRating.GENERAL
     fun message(text: String?) { mutableState.value = state.value.copy(message = text) }
     override fun onCleared() { player.close(); super.onCleared() }
+}
+
+private data class RecommendationPreferences(
+    val favorites: List<WorkSummary>,
+    val recent: List<WorkSummary>,
+    val tagClicks: List<TagClick>,
+    val showRestricted: Boolean,
+    val mirror: String,
+) {
+    companion object {
+        fun from(data: PersonalData): RecommendationPreferences = RecommendationPreferences(
+            data.favorites,
+            data.recent,
+            data.recentTagClicks,
+            data.showRestricted,
+            data.asmrOneApiBaseUrl,
+        )
+    }
 }
 
 /** Retains the selected work's cover when its detail response omits it. */
