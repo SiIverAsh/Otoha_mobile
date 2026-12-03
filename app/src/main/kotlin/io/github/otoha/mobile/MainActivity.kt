@@ -145,6 +145,14 @@ private val HeaderCoverWidth = 112.dp
 private val PanelSizeSpec = tween<IntSize>(PANEL_DURATION_MS, easing = FastOutSlowInEasing)
 private val PanelFloatSpec = tween<Float>(PANEL_DURATION_MS, easing = FastOutSlowInEasing)
 private val PageEntranceSpec = tween<Float>(PAGE_DURATION_MS, easing = FastOutSlowInEasing)
+private val SleepMenuOptions = listOf(
+    SleepOption.OFF to "关闭定时",
+    SleepOption.MINUTES_15 to "15 分钟",
+    SleepOption.MINUTES_30 to "30 分钟",
+    SleepOption.MINUTES_60 to "60 分钟",
+    SleepOption.TRACK_END to "播完当前音轨停止",
+    SleepOption.WORK_END to "播完当前作品停止",
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -172,7 +180,7 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
     val personal by vm.store.data.collectAsStateWithLifecycle()
     val incognito by vm.store.incognito.collectAsStateWithLifecycle()
     val playback by vm.player.state.collectAsStateWithLifecycle()
-    val sleepDeadline by vm.store.sleepDeadline.collectAsStateWithLifecycle()
+    val sleepTimer by vm.store.sleepTimer.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     var linkOpen by rememberSaveable { mutableStateOf(false) }
@@ -347,8 +355,8 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
                 work = active,
                 player = vm.player,
                 incognito = incognito,
-                sleepDeadline = sleepDeadline,
-                onSleep = vm.store::sleepAfter,
+                sleepTimer = sleepTimer,
+                onSleep = vm.player::setSleepTimer,
                 retrying = state.restoring,
                 onRetry = vm::retryPlayback,
                 favorite = personal.favorites.any { it.ref.key == active.ref.key },
@@ -986,8 +994,8 @@ internal fun PlayerScreen(
     work: WorkSummary,
     player: PlayerConnection,
     incognito: Boolean,
-    sleepDeadline: Long,
-    onSleep: (Int) -> Unit,
+    sleepTimer: SleepTimer,
+    onSleep: (SleepOption) -> Unit,
     retrying: Boolean,
     onRetry: () -> Unit,
     favorite: Boolean,
@@ -1173,13 +1181,21 @@ internal fun PlayerScreen(
                         onSelect = player::speed,
                         modifier = Modifier.weight(1f),
                     )
-                    val remainingMinutes = if (sleepDeadline > 0)
-                        ((sleepDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0) + 59_999) / 60_000 else 0
+                    val sleepLabel = when (sleepTimer) {
+                        SleepTimer.Off -> "定时"
+                        is SleepTimer.Countdown -> {
+                            val remainingMs = (sleepTimer.deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+                            val remainingMinutes = (remainingMs + 59_999) / 60_000
+                            "约 $remainingMinutes 分钟"
+                        }
+                        is SleepTimer.AfterTrack -> "播完本轨"
+                        is SleepTimer.AfterWork -> "播完作品"
+                    }
                     PlayerOptionMenu(
-                        label = if (sleepDeadline > 0) "约 $remainingMinutes 分钟" else "定时",
+                        label = sleepLabel,
                         description = "睡眠定时",
-                        selected = if (sleepDeadline == 0L) 0 else null,
-                        options = listOf(0 to "关闭定时", 15 to "15 分钟", 30 to "30 分钟", 60 to "60 分钟"),
+                        selected = sleepTimer.option,
+                        options = SleepMenuOptions,
                         onSelect = onSleep,
                         modifier = Modifier.weight(1f),
                     )

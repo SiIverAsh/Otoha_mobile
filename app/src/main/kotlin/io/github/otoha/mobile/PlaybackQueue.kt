@@ -83,6 +83,7 @@ internal fun playbackMediaItems(
     return tracks.map { track ->
         val extras = Bundle().apply {
             putString(MediaExtras.WORK, serializedWork)
+            putString(MediaExtras.WORK_KEY, work.ref.key)
             putString(MediaExtras.TRACK, appJson.encodeToString(track))
             putString(MediaExtras.SOURCE, work.ref.source.name)
             if (recordingToken != null) putString(MediaExtras.RECORDING_TOKEN, recordingToken)

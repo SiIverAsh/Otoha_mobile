@@ -61,15 +61,12 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var recovery: PlaybackRecoveryController
     private lateinit var network: PlaybackNetworkMonitor
+    private lateinit var sleepController: PlaybackSleepController
     private val handler = Handler(Looper.getMainLooper())
     private val store get() = (application as OtohaApplication).store
     private val checkpoint = object : Runnable {
         override fun run() {
-            val deadline = store.sleepDeadline.value
-            if (deadline > 0 && SystemClock.elapsedRealtime() >= deadline) {
-                session?.player?.pause()
-                store.sleepAfter(0)
-            }
+            sleepController.checkCountdown(SystemClock.elapsedRealtime())
             if (session?.player?.isPlaying == true) saveCheckpoint()
             handler.postDelayed(this, 5_000)
         }
@@ -104,6 +101,7 @@ class PlaybackService : MediaSessionService() {
                     if (playerCommands.contains(Player.COMMAND_STOP) && player.playbackState == Player.STATE_IDLE) player.pause()
                 }
             }).build()
+        sleepController = PlaybackSleepController(player, store)
         recovery = PlaybackRecoveryController(player,
             refreshDetail = ::refreshDetail,
             isVisible = { work -> store.data.value.showRestricted || work.rating == ContentRating.GENERAL },
@@ -136,8 +134,9 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         network.close()
         recovery.close()
+        sleepController.close()
         handler.removeCallbacks(checkpoint)
-        store.sleepAfter(0)
+        store.setSleepTimer(SleepTimer.Off)
         saveCheckpoint()
         session?.run { player.release(); release() }
         session = null
@@ -148,6 +147,7 @@ class PlaybackService : MediaSessionService() {
 internal object MediaExtras {
     const val RECOVERY = "otoha.recovery"
     const val WORK = WORK_EXTRA
+    const val WORK_KEY = "otoha.work-key"
     const val TRACK = TRACK_EXTRA
     const val SOURCE = SOURCE_EXTRA
     const val RECORDING_TOKEN = RECORDING_TOKEN_EXTRA

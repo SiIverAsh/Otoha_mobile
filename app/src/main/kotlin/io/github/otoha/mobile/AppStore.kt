@@ -2,7 +2,6 @@ package io.github.otoha.mobile
 
 import android.content.Context
 import android.util.AtomicFile
-import android.os.SystemClock
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.WorkSummary
 import java.io.File
@@ -32,8 +31,8 @@ class AppStore(context: Context) {
     val data = mutableData.asStateFlow()
     private val mutableIncognito = MutableStateFlow(false)
     val incognito = mutableIncognito.asStateFlow()
-    private val mutableSleepDeadline = MutableStateFlow(0L)
-    val sleepDeadline = mutableSleepDeadline.asStateFlow()
+    private val mutableSleepTimer = MutableStateFlow<SleepTimer>(SleepTimer.Off)
+    internal val sleepTimer = mutableSleepTimer.asStateFlow()
     private val recording = RecordingPolicy()
 
     private fun read(): PersonalData = runCatching {
@@ -74,10 +73,12 @@ class AppStore(context: Context) {
     fun beginPlayback(): String = recording.beginPlayback()
     @Synchronized
     fun continuePlayback(previousToken: String?): String? = recording.replacePlayback(previousToken)
-    fun sleepAfter(minutes: Int) {
-        require(minutes in listOf(0, 15, 30, 60))
-        mutableSleepDeadline.value = if (minutes == 0) 0 else SystemClock.elapsedRealtime() + minutes * 60_000L
+    internal fun setSleepTimer(timer: SleepTimer) {
+        mutableSleepTimer.value = timer
     }
+
+    internal fun clearSleepTimer(timer: SleepTimer): Boolean =
+        mutableSleepTimer.compareAndSet(timer, SleepTimer.Off)
 
     @Synchronized
     fun savePlayback(snapshot: PlaybackSnapshot, queueToken: String?) {

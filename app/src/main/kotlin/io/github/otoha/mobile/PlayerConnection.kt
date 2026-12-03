@@ -4,6 +4,7 @@ package io.github.otoha.mobile
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -19,6 +20,7 @@ import io.github.otoha.core.Subtitle
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkSummary
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -242,6 +244,26 @@ class PlayerConnection(context: Context, private val store: AppStore) {
     }
     fun select(index: Int) { player?.seekToDefaultPosition(index) }
     fun speed(value: Float) { player?.setPlaybackSpeed(value) }
+    /** Sets a one-shot sleep timer using the current media item for end-of-playback options. */
+    internal fun setSleepTimer(option: SleepOption) {
+        val timer = when (option) {
+            SleepOption.OFF -> SleepTimer.Off
+            SleepOption.MINUTES_15, SleepOption.MINUTES_30, SleepOption.MINUTES_60 -> SleepTimer.Countdown(
+                option,
+                SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(option.minutes.toLong()),
+            )
+            SleepOption.TRACK_END -> {
+                val mediaId = player?.currentMediaItem?.mediaId ?: return
+                SleepTimer.AfterTrack(mediaId)
+            }
+            SleepOption.WORK_END -> {
+                val key = player?.currentMediaItem?.sleepWorkKey() ?: return
+                SleepTimer.AfterWork(key)
+            }
+        }
+        store.setSleepTimer(timer)
+    }
+
     fun pause() { player?.pause() }
     fun clear() { player?.run { stop(); clearMediaItems() } }
     internal fun captureRetry(): ManualPlaybackRetry? = player?.let { ManualPlaybackRetry.capture(it, retryRevision) }

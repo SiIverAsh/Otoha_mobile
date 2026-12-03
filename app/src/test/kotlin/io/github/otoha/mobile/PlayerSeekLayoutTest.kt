@@ -115,7 +115,7 @@ class PlayerSeekLayoutTest {
                         work = work,
                         player = player,
                         incognito = false,
-                        sleepDeadline = 0L,
+                        sleepTimer = SleepTimer.Off,
                         onSleep = {},
                         retrying = false,
                         onRetry = {},
