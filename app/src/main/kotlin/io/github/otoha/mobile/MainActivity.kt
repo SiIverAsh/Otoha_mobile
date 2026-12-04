@@ -73,9 +73,11 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.annotation.DrawableRes
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -185,6 +187,19 @@ private val ReleaseOrderOptions = listOf(
     null to "默认排序",
     ReleaseOrder.DESCENDING to "发售时间 · 由新到旧",
     ReleaseOrder.ASCENDING to "发售时间 · 由旧到新",
+)
+
+private data class BottomNavTab(
+    val label: String,
+    @param:DrawableRes val iconRes: Int,
+    @param:DrawableRes val selectedIconRes: Int,
+)
+
+private val BottomNavTabs = listOf(
+    BottomNavTab("发现", R.drawable.ic_nav_explore, R.drawable.ic_nav_explore_filled),
+    BottomNavTab("收藏", R.drawable.ic_nav_favorite, R.drawable.ic_nav_favorite_filled),
+    BottomNavTab("最近", R.drawable.ic_nav_recent, R.drawable.ic_nav_recent_filled),
+    BottomNavTab("设置", R.drawable.ic_nav_settings, R.drawable.ic_nav_settings_filled),
 )
 
 class MainActivity : ComponentActivity() {
@@ -359,14 +374,44 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         )
                     }
                 }
-                NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-                    listOf("发现" to "◉", "收藏" to "♡", "最近" to "◷", "设置" to "☷").forEachIndexed { index, item ->
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                NavigationBar(
+                    modifier = Modifier.heightIn(min = 84.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    tonalElevation = 0.dp,
+                ) {
+                    BottomNavTabs.forEachIndexed { index, item ->
+                        val isSelected = tab == index && !inDetail && !searchOpen
                         val press = rememberButtonPress()
-                        NavigationBarItem(selected = tab == index && !inDetail && !searchOpen,
+                        NavigationBarItem(
+                            selected = isSelected,
                             onClick = { vm.closeDetail(); searchOpen = false; tab = index },
-                            modifier = press.modifier,
+                            modifier = press.modifier.padding(vertical = 2.dp),
                             interactionSource = press.interactionSource,
-                            icon = { Text(item.second) }, label = { ButtonLabel(item.first, maxLines = 1) })
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            icon = {
+                                Icon(
+                                    painter = painterResource(if (isSelected) item.selectedIconRes else item.iconRes),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
                     }
                 }
             }
@@ -479,42 +524,64 @@ private fun OtohaAppContent(vm: MainViewModel) {
                             recentGridState, vm::open, recentOrder, { recentOrder = it },
                             leading = {
                                 personal.snapshot?.takeIf { vm.visible(it.work) }?.let { snapshot ->
+                                    val shape = RoundedCornerShape(18.dp)
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
+                                        shape = shape,
                                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                                     ) {
-                                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text("接着听", style = MaterialTheme.typography.titleMedium)
-                                            ScrollingTitle(snapshot.work.title)
-                                            WorkRatingBadge(snapshot.work.rating)
-                                            val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
-                                                ?.takeIf(String::isNotBlank)
-                                            val position = time(snapshot.positionMs)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                if (trackTitle != null) {
-                                                    CopyableTrackTitle(
-                                                        trackTitle,
-                                                        Modifier.weight(1f, fill = false),
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Cover(snapshot.work, Modifier.width(76.dp).aspectRatio(WORK_COVER_ASPECT_RATIO))
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        "接着听",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                    WorkRatingBadge(snapshot.work.rating)
+                                                }
+                                                ScrollingTitle(
+                                                    snapshot.work.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
+                                                    ?.takeIf(String::isNotBlank)
+                                                val position = time(snapshot.positionMs)
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    if (trackTitle != null) {
+                                                        CopyableTrackTitle(
+                                                            trackTitle,
+                                                            Modifier.weight(1f, fill = false),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                        )
+                                                    }
+                                                    Text(
+                                                        if (trackTitle == null) position else "· $position",
                                                         style = MaterialTheme.typography.bodySmall,
                                                     )
                                                 }
-                                                Text(
-                                                    if (trackTitle == null) position else "· $position",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                )
                                             }
                                             OtohaButton(
                                                 enabled = (playbackShell.connected || playbackShell.error == null) && !state.restoring,
                                                 onClick = { vm.restore(snapshot); playerOpen = true },
-                                                label = if (state.restoring) "正在刷新播放地址…" else "恢复播放",
+                                                label = if (state.restoring) "正在刷新…" else "恢复播放",
                                             )
                                         }
                                     }
                                 }
-                                Text(
-                                    "累计收听时长 · ${time(personal.listeningTimeMs)}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
                                 ListeningActivityChart(personal, today = rememberLocalDate(), onOpenWork = vm::open)
                             })
                         else -> SettingsScreen(personal.showRestricted, incognito, vm::setRestricted, vm.store::setIncognito,

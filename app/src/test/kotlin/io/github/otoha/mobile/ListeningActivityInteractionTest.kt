@@ -24,6 +24,7 @@ import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,28 +35,48 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w320dp-h720dp")
+@Config(sdk = [36], qualifiers = "w360dp-h800dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ListeningActivityInteractionTest {
     @Test
-    fun crossingEachDurationThresholdMakesTheDayBrighter() {
+    fun crossingEachDurationThresholdMakesDarkCellsBrighterAndLightCellsDeeper() {
         val starts = listOf(0L, 1L, 900_000L, 3_600_000L, 7_200_000L)
         val bands = starts.map(ListeningBand::forDuration)
         assertEquals(ListeningBand.entries, bands)
         for ((previous, next) in bands.zipWithNext()) {
             assertEquals(previous, ListeningBand.forDuration(next.minimumMs - 1L))
-            assertTrue(next.fill.luminance() > previous.fill.luminance())
+            assertTrue(next.cellColor(darkTheme = true).luminance() > previous.cellColor(darkTheme = true).luminance())
+            assertTrue(next.cellColor(darkTheme = false).luminance() < previous.cellColor(darkTheme = false).luminance())
         }
     }
 
     @Test
-    fun pickingAnEarlierMonthShowsItsOwnDatesAndExactListeningTime() {
+    fun contributionWeeksAlignToMondayAndRespectYearBoundaries() {
+        val today = LocalDate.of(2026, 3, 4) // Wednesday
+        val trailing = listeningContributionWeeks(today = today, recentWeeks = 20)
+        assertEquals(20, trailing.size)
+        assertTrue(trailing.all { it.size == 7 })
+        assertEquals(LocalDate.of(2026, 3, 2), trailing.last().first())
+        assertEquals(LocalDate.of(2026, 3, 8), trailing.last().last())
+
+        val year2025 = listeningContributionWeeks(today = today, year = 2025)
+        val nonNullDays = year2025.flatten().filterNotNull()
+        assertEquals(LocalDate.of(2025, 1, 1), nonNullDays.first())
+        assertEquals(LocalDate.of(2025, 12, 31), nonNullDays.last())
+        assertEquals(365, nonNullDays.size)
+    }
+
+    @Test
+    fun calendarButtonStartsCollapsedThenExpandsGitHubHeatmapAndOpensDayDetails() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val today = LocalDate.of(2026, 3, 4)
         val daily = mapOf(
-            "2026-01-31" to 3_005_000L, "2026-03-01" to 1_000L, "2026-03-02" to 1_500_000L,
-            "2026-03-03" to 7_200_000L, "2026-03-04" to 3_600_000L,
+            "2026-01-31" to 3_005_000L,
+            "2026-03-01" to 1_000L,
+            "2026-03-02" to 1_500_000L,
+            "2026-03-03" to 7_200_000L,
+            "2026-03-04" to 3_600_000L,
         )
         val rain = WorkSummary(WorkRef(SourceId.ASMR_ONE, "1"), "雨声", rating = ContentRating.GENERAL)
         val night = WorkSummary(WorkRef(SourceId.ASMR18, "1"), "夜曲", rating = ContentRating.GENERAL)
@@ -64,7 +85,11 @@ class ListeningActivityInteractionTest {
             works = listOf(rain, night, hidden).associateBy { it.ref.key },
             byDay = mapOf("2026-01-31" to mapOf(rain.ref.key to 60_000L, night.ref.key to 600_000L, hidden.ref.key to 2_345_000L)),
         )
-        val history = PersonalData(dailyListeningMs = daily, listeningWorkIndex = index)
+        val history = PersonalData(
+            listeningTimeMs = 15_306_000L,
+            dailyListeningMs = daily,
+            listeningWorkIndex = index,
+        )
         val opened = mutableListOf<WorkSummary>()
         var root: RootForTest? = null
         try {
@@ -73,35 +98,36 @@ class ListeningActivityInteractionTest {
                 SideEffect { root = view as? RootForTest }
                 MaterialTheme(colorScheme = otohaColors(dark = false)) {
                     Surface(Modifier.padding(horizontal = 20.dp)) {
-                        ListeningActivityChart(history, today) { opened.add(it) }
+                        ListeningActivityChart(history, today, onOpenWork = { opened.add(it) })
                     }
                 }
             }.use { frames ->
                 frames.advance(24)
                 val chart = checkNotNull(root)
+
+                // Starts collapsed to keep the Recent page clean.
+                val toggle = chart.nodes().single { it.describes("收听活动日历") }
+                assertEquals("已折叠", toggle.config.getOrNull(SemanticsProperties.StateDescription))
+                assertFalse(chart.nodes().any { it.describes("2026年3月4日，今天") })
+
+                // Tap the GitHub-style calendar button to expand the contribution graph.
+                toggle.click()
+                frames.advance(36)
+                assertEquals("已展开", chart.nodes().single { it.describes("收听活动日历") }
+                    .config.getOrNull(SemanticsProperties.StateDescription))
+
                 val days = chart.nodes()
                 assertTrue(days.any { it.hasText("今天 · 收听 1:00:00") })
-                assertTrue(days.none { it.hasText("<15分") || it.hasText("2小时+") })
                 val future = days.single { it.describes("2026年3月5日，未来日期") }
                 assertTrue(SemanticsProperties.Disabled in future.config)
+
                 days.single { it.describes("2026年3月4日，今天，收听 1:00:00") }.click()
                 frames.advance(24)
                 assertTrue(windowNodes().any { it.hasText("当天只记录了总时长") })
                 windowNodes().single { it.hasText("关闭") }.click()
                 frames.advance(24)
 
-                chart.nodes().single { it.hasText("2026年3月 ▾") }.click()
-                frames.advance(24)
-                val months = windowNodes().filter { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton }.toList()
-                assertEquals(12, months.size)
-                assertTrue(SemanticsProperties.Disabled in months.single { it.describes("2026年4月") }.config)
-                months.single { it.describes("2026年1月") }.click()
-                frames.advance(24)
-                chart.nodes().single { it.describes("2026年1月1日，收听 0:00") }.click()
-                frames.advance(24)
-                assertTrue(windowNodes().any { it.hasText("当天没有收听记录") })
-                windowNodes().single { it.hasText("关闭") }.click()
-                frames.advance(24)
+                // Open 2026-01-31 directly from the 20-week heatmap and inspect per-work breakdown.
                 chart.nodes().single { it.describes("2026年1月31日，收听 50:05") }.click()
                 frames.advance(24)
                 val details = windowNodes().toList()
@@ -121,31 +147,30 @@ class ListeningActivityInteractionTest {
     }
 
     @Test
-    fun emptyCalendarCanOpenADayInAPreviousYear() {
+    fun rangePickerSwitchesHeatmapToAPreviousYear() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val today = LocalDate.of(2026, 1, 3)
-        val history = PersonalData()
+        val history = PersonalData(dailyListeningMs = mapOf("2025-12-08" to 120_000L))
         try {
             ComposeTestFrames(controller.get()) {
-                MaterialTheme { ListeningActivityChart(history, today) {} }
+                MaterialTheme {
+                    ListeningActivityChart(history, today, onOpenWork = {}, initiallyExpanded = true)
+                }
             }.use { frames ->
                 frames.advance(24)
-                windowNodes().single { it.hasText("2026年1月 ▾") }.click()
+                windowNodes().single { it.hasText("近 20 周 ▾") }.click()
                 frames.advance(24)
-                assertTrue(SemanticsProperties.Disabled in windowNodes().single { it.hasText("下一年") }.config)
-                windowNodes().single { it.hasText("上一年") }.click()
-                frames.advance(12)
-                windowNodes().single { it.describes("2025年12月") }.click()
+                val choices = windowNodes().filter { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton }.toList()
+                assertTrue(choices.any { it.describes("最近 20 周") })
+                assertTrue(choices.any { it.describes("2026年") })
+                choices.single { it.describes("2025年") }.click()
                 frames.advance(24)
-                val first = windowNodes().single { it.describes("2025年12月1日，收听 0:00") }
-                val followingWeek = windowNodes().single { it.describes("2025年12月8日，收听 0:00") }
-                val density = controller.get().resources.displayMetrics.density
-                val weekSpacingDp = (followingWeek.boundsInRoot.top - first.boundsInRoot.top) / density
-                assertTrue("Week spacing was ${weekSpacingDp}dp", weekSpacingDp in 36f..38f)
-                followingWeek.click()
+
+                val day = windowNodes().single { it.describes("2025年12月8日，收听 2:00") }
+                day.click()
                 frames.advance(24)
                 assertTrue(windowNodes().any { it.hasText("2025年12月8日") })
-                assertTrue(windowNodes().any { it.hasText("当天没有收听记录") })
+                assertTrue(windowNodes().any { it.hasText("收听时长 · 2:00") })
             }
         } finally {
             controller.pause().stop().destroy()

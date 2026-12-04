@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
@@ -88,6 +89,12 @@ class StartupTest {
                 assertFalse("按需浏览，选择喜欢的版本开始聆听。" in discoveryText)
                 assertFalse("为安静的片刻" in discoveryText)
                 assertFalse("无痕聆听中" in discoveryText)
+
+                val navTabs = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
+                    .filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Tab }
+                assertTrue(navTabs.size == 4)
+                val density = activity.resources.displayMetrics.density
+                assertTrue(navTabs.all { it.boundsInRoot.height / density >= 68f })
 
                 app.store.setIncognito(value = true)
                 frames.advance(24)
