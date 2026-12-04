@@ -83,6 +83,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -178,9 +179,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OtohaApp(vm: MainViewModel = viewModel()) {
+    CompositionLocalProvider(LocalWorkMetadataLoader provides vm::loadWorkMetadata) {
+        OtohaAppContent(vm)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OtohaAppContent(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val personal by vm.store.data.collectAsStateWithLifecycle()
     val incognito by vm.store.incognito.collectAsStateWithLifecycle()
@@ -718,40 +726,56 @@ internal fun WorkCard(
     showSource: Boolean = false,
     onClick: () -> Unit,
 ) {
+    var showMetadata by remember(work.ref) { mutableStateOf(false) }
     val press = rememberButtonPress()
-    Card(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth().then(press.modifier),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = RoundedCornerShape(18.dp),
-        interactionSource = press.interactionSource,
-    ) {
-        Cover(work, Modifier.fillMaxWidth().aspectRatio(WORK_COVER_ASPECT_RATIO))
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ScrollingTitle(work.title, style = MaterialTheme.typography.titleSmall)
-            WorkRatingBadge(work.rating)
-            val source = work.ref.source.takeIf { showSource }?.displayName().orEmpty()
-            val credit = listOf(source, work.workNumber, work.circle)
-                .filter(String::isNotBlank)
-                .joinToString(" · ")
-            if (credit.isNotEmpty()) {
-                Text(
-                    credit,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (work.actors.isNotEmpty()) {
-                Text(
-                    work.actors.joinToString(" / "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+    val shape = RoundedCornerShape(18.dp)
+    Box(modifier.fillMaxWidth(), propagateMinConstraints = true) {
+        Card(
+            modifier = Modifier.fillMaxWidth().then(press.modifier).clip(shape).combinedClickable(
+                interactionSource = press.interactionSource,
+                indication = ripple(),
+                role = Role.Button,
+                onClickLabel = "打开作品详情",
+                onLongClickLabel = "查看作品资料",
+                onLongClick = { showMetadata = true },
+                onClick = onClick,
+            ),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            shape = shape,
+        ) {
+            WorkCardContent(work, showSource)
+        }
+        if (showMetadata) WorkMetadataBubble(work, onDismiss = { showMetadata = false })
+    }
+}
+
+@Composable
+private fun WorkCardContent(work: WorkSummary, showSource: Boolean) {
+    Cover(work, Modifier.fillMaxWidth().aspectRatio(WORK_COVER_ASPECT_RATIO))
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ScrollingTitle(work.title, style = MaterialTheme.typography.titleSmall)
+        WorkRatingBadge(work.rating)
+        val source = work.ref.source.takeIf { showSource }?.displayName().orEmpty()
+        val credit = listOf(source, work.workNumber, work.circle)
+            .filter(String::isNotBlank)
+            .joinToString(" · ")
+        if (credit.isNotEmpty()) {
+            Text(
+                credit,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (work.actors.isNotEmpty()) {
+            Text(
+                work.actors.joinToString(" / "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

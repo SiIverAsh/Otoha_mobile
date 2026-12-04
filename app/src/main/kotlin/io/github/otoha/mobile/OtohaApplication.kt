@@ -7,6 +7,8 @@ import io.github.otoha.core.AsmrOneClient
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceHttp
 import io.github.otoha.core.SourceId
+import io.github.otoha.core.WorkMetadata
+import io.github.otoha.core.WorkSummary
 
 /** Gets the process owner shared by the playback service and its UI connection. */
 internal val Context.otohaApplication: OtohaApplication
@@ -26,6 +28,9 @@ class OtohaApplication : Application() {
         super.onCreate()
         crashReports.install()
     }
+
+    /** Uses the shared transport and rate limits for card metadata lookups. */
+    internal suspend fun fetchWorkMetadata(work: WorkSummary): WorkMetadata? = http.getWorkMetadata(work)
 
     /** Each request captures an immutable mirror configuration, while sharing transport/rate limits. */
     fun source(id: SourceId): SourceClient = when (id) {

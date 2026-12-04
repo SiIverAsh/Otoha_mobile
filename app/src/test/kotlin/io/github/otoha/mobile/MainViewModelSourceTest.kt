@@ -15,16 +15,20 @@ import io.github.otoha.core.FacetValue
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
+import io.github.otoha.core.WorkMetadata
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
 import java.io.IOException
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,11 +43,12 @@ class MainViewModelSourceTest {
     private val one = TestSource(SourceId.ASMR_ONE, "123456", "https://one.test/audio.mp3")
     private val eighteen = TestSource(SourceId.ASMR18, "allages/rj123456", "https://eighteen.test/audio.m3u8")
     private val modelStore = ViewModelStore()
+    private var fetchMetadata: suspend (WorkSummary) -> WorkMetadata? = { error("Unexpected card lookup") }
     private val viewModel by lazy {
         val application = checkNotNull(RuntimeEnvironment.getApplication() as? OtohaApplication)
         val sources = listOf(one, eighteen).associateBy { it.source }
         val factory = viewModelFactory {
-            initializer { MainViewModel(application, sources::getValue, Dispatchers.Unconfined) }
+            initializer { MainViewModel(application, sources::getValue, Dispatchers.Unconfined, fetchMetadata) }
         }
         ViewModelProvider.create(modelStore, factory)[MainViewModel::class]
     }
@@ -227,6 +232,51 @@ class MainViewModelSourceTest {
         requireNotNull(pending).resume(one.detail)
 
         assertEquals(eighteen.detail, viewModel.state.value.detail)
+    }
+
+    @Test
+    fun metadataIsLoadedOnlyOnDemandAndCachedSeparatelyForEachSource() = runBlocking {
+        val requested = mutableListOf<WorkRef>()
+        fetchMetadata = { work ->
+            requested += work.ref
+            WorkMetadata(illustrators = listOf(work.ref.source.name))
+        }
+        viewModel.selectSource(SourceId.ASMR18)
+        assertTrue(requested.isEmpty())
+
+        for (work in listOf(one.work, eighteen.work, one.work)) {
+            val expected = WorkMetadata(illustrators = listOf(work.ref.source.name))
+            assertEquals(WorkMetadataResult.Loaded(expected), viewModel.loadWorkMetadata(work))
+        }
+        assertEquals(listOf(one.work.ref, eighteen.work.ref), requested)
+        assertTrue(one.detailRequests.isEmpty() && eighteen.detailRequests.isEmpty())
+        assertNull(viewModel.state.value.detail)
+        assertTrue(viewModel.store.data.value.recent.isEmpty())
+    }
+
+    @Test
+    fun missingMetadataAndNetworkErrorsAreDifferentAndALaterRequestCanSucceed() = runBlocking {
+        var attempts = 0
+        val credits = WorkMetadata(illustrators = listOf("Mio"))
+        fetchMetadata = {
+            when (++attempts) {
+                1 -> null
+                2 -> throw IOException("offline")
+                else -> credits
+            }
+        }
+
+        assertEquals(WorkMetadataResult.Unavailable, viewModel.loadWorkMetadata(one.work))
+        assertEquals(WorkMetadataResult.Failed, viewModel.loadWorkMetadata(one.work))
+        assertEquals(WorkMetadataResult.Loaded(credits), viewModel.loadWorkMetadata(one.work))
+    }
+
+    @Test
+    fun dismissingACardCanCancelTheMetadataRequest() {
+        fetchMetadata = { throw CancellationException("Card dismissed") }
+        assertThrows(CancellationException::class.java) {
+            runBlocking { viewModel.loadWorkMetadata(one.work) }
+        }
     }
 
     @Test

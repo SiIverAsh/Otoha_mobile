@@ -41,7 +41,7 @@ internal fun parseDlsiteSeries(body: String, workNumber: String, storefront: Str
 }
 
 /** Matches the series lookup and archive to the edition's storefront. */
-internal fun dlsiteStorefront(workNumber: String, rating: ContentRating): String = when (workNumber.take(2)) {
+fun dlsiteStorefront(workNumber: String, rating: ContentRating): String = when (workNumber.take(2)) {
     "BJ" -> "books"
     "VJ" -> if (rating == ContentRating.GENERAL) "soft" else "pro"
     else -> if (rating == ContentRating.GENERAL) "home" else "maniax"

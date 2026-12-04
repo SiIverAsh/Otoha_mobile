@@ -2,6 +2,7 @@ package io.github.otoha.mobile
 
 import android.app.Application
 import android.util.Log
+import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
@@ -15,6 +16,7 @@ import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
+import io.github.otoha.core.WorkMetadata
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
 import java.io.IOException
@@ -35,6 +37,15 @@ import kotlinx.coroutines.withContext
 
 private const val RECOMMENDATION_LIMIT = 8
 private const val RECOMMENDATION_REFERENCE_LIMIT = 200
+
+private const val METADATA_CACHE_SIZE = 64
+
+/** The outcome of a card lookup, independent of playback and detail navigation. */
+internal sealed interface WorkMetadataResult {
+    data class Loaded(val metadata: WorkMetadata) : WorkMetadataResult
+    data object Unavailable : WorkMetadataResult
+    data object Failed : WorkMetadataResult
+}
 
 data class CatalogUi(
     val works: List<WorkSummary> = emptyList(),
@@ -94,6 +105,7 @@ class MainViewModel internal constructor(
     private val app: OtohaApplication,
     private val sourceFor: (SourceId) -> SourceClient,
     private val recommendationDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val fetchWorkMetadata: suspend (WorkSummary) -> WorkMetadata? = app::fetchWorkMetadata,
 ) : AndroidViewModel(app) {
     constructor(application: Application) : this(application as OtohaApplication, application::source)
 
@@ -105,6 +117,7 @@ class MainViewModel internal constructor(
     private val searchPages = CatalogPageCache<SourceId>(capacity = 8)
     private val knownWorks = mutableMapOf<String, WorkSummary>()
     private val worksWithoutSeries = mutableSetOf<String>()
+    private val metadataCache = LruCache<String, WorkMetadata>(METADATA_CACHE_SIZE)
     private val facetCache = mutableMapOf<Pair<SourceId, FacetKind>, List<FacetValue>>()
     private val recommendationsVisible = MutableStateFlow(false)
     private val recommendationCatalog = RecommendationCatalog(sourceFor, ::revision)
@@ -455,6 +468,20 @@ class MainViewModel internal constructor(
         facetJob?.cancel()
         mutableState.value = state.value.copy(facetPicker = null)
     }
+    /** Loads credits for the pressed card, keeping successful lookups for this session. */
+    internal suspend fun loadWorkMetadata(work: WorkSummary): WorkMetadataResult {
+        metadataCache.get(work.ref.key)?.let { return WorkMetadataResult.Loaded(it) }
+        return try {
+            val metadata = fetchWorkMetadata(work) ?: return WorkMetadataResult.Unavailable
+            currentCoroutineContext().ensureActive()
+            metadataCache.put(work.ref.key, metadata)
+            WorkMetadataResult.Loaded(metadata)
+        } catch (error: IOException) {
+            Log.w("MainViewModel", "Could not load work metadata (${error.javaClass.simpleName})")
+            WorkMetadataResult.Failed
+        }
+    }
+
     fun open(work: WorkSummary) {
         if (!visible(work)) { message("请先在设置中启用分级内容显示"); return }
         open(work.ref, knownWork = work)

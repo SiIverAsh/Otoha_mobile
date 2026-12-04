@@ -54,8 +54,29 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
 
     suspend fun get(url: String, source: SourceId): String = fetch(url, source).decodeText()
 
+    /** Reads credits without requesting the track list, playlists, or other playback data. */
+    suspend fun getWorkMetadata(work: WorkSummary): WorkMetadata? = when (work.ref.source) {
+        SourceId.ASMR18 -> getAsmr18Metadata(work.ref)
+        SourceId.ASMR_ONE -> getDlsiteProduct(work, ::parseDlsiteMetadata)
+    }
+
+    private suspend fun getAsmr18Metadata(ref: WorkRef): WorkMetadata? {
+        val url = try {
+            Asmr18Parser.pageUrl(ref.pageUrl.ifBlank { "${Asmr18Parser.baseUrl}/${ref.id}/" })
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        val html = readPublishedPage { get(url, SourceId.ASMR18) } ?: return null
+        return withContext(Dispatchers.Default) { parseAsmr18Metadata(html, url) }
+    }
+
     /** Reads only the published series of the requested DLsite edition. */
-    internal suspend fun getDlsiteSeries(work: WorkSummary): FacetValue? {
+    internal suspend fun getDlsiteSeries(work: WorkSummary): FacetValue? = getDlsiteProduct(work, ::parseDlsiteSeries)
+
+    private suspend fun <T> getDlsiteProduct(
+        work: WorkSummary,
+        parse: (String, String, String) -> T?,
+    ): T? {
         val number = AsmrOneParser.canonicalWorkNumber(work.workNumber.ifBlank { work.ref.id })
         if (number.isEmpty()) return null
         val section = dlsiteStorefront(number, work.rating)
@@ -64,13 +85,15 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
             .addQueryParameter("locale", "ja_JP")
             .build()
         val request = Request.Builder().url(url).header("User-Agent", SOURCE_USER_AGENT).build()
-        val body = try {
-            fetch(request, dlsiteGate).decodeText()
-        } catch (error: SourceException) {
-            if (!error.challenge && (error.status == 404 || error.status == 410)) return null
-            throw error
-        }
-        return withContext(Dispatchers.Default) { parseDlsiteSeries(body, number, section) }
+        val body = readPublishedPage { fetch(request, dlsiteGate).decodeText() } ?: return null
+        return withContext(Dispatchers.Default) { parse(body, number, section) }
+    }
+
+    /** A removed work has no record. Access challenges and transport failures remain retryable. */
+    private suspend fun readPublishedPage(read: suspend () -> String): String? = try {
+        read()
+    } catch (error: SourceException) {
+        if (!error.challenge && (error.status == 404 || error.status == 410)) null else throw error
     }
 
     /** Looks up edition numbers in the official series archive on the original storefront. */
