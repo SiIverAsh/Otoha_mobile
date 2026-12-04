@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.AbstractComposeView
@@ -67,6 +68,40 @@ class WorkTagCopyTest {
     @Test
     fun detailCircleLongPressOffersToCopyAndShortTapFilters() {
         assertDetailFacetCopiesAndFilters(circle)
+    }
+
+    @Test
+    fun detailSeriesChipCopiesItsNameAndOpensTheSeriesFilter() {
+        val series = FacetValue(SourceId.ASMR_ONE, FacetKind.SERIES, "SRI0000123", "雨宿り", queryValue = "maniax")
+        val summary = mutableStateOf(work.copy(facets = listOf(tag, series)))
+        var selected: FacetValue? = null
+        inspectTag(
+            content = {
+                DetailScreen(WorkDetail(summary.value, emptyList()), false, true, {}, { selected = it }, {})
+            },
+            shownLabel = "系列 · ${series.name}",
+        ) { node, clipboard, view, frames ->
+            val root = checkNotNull(view as? RootForTest)
+            val tagNode = root.labelNode(tag.name)
+            assertEquals("Series and topic chips share a row",
+                tagNode.boundsInRoot.center.y, node.boundsInRoot.center.y, 1f)
+            assertDetailCopyAction(node, clipboard, view, frames, series.name)
+            assertNull(selected)
+
+            touch(node, view, Duration.ZERO)
+            assertEquals(series, selected)
+            summary.value = work
+            frames.advance(24)
+            val remainingNodes = root.semanticsOwner.getAllSemanticsNodes(
+                mergingEnabled = false,
+                skipDeactivatedNodes = true,
+            )
+            assertTrue(remainingNodes.none { remaining ->
+                remaining.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.startsWith("系列 · ") }
+            })
+            touch(root.labelNode(tag.name), view, Duration.ZERO)
+            assertEquals(tag, selected)
+        }
     }
 
     @Test

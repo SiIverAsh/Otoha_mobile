@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -232,6 +233,79 @@ class MainViewModelSourceTest {
         requireNotNull(pending).resume(one.detail)
 
         assertEquals(eighteen.detail, viewModel.state.value.detail)
+    }
+
+    @Test
+    fun sparseDetailShowsTracksBeforeItsSeriesArrivesAndReusesTheSeriesOnReopen() {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        var pending: Continuation<FacetValue?>? = null
+        val lookups = mutableListOf<WorkRef>()
+        one.seriesFor = { work ->
+            lookups += work.ref
+            suspendCoroutine { pending = it }
+        }
+
+        viewModel.open(one.work)
+        assertEquals(one.detail, viewModel.state.value.detail)
+        assertFalse(viewModel.state.value.detailLoading)
+        requireNotNull(pending).resume(series)
+        val member = one.work.copy(facets = listOf(series))
+        assertEquals(one.detail.copy(summary = member), viewModel.state.value.detail)
+        assertEquals(member, viewModel.state.value.catalog.works.single())
+
+        viewModel.closeDetail()
+        viewModel.open(one.work)
+        assertEquals(series, viewModel.state.value.detail?.summary?.series)
+        assertEquals(listOf(one.work.ref), lookups)
+    }
+
+    @Test
+    fun detailUsesSeriesFromNewerCardMetadataWithoutRepeatingTheLookup() = runBlocking {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        fetchMetadata = { WorkMetadata(series = series) }
+        val lookups = mutableListOf<WorkRef>()
+        one.seriesFor = { work ->
+            lookups += work.ref
+            null
+        }
+        viewModel.open(one.work)
+        viewModel.closeDetail()
+
+        viewModel.loadWorkMetadata(one.work)
+        viewModel.open(one.work)
+
+        assertEquals(series, viewModel.state.value.detail?.summary?.series)
+        assertEquals(listOf(one.work.ref), lookups)
+    }
+
+    @Test
+    fun lateSeriesLookupCannotChangeAnotherWorksDetail() {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        var pending: Continuation<FacetValue?>? = null
+        one.seriesFor = { suspendCoroutine { pending = it } }
+
+        viewModel.open(one.work)
+        viewModel.open(eighteen.work)
+        requireNotNull(pending).resume(series)
+
+        assertEquals(eighteen.detail, viewModel.state.value.detail)
+    }
+
+    @Test
+    fun seriesFailureLeavesDetailPlayableAndRetriesUntilAbsenceIsConfirmed() {
+        var attempts = 0
+        one.seriesFor = {
+            if (++attempts == 1) throw IOException("offline")
+            null
+        }
+
+        repeat(3) {
+            viewModel.open(one.work)
+            assertEquals(one.detail, viewModel.state.value.detail)
+            assertFalse(viewModel.state.value.detailLoading)
+            viewModel.closeDetail()
+        }
+        assertEquals(2, attempts)
     }
 
     @Test

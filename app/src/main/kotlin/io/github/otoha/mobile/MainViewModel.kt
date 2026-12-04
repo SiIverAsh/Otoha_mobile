@@ -369,6 +369,7 @@ class MainViewModel internal constructor(
             mutableState.value = current.copy(
                 catalog = current.catalog.withKnownSeries(),
                 search = current.search.copy(pages = current.search.pages.mapValues { it.value.withKnownSeries() }),
+                detail = current.detail?.let { it.copy(summary = withKnownSeries(it.summary)) },
             )
         }
         state.value.facetPicker?.let { picker ->
@@ -442,25 +443,32 @@ class MainViewModel internal constructor(
     private suspend fun discoverPageSeries(client: SourceClient, reload: Boolean): String? {
         var failed = false
         for (work in state.value.catalog.works) {
-            if (!visible(work) || withKnownSeries(work).series != null) continue
-            if (!reload && work.ref.key in worksWithoutSeries) continue
-            currentCoroutineContext().ensureActive()
-            val series = try {
-                client.lookupSeries(work)
-            } catch (error: IOException) {
-                Log.w("MainViewModel", "Series lookup failed (${error.javaClass.simpleName})")
-                failed = true
-                continue
-            }
-            currentCoroutineContext().ensureActive()
-            if (series == null) {
-                worksWithoutSeries += work.ref.key
-            } else {
-                val known = knownWorks[work.ref.key] ?: work
-                rememberWorks(listOf(known.copy(facets = known.facets.filterNot { it.kind == FacetKind.SERIES } + series)))
-            }
+            if (visible(work) && !discoverSeries(client, work, reload)) failed = true
         }
         return if (failed) "部分 DLsite 作品资料读取失败" else null
+    }
+
+    /** Records a series or a confirmed absence. A failed request can be retried. */
+    private suspend fun discoverSeries(client: SourceClient, work: WorkSummary, reload: Boolean = false): Boolean {
+        val key = work.ref.key
+        if (withKnownSeries(work).series != null) return true
+        val cached = if (reload) null else metadataCache.get(key)
+        if (cached == null && !reload && key in worksWithoutSeries) return true
+        currentCoroutineContext().ensureActive()
+        val series = try {
+            if (cached != null) cached.series else client.lookupSeries(work)
+        } catch (error: IOException) {
+            Log.w("MainViewModel", "Series lookup failed (${error.javaClass.simpleName})")
+            return false
+        }
+        currentCoroutineContext().ensureActive()
+        if (series == null) {
+            worksWithoutSeries += key
+        } else {
+            val known = knownWorks[key] ?: work
+            rememberWorks(listOf(known.copy(facets = known.facets.filterNot { it.kind == FacetKind.SERIES } + series)))
+        }
+        return true
     }
 
     fun closeFacetPicker() {
@@ -510,7 +518,10 @@ class MainViewModel internal constructor(
                 if (!visible(result.summary)) {
                     mutableState.value = state.value.copy(detailLoading = false)
                     message("此作品的分级信息不在当前显示范围内")
-                } else mutableState.value = state.value.copy(detail = result, detailLoading = false)
+                    return@launch
+                }
+                mutableState.value = state.value.copy(detail = result, detailLoading = false)
+                if (ref.source == SourceId.ASMR_ONE) discoverSeries(client, result.summary)
             } catch (cancel: CancellationException) { throw cancel
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()

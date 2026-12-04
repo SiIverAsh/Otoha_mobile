@@ -855,9 +855,6 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
                     fontWeight = FontWeight.SemiBold,
                 )
                 WorkRatingBadge(detail.summary.rating)
-                detail.summary.series?.let { series ->
-                    WorkFacetChip(label = "系列 · ${series.name}", onClick = { onFacet(series) })
-                }
                 val circle = detail.summary.facets.firstOrNull { it.kind == FacetKind.CIRCLE }
                 if (circle != null) {
                     WorkFacetChip(label = circle.name, onClick = { onFacet(circle) })
@@ -878,6 +875,7 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
                 facets = PlayerInfo.tagFacets(detail.summary),
                 labels = PlayerInfo.tagLabels(detail.summary),
                 onFacet = onFacet,
+                series = detail.summary.series,
             )
         }
         item {
@@ -972,11 +970,23 @@ private fun DetailTrackButton(track: AudioTrack, title: String, onPlay: (() -> U
 }
 
 @Composable
-private fun DetailFacetChips(facets: List<FacetValue>, labels: List<String>, onFacet: (FacetValue) -> Unit) {
-    if (facets.isEmpty() && labels.isEmpty()) return
+private fun DetailFacetChips(
+    facets: List<FacetValue>,
+    labels: List<String>,
+    onFacet: (FacetValue) -> Unit,
+    series: FacetValue? = null,
+) {
+    if (series == null && facets.isEmpty() && labels.isEmpty()) return
     val facetNames = facets.mapTo(mutableSetOf()) { it.name }
     val modifier = Modifier.widthIn(max = 240.dp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (series != null) {
+            WorkFacetChip(
+                label = "系列 · ${series.name}",
+                copyText = series.name,
+                onClick = { onFacet(series) },
+            )
+        }
         facets.forEach { facet ->
             WorkFacetChip(
                 label = facet.name,

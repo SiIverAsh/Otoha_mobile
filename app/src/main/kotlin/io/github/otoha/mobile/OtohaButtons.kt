@@ -173,10 +173,11 @@ internal fun OtohaFilterChip(selected: Boolean, onClick: () -> Unit, label: Stri
 internal fun WorkFacetChip(
     label: String,
     modifier: Modifier = Modifier,
+    copyText: String = label,
     onClick: (() -> Unit)? = null,
 ) {
     val press = rememberButtonPress()
-    CopyMenuAnchor(text = label, modifier = modifier) { openCopyMenu ->
+    CopyMenuAnchor(text = copyText, modifier = modifier) { openCopyMenu ->
         val gestures = if (onClick == null) {
             Modifier.copyMenuOnLongPress(openCopyMenu)
         } else {
