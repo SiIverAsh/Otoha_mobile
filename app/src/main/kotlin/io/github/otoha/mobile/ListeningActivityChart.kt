@@ -17,8 +17,11 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -31,11 +34,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,11 +60,13 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.otoha.core.ContentRating
@@ -157,15 +166,36 @@ internal fun availableListeningYears(dailyListeningMs: Map<String, Long>, today:
 private fun listeningDurationLabel(ms: Long): String =
     if (ms in 1L..999L) "不足1秒" else PlayerInfo.formatDuration(ms)
 
+internal fun ListeningBand.summaryLabel(): String = when (this) {
+    ListeningBand.NONE -> "暂无收听"
+    ListeningBand.SHORT -> "轻度聆听"
+    ListeningBand.QUARTER_HOUR -> "安静片刻"
+    ListeningBand.HOUR -> "沉浸聆听"
+    ListeningBand.TWO_HOURS -> "深度聆听"
+}
+
+private fun DayOfWeek.chineseLabel(): String = when (this) {
+    DayOfWeek.MONDAY -> "星期一"
+    DayOfWeek.TUESDAY -> "星期二"
+    DayOfWeek.WEDNESDAY -> "星期三"
+    DayOfWeek.THURSDAY -> "星期四"
+    DayOfWeek.FRIDAY -> "星期五"
+    DayOfWeek.SATURDAY -> "星期六"
+    DayOfWeek.SUNDAY -> "星期日"
+}
+
 /**
  * Compact GitHub-style listening activity button and expandable contribution heatmap.
- * Collapsed by default so the Recent page stays clean; tapping the GitHub-grid calendar button reveals the graph.
+ * Collapsed by default so the Recent page stays clean; tapping a day cell navigates to [ListeningDayScreen]
+ * when [onOpenDay] is provided, or manages an internal subpage when used standalone.
  */
 @Composable
 internal fun ListeningActivityChart(
     history: PersonalData,
     today: LocalDate,
     onOpenWork: (WorkSummary) -> Unit,
+    onOpenDay: ((LocalDate) -> Unit)? = null,
+    onDisplaySettings: () -> Unit = {},
     initiallyExpanded: Boolean = false,
 ) {
     val dailyListeningMs = history.dailyListeningMs
@@ -174,7 +204,31 @@ internal fun ListeningActivityChart(
     var selectedYear by rememberSaveable { mutableStateOf<Int?>(null) }
     var chosenDay by rememberSaveable { mutableStateOf<String?>(null) }
     var yearPickerOpen by rememberSaveable { mutableStateOf(false) }
-    var dayOpen by rememberSaveable { mutableStateOf(false) }
+    var standaloneDay by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val activeStandaloneDate = standaloneDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        ?.takeIf { it <= today }
+    if (onOpenDay == null && activeStandaloneDate != null) {
+        ListeningDayScreen(
+            date = activeStandaloneDate,
+            today = today,
+            history = history,
+            onSelectDate = { next ->
+                chosenDay = next.toString()
+                standaloneDay = next.toString()
+            },
+            onBack = { standaloneDay = null },
+            onOpenWork = { work ->
+                standaloneDay = null
+                onOpenWork(work)
+            },
+            onDisplaySettings = {
+                standaloneDay = null
+                onDisplaySettings()
+            },
+        )
+        return
+    }
 
     val clampedYear = selectedYear?.takeIf { it <= today.year }
     val weeks = remember(today, clampedYear) {
@@ -200,6 +254,11 @@ internal fun ListeningActivityChart(
         animationSpec = ExpandFloatSpec,
         label = "activity chevron",
     )
+    val openSelectedDay: (LocalDate) -> Unit = { clicked ->
+        chosenDay = clicked.toString()
+        if (onOpenDay != null) onOpenDay(clicked)
+        else standaloneDay = clicked.toString()
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -214,7 +273,7 @@ internal fun ListeningActivityChart(
                     .then(buttonPress.modifier)
                     .clickable(
                         interactionSource = buttonPress.interactionSource,
-                        indication = androidx.compose.material3.ripple(),
+                        indication = ripple(),
                         role = Role.Button,
                         onClickLabel = if (expanded) "收起收听活动图" else "展开收听活动图",
                         onClick = { expanded = !expanded },
@@ -308,10 +367,7 @@ internal fun ListeningActivityChart(
                         selectedDay = date,
                         darkTheme = darkTheme,
                         scrollKey = clampedYear ?: -1,
-                        onSelectDay = { clicked ->
-                            chosenDay = clicked.toString()
-                            dayOpen = true
-                        },
+                        onSelectDay = openSelectedDay,
                     )
 
                     Row(
@@ -329,10 +385,15 @@ internal fun ListeningActivityChart(
                         }
                         val duration = listeningDurationLabel(dailyListeningMs[date.toString()] ?: 0L)
                         Text(
-                            "$dayLabel · 收听 $duration",
-                            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                            "$dayLabel · 收听 $duration ›",
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(role = Role.Button, onClick = { openSelectedDay(date) })
+                                .padding(vertical = 4.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                         HeatmapLegend(darkTheme)
                     }
@@ -352,12 +413,6 @@ internal fun ListeningActivityChart(
                 yearPickerOpen = false
             },
         )
-    }
-    if (dayOpen) {
-        ListeningDayDetails(date, history, onDismiss = { dayOpen = false }) { work ->
-            dayOpen = false
-            onOpenWork(work)
-        }
     }
 }
 
@@ -599,52 +654,390 @@ private fun ListeningRangePicker(
     )
 }
 
+internal fun findAdjacentActiveListeningDay(
+    dailyListeningMs: Map<String, Long>,
+    from: LocalDate,
+    today: LocalDate,
+    forward: Boolean,
+): LocalDate? {
+    val activeDates = dailyListeningMs.entries.asSequence()
+        .filter { (_, ms) -> ms > 0L }
+        .mapNotNull { (key, _) -> runCatching { LocalDate.parse(key) }.getOrNull() }
+        .filter { it <= today }
+    return if (forward) {
+        activeDates.filter { it > from }.minOrNull()
+    } else {
+        activeDates.filter { it < from }.maxOrNull()
+    }
+}
+
+/**
+ * Dedicated subpage for inspecting one calendar day's listening summary, per-work breakdown, and day-to-day navigation.
+ */
 @Composable
-private fun ListeningDayDetails(
+internal fun ListeningDayScreen(
     date: LocalDate,
+    today: LocalDate,
     history: PersonalData,
-    onDismiss: () -> Unit,
+    onSelectDate: (LocalDate) -> Unit,
+    onBack: () -> Unit,
     onOpenWork: (WorkSummary) -> Unit,
+    onDisplaySettings: () -> Unit = {},
+    withKnownSeries: (WorkSummary) -> WorkSummary = { it },
 ) {
+    val darkTheme = history.themeMode.usesDarkColors(isSystemInDarkTheme())
     val key = date.toString()
-    val total = history.dailyListeningMs[key] ?: 0L
+    val totalMs = history.dailyListeningMs[key] ?: 0L
     val index = history.listeningWorkIndex
     val durations = index.byDay[key].orEmpty()
-    val visibleWorks = durations.entries
-        .map { (workKey, duration) -> index.works.getValue(workKey) to duration }
-        .filter { (work, _) -> history.showRestricted || work.rating == ContentRating.GENERAL }
-        .sortedByDescending { (_, duration) -> duration }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("${date.year}年${date.monthValue}月${date.dayOfMonth}日") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("收听时长 · ${listeningDurationLabel(total)}", style = MaterialTheme.typography.titleSmall)
-                when {
-                    total == 0L -> Text("当天没有收听记录")
-                    durations.isEmpty() -> Text("当天只记录了总时长")
-                    else -> {
-                        if (visibleWorks.isEmpty()) Text("当前分级设置下没有可显示的作品")
-                        if (total > durations.values.sum()) Text("部分时长没有作品明细")
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
-                            items(visibleWorks, key = { (work, _) -> work.ref.key }) { (work, duration) ->
-                                Column(
-                                    Modifier.fillMaxWidth().clickable(role = Role.Button) { onOpenWork(work) }
-                                        .padding(vertical = 8.dp),
-                                ) {
-                                    Text(work.title, style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        "${work.ref.source.displayName()} · ${listeningDurationLabel(duration)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+    val allEntries = remember(durations, index.works, withKnownSeries) {
+        durations.entries
+            .mapNotNull { (workKey, duration) ->
+                index.works[workKey]?.let { withKnownSeries(it) to duration }
+            }
+            .sortedByDescending { (_, duration) -> duration }
+    }
+    val visibleWorks = remember(allEntries, history.showRestricted) {
+        allEntries.filter { (work, _) -> history.showRestricted || work.rating == ContentRating.GENERAL }
+    }
+    val hiddenCount = allEntries.size - visibleWorks.size
+    val trackedSumMs = remember(durations) { durations.values.sum() }
+    val untrackedMs = (totalMs - trackedSumMs).coerceAtLeast(0L)
+    val band = ListeningBand.forDuration(totalMs)
+    val previousActiveDay = remember(history.dailyListeningMs, date, today) {
+        findAdjacentActiveListeningDay(history.dailyListeningMs, date, today, forward = false)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "day-nav-bar") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OtohaTextButton(onClick = onBack, label = "‹ 最近收听")
+                Spacer(Modifier.weight(1f))
+                OtohaTextButton(
+                    onClick = { onSelectDate(date.minusDays(1)) },
+                    label = "‹ 前一天",
+                )
+                OtohaTextButton(
+                    onClick = { onSelectDate(date.plusDays(1)) },
+                    label = "后一天 ›",
+                    enabled = date < today,
+                )
+            }
+        }
+
+        item(key = "day-heading") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "${date.year}年${date.monthValue}月${date.dayOfMonth}日",
+                    modifier = Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+                )
+                val daySubtitle = buildString {
+                    append(date.dayOfWeek.chineseLabel())
+                    when (date) {
+                        today -> append(" · 今天")
+                        today.minusDays(1) -> append(" · 昨天")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        daySubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                    if (date != today) {
+                        OtohaTextButton(onClick = { onSelectDate(today) }, label = "回到今天")
+                    }
+                }
+            }
+        }
+
+        item(key = "day-summary-card") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(band.cellColor(darkTheme), RoundedCornerShape(14.dp))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                RoundedCornerShape(14.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            date.dayOfMonth.toString(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (band == ListeningBand.NONE && !darkTheme) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                band.ink
+                            },
+                        )
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "收听时长 · ${listeningDurationLabel(totalMs)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val detailMeta = buildString {
+                            append(band.summaryLabel())
+                            if (visibleWorks.isNotEmpty()) append(" · 收听 ${visibleWorks.size} 部作品")
+                            if (hiddenCount > 0) append(" · 按分级隐藏 $hiddenCount 部")
+                        }
+                        Text(
+                            detailMeta,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        when {
+            totalMs == 0L -> {
+                item(key = "empty-day") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                "当天没有收听记录",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                "可以通过右上角「前一天 / 后一天」切换日期，或直接跳到最近一次有收听记录的日期。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                            if (previousActiveDay != null) {
+                                OtohaOutlinedButton(
+                                    onClick = { onSelectDate(previousActiveDay) },
+                                    label = "跳到上一个有记录日（${previousActiveDay.monthValue}月${previousActiveDay.dayOfMonth}日）",
+                                )
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = { OtohaTextButton(onClick = onDismiss, label = "关闭") },
-    )
+
+            durations.isEmpty() -> {
+                item(key = "legacy-total-only") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "当天只记录了总时长",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                "当日累计聆听 ${listeningDurationLabel(totalMs)}，未保存单部作品的时长拆分。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                item(key = "works-section-header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "当日收听作品",
+                            modifier = Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (hiddenCount > 0 && visibleWorks.isNotEmpty()) {
+                            OtohaTextButton(onClick = onDisplaySettings, label = "分级设置")
+                        }
+                    }
+                }
+
+                if (visibleWorks.isEmpty() && hiddenCount > 0) {
+                    item(key = "all-hidden") {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    "当前分级设置下没有可显示的作品",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    "当天的 $hiddenCount 部作品已被分级设置隐藏。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                                OtohaOutlinedButton(onClick = onDisplaySettings, label = "调整分级显示设置")
+                            }
+                        }
+                    }
+                } else {
+                    items(visibleWorks, key = { (work, _) -> work.ref.key }) { (work, duration) ->
+                        ListeningDayWorkCard(
+                            work = work,
+                            durationMs = duration,
+                            totalMs = totalMs.coerceAtLeast(duration),
+                            onClick = { onOpenWork(work) },
+                        )
+                    }
+                }
+
+                if (untrackedMs > 0L) {
+                    item(key = "untracked-note") {
+                        Text(
+                            "另有 ${listeningDurationLabel(untrackedMs)} 部分时长没有作品明细",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ListeningDayWorkCard(
+    work: WorkSummary,
+    durationMs: Long,
+    totalMs: Long,
+    onClick: () -> Unit,
+) {
+    val press = rememberButtonPress()
+    val shape = RoundedCornerShape(18.dp)
+    val share = if (totalMs > 0L) (durationMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val sharePercent = (share * 100f).toInt().coerceIn(if (durationMs > 0L) 1 else 0, 100)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(press.modifier)
+            .clip(shape)
+            .clickable(
+                interactionSource = press.interactionSource,
+                indication = ripple(),
+                role = Role.Button,
+                onClickLabel = "打开作品详情",
+                onClick = onClick,
+            ),
+        shape = shape,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Cover(work, Modifier.width(84.dp).aspectRatio(4f / 3f))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ScrollingTitle(
+                        work.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val meta = listOf(work.ref.source.displayName(), work.workNumber, work.circle)
+                        .filter(String::isNotBlank)
+                        .joinToString(" · ")
+                    Text(
+                        meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (work.actors.isNotEmpty()) {
+                        Text(
+                            work.actors.joinToString(" / "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${work.ref.source.displayName()} · ${listeningDurationLabel(durationMs)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "占当日 $sharePercent%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { share },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clearAndSetSemantics {},
+                )
+            }
+        }
+    }
 }

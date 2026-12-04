@@ -35,7 +35,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w360dp-h800dp")
+@Config(sdk = [36], qualifiers = "w412dp-h1000dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ListeningActivityInteractionTest {
@@ -68,7 +68,7 @@ class ListeningActivityInteractionTest {
     }
 
     @Test
-    fun calendarButtonStartsCollapsedThenExpandsGitHubHeatmapAndOpensDayDetails() {
+    fun calendarButtonExpandsHeatmapAndNavigatesThroughDedicatedDayScreen() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val today = LocalDate.of(2026, 3, 4)
         val daily = mapOf(
@@ -78,8 +78,8 @@ class ListeningActivityInteractionTest {
             "2026-03-03" to 7_200_000L,
             "2026-03-04" to 3_600_000L,
         )
-        val rain = WorkSummary(WorkRef(SourceId.ASMR_ONE, "1"), "雨声", rating = ContentRating.GENERAL)
-        val night = WorkSummary(WorkRef(SourceId.ASMR18, "1"), "夜曲", rating = ContentRating.GENERAL)
+        val rain = WorkSummary(WorkRef(SourceId.ASMR_ONE, "1"), "雨声", circle = "雨社", rating = ContentRating.GENERAL)
+        val night = WorkSummary(WorkRef(SourceId.ASMR18, "1"), "夜曲", circle = "星社", rating = ContentRating.GENERAL)
         val hidden = rain.copy(ref = WorkRef(SourceId.ASMR_ONE, "2"), title = "隐藏作品", rating = ContentRating.R18)
         val index = ListeningWorkIndex(
             works = listOf(rain, night, hidden).associateBy { it.ref.key },
@@ -117,29 +117,41 @@ class ListeningActivityInteractionTest {
                     .config.getOrNull(SemanticsProperties.StateDescription))
 
                 val days = chart.nodes()
-                assertTrue(days.any { it.hasText("今天 · 收听 1:00:00") })
+                assertTrue(days.any { it.containsText("今天 · 收听 1:00:00") })
                 val future = days.single { it.describes("2026年3月5日，未来日期") }
                 assertTrue(SemanticsProperties.Disabled in future.config)
 
+                // Clicking today opens the dedicated ListeningDayScreen instead of an AlertDialog.
                 days.single { it.describes("2026年3月4日，今天，收听 1:00:00") }.click()
                 frames.advance(24)
-                assertTrue(windowNodes().any { it.hasText("当天只记录了总时长") })
-                windowNodes().single { it.hasText("关闭") }.click()
+                assertTrue(chart.nodes().any { it.hasText("2026年3月4日") })
+                assertTrue(chart.nodes().any { it.hasText("当天只记录了总时长") })
+                assertTrue(SemanticsProperties.Disabled in chart.nodes().single { it.hasText("后一天 ›") }.config)
+
+                // Step to previous day inside ListeningDayScreen, then back to the heatmap.
+                chart.nodes().single { it.hasText("‹ 前一天") }.click()
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("2026年3月3日") })
+                assertTrue(chart.nodes().any { it.hasText("收听时长 · 2:00:00") })
+                chart.nodes().single { it.hasText("‹ 最近收听") }.click()
                 frames.advance(24)
 
-                // Open 2026-01-31 directly from the 20-week heatmap and inspect per-work breakdown.
+                // Open 2026-01-31 from the heatmap to inspect rich work cards with cover, share %, and hidden count.
                 chart.nodes().single { it.describes("2026年1月31日，收听 50:05") }.click()
                 frames.advance(24)
-                val details = windowNodes().toList()
-                val longer = details.single { it.hasText(night.title) }
-                val shorter = details.single { it.hasText(rain.title) }
+                val dayScreenNodes = chart.nodes()
+                val longer = dayScreenNodes.single { it.containsText(night.title) }
+                val shorter = dayScreenNodes.single { it.containsText(rain.title) }
                 assertTrue(longer.boundsInRoot.top < shorter.boundsInRoot.top)
-                assertTrue(longer.hasText("ASMR18 · 10:00"))
-                assertTrue(details.none { it.hasText(hidden.title) })
+                assertTrue(longer.containsText("ASMR18 · 10:00"))
+                assertTrue(longer.containsText("占当日 19%"))
+                assertTrue(dayScreenNodes.none { it.containsText(hidden.title) })
+                assertTrue(dayScreenNodes.any { it.containsText("按分级隐藏 1 部") })
+
                 longer.click()
                 frames.advance(24)
                 assertEquals(listOf(night), opened)
-                assertTrue(chart.nodes().any { it.hasText("1月31日 · 收听 50:05") })
+                assertTrue(chart.nodes().any { it.containsText("1月31日 · 收听 50:05") })
             }
         } finally {
             controller.pause().stop().destroy()
@@ -147,17 +159,38 @@ class ListeningActivityInteractionTest {
     }
 
     @Test
-    fun rangePickerSwitchesHeatmapToAPreviousYear() {
+    fun emptyDayOffersShortcutToPreviousActiveDayAndRangePickerSwitchesYear() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val today = LocalDate.of(2026, 1, 3)
         val history = PersonalData(dailyListeningMs = mapOf("2025-12-08" to 120_000L))
+        var root: RootForTest? = null
         try {
             ComposeTestFrames(controller.get()) {
+                val view = LocalView.current
+                SideEffect { root = view as? RootForTest }
                 MaterialTheme {
                     ListeningActivityChart(history, today, onOpenWork = {}, initiallyExpanded = true)
                 }
             }.use { frames ->
                 frames.advance(24)
+                val chart = checkNotNull(root)
+
+                // Open empty today, then jump directly to the previous active day (2025-12-08).
+                chart.nodes().single { it.describes("2026年1月3日，今天，收听 0:00") }.click()
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("当天没有收听记录") })
+                chart.nodes().single { it.containsText("跳到上一个有记录日（12月8日）") }.click()
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("2025年12月8日") })
+                assertTrue(chart.nodes().any { it.hasText("收听时长 · 2:00") })
+
+                chart.nodes().single { it.hasText("回到今天") }.click()
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("2026年1月3日") })
+                chart.nodes().single { it.hasText("‹ 最近收听") }.click()
+                frames.advance(24)
+
+                // Range picker switches heatmap to 2025.
                 windowNodes().single { it.hasText("近 20 周 ▾") }.click()
                 frames.advance(24)
                 val choices = windowNodes().filter { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton }.toList()
@@ -166,11 +199,9 @@ class ListeningActivityInteractionTest {
                 choices.single { it.describes("2025年") }.click()
                 frames.advance(24)
 
-                val day = windowNodes().single { it.describes("2025年12月8日，收听 2:00") }
-                day.click()
+                chart.nodes().single { it.describes("2025年12月8日，收听 2:00") }.click()
                 frames.advance(24)
-                assertTrue(windowNodes().any { it.hasText("2025年12月8日") })
-                assertTrue(windowNodes().any { it.hasText("收听时长 · 2:00") })
+                assertTrue(chart.nodes().any { it.hasText("2025年12月8日") })
             }
         } finally {
             controller.pause().stop().destroy()
@@ -185,6 +216,9 @@ class ListeningActivityInteractionTest {
 
     private fun SemanticsNode.hasText(label: String): Boolean =
         config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+
+    private fun SemanticsNode.containsText(label: String): Boolean =
+        config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains(label) } == true
 
     private fun SemanticsNode.describes(label: String): Boolean =
         config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true

@@ -258,7 +258,12 @@ private fun OtohaAppContent(vm: MainViewModel) {
     var recentOrder by rememberSaveable { mutableStateOf<ReleaseOrder?>(null) }
     var librarySection by rememberSaveable { mutableStateOf(LibrarySection.FAVORITES) }
     var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedListeningDayKey by rememberSaveable { mutableStateOf<String?>(null) }
     var playlistTarget by remember { mutableStateOf<WorkSummary?>(null) }
+    val today = rememberLocalDate()
+    val selectedListeningDay = remember(selectedListeningDayKey, today) {
+        selectedListeningDayKey?.let { runCatching { LocalDate.parse(it) }.getOrNull() }?.takeIf { it <= today }
+    }
     val selectedPlaylist = personal.playlists.firstOrNull { it.id == selectedPlaylistId }
     val favoritesGridState = key(favoriteOrder) { rememberLazyGridState() }
     val playlistGridState = key(selectedPlaylistId, playlistOrder) { rememberLazyGridState() }
@@ -271,12 +276,14 @@ private fun OtohaAppContent(vm: MainViewModel) {
         inDetail -> "detail"
         searchOpen -> "search"
         tab == 1 && librarySection == LibrarySection.PLAYLISTS -> "tab-1-playlists-${selectedPlaylist?.id.orEmpty()}"
+        tab == 2 && selectedListeningDay != null -> "tab-2-day-$selectedListeningDay"
         else -> "tab-$tab"
     }
     var closingDetail by remember { mutableStateOf<WorkDetail?>(null) }
     val isDetailDismissing = !inDetail && closingDetail != null
     val inPlaylistDetail = tab == 1 && !inDetail && !searchOpen &&
         librarySection == LibrarySection.PLAYLISTS && selectedPlaylist != null
+    val inListeningDay = tab == 2 && !inDetail && !searchOpen && selectedListeningDay != null
     val navigateBack: () -> Unit = {
         if (inDetail) {
             closingDetail = detail
@@ -284,6 +291,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
         } else if (!isDetailDismissing) {
             if (searchOpen) searchOpen = false
             else if (inPlaylistDetail) selectedPlaylistId = null
+            else if (inListeningDay) selectedListeningDayKey = null
         }
     }
     val isDiscoveryVisible = tab == 0 && !inDetail && !searchOpen
@@ -291,7 +299,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
         state.filters.isEmpty && state.category == "allages"
     val active = playbackShell.work?.takeIf(vm::visible)
     var hasRenderedInitialPage by remember { mutableStateOf(false) }
-    val pageMotion = remember(inDetail, searchOpen, tab) {
+    val pageMotion = remember(inDetail, searchOpen, tab, inListeningDay) {
         Animatable(if (hasRenderedInitialPage) 0f else 1f)
     }
 
@@ -319,7 +327,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
             onDispose { vm.setRecommendationsVisible(false) }
         }
     }
-    BackHandler(inDetail || searchOpen || isDetailDismissing || inPlaylistDetail, onBack = navigateBack)
+    BackHandler(inDetail || searchOpen || isDetailDismissing || inPlaylistDetail || inListeningDay, onBack = navigateBack)
 
     Scaffold(
         topBar = {
@@ -385,7 +393,12 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         val press = rememberButtonPress()
                         NavigationBarItem(
                             selected = isSelected,
-                            onClick = { vm.closeDetail(); searchOpen = false; tab = index },
+                            onClick = {
+                                vm.closeDetail()
+                                searchOpen = false
+                                if (index == 2 && tab == 2) selectedListeningDayKey = null
+                                tab = index
+                            },
                             modifier = press.modifier.padding(vertical = 2.dp),
                             interactionSource = press.interactionSource,
                             colors = NavigationBarItemDefaults.colors(
@@ -520,70 +533,91 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 )
                             }
                         }
-                        tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible).map(vm::withKnownSeries), "开始播放后会在这里留下记录",
-                            recentGridState, vm::open, recentOrder, { recentOrder = it },
-                            leading = {
-                                personal.snapshot?.takeIf { vm.visible(it.work) }?.let { snapshot ->
-                                    val shape = RoundedCornerShape(18.dp)
-                                    Card(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = shape,
-                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Cover(snapshot.work, Modifier.width(76.dp).aspectRatio(WORK_COVER_ASPECT_RATIO))
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                        tab == 2 -> {
+                            if (selectedListeningDay != null) {
+                                ListeningDayScreen(
+                                    date = selectedListeningDay,
+                                    today = today,
+                                    history = personal,
+                                    onSelectDate = { selectedListeningDayKey = it.toString() },
+                                    onBack = { selectedListeningDayKey = null },
+                                    onOpenWork = vm::open,
+                                    onDisplaySettings = { tab = 3 },
+                                    withKnownSeries = vm::withKnownSeries,
+                                )
+                            } else {
+                                LocalWorks("最近收听", personal.recent.filter(vm::visible).map(vm::withKnownSeries), "开始播放后会在这里留下记录",
+                                    recentGridState, vm::open, recentOrder, { recentOrder = it },
+                                    leading = {
+                                        personal.snapshot?.takeIf { vm.visible(it.work) }?.let { snapshot ->
+                                            val shape = RoundedCornerShape(18.dp)
+                                            Card(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = shape,
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                                             ) {
                                                 Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    Text(
-                                                        "接着听",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                    )
-                                                    WorkRatingBadge(snapshot.work.rating)
-                                                }
-                                                ScrollingTitle(
-                                                    snapshot.work.title,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
-                                                    ?.takeIf(String::isNotBlank)
-                                                val position = time(snapshot.positionMs)
-                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    if (trackTitle != null) {
-                                                        CopyableTrackTitle(
-                                                            trackTitle,
-                                                            Modifier.weight(1f, fill = false),
-                                                            style = MaterialTheme.typography.bodySmall,
+                                                    Cover(snapshot.work, Modifier.width(76.dp).aspectRatio(WORK_COVER_ASPECT_RATIO))
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Row(
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Text(
+                                                                "接着听",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                            )
+                                                            WorkRatingBadge(snapshot.work.rating)
+                                                        }
+                                                        ScrollingTitle(
+                                                            snapshot.work.title,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.SemiBold,
                                                         )
+                                                        val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
+                                                            ?.takeIf(String::isNotBlank)
+                                                        val position = time(snapshot.positionMs)
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                            if (trackTitle != null) {
+                                                                CopyableTrackTitle(
+                                                                    trackTitle,
+                                                                    Modifier.weight(1f, fill = false),
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                )
+                                                            }
+                                                            Text(
+                                                                if (trackTitle == null) position else "· $position",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                            )
+                                                        }
                                                     }
-                                                    Text(
-                                                        if (trackTitle == null) position else "· $position",
-                                                        style = MaterialTheme.typography.bodySmall,
+                                                    OtohaButton(
+                                                        enabled = (playbackShell.connected || playbackShell.error == null) && !state.restoring,
+                                                        onClick = { vm.restore(snapshot); playerOpen = true },
+                                                        label = if (state.restoring) "正在刷新…" else "恢复播放",
                                                     )
                                                 }
                                             }
-                                            OtohaButton(
-                                                enabled = (playbackShell.connected || playbackShell.error == null) && !state.restoring,
-                                                onClick = { vm.restore(snapshot); playerOpen = true },
-                                                label = if (state.restoring) "正在刷新…" else "恢复播放",
-                                            )
                                         }
-                                    }
-                                }
-                                ListeningActivityChart(personal, today = rememberLocalDate(), onOpenWork = vm::open)
-                            })
+                                        ListeningActivityChart(
+                                            personal,
+                                            today = today,
+                                            onOpenWork = vm::open,
+                                            onOpenDay = { selectedListeningDayKey = it.toString() },
+                                            onDisplaySettings = { tab = 3 },
+                                        )
+                                    })
+                            }
+                        }
                         else -> SettingsScreen(personal.showRestricted, incognito, vm::setRestricted, vm.store::setIncognito,
                             onClear = vm.store::clearHistory, currentMirror = personal.asmrOneApiBaseUrl,
                             onMirror = vm::setAsmrOneMirror, clearingCoverCache = state.clearingCoverCache,
