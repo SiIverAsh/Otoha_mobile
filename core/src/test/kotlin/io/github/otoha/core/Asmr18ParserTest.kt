@@ -65,7 +65,7 @@ class Asmr18ParserTest {
         assertEquals(listOf(1_825_000L, 1_919_000L, 2_006_000L, 3_319_000L, 0L), work.tracks.map { it.durationMs })
     }
 
-    @Test fun tabsKeepIndependentChaptersAndStableIdentityWhenCdnChanges() {
+    @Test fun tabsSplitCompleteCuesAndKeepIncompleteCuesForNavigation() {
         val html = """
             <h1>Multi</h1><label for="file1">SEあり</label><label for="file2">SEなし</label>
             <div class="tab_content" id="file1_content">
@@ -79,17 +79,62 @@ class Asmr18ParserTest {
         """.trimIndent()
         val work = Asmr18Parser.parseWork("https://asmr18.fans/boys/rj123456/", html)
         assertEquals(ContentRating.R18, work.summary.rating)
-        assertEquals(2, work.tracks.size)
-        assertEquals("SEあり", work.tracks[0].title)
-        assertEquals("SEなし", work.tracks[1].title)
-        assertEquals(2, work.tracks[0].chapters.size)
-        assertTrue(work.tracks.all { it.clipStartMs == null })
-        assertEquals(listOf(Chapter("Two", 10_250)), work.tracks[1].chapters)
-        assertEquals(1, work.queueFor(work.tracks[0]).size)
-        assertNotEquals(work.tracks[0].id, work.tracks[1].id)
+        assertEquals(listOf("One", "Another", "SEなし"), work.tracks.map { it.title })
+        assertEquals(listOf(0L, 10_000L, null), work.tracks.map { it.clipStartMs })
+        assertEquals(listOf("SEあり", "SEあり", null), work.tracks.map { it.sourceTrackTitle })
+        assertEquals(listOf(Chapter("Two", 10_250)), work.tracks.last().chapters)
+        assertEquals(work.tracks.take(2), work.queueFor(work.tracks.first()))
+        assertEquals(listOf(work.tracks.last()), work.queueFor(work.tracks.last()))
         val refreshed = Asmr18Parser.parseWork("https://asmr18.fans/boys/rj123456/", html.replace("cdn3.", "cdn8."))
         assertEquals(work.tracks.map { it.id }, refreshed.tracks.map { it.id })
         assertNotEquals(work.tracks.map { it.url }, refreshed.tracks.map { it.url })
+    }
+
+    @Test fun alternateUrlsInOneTabSplitIntoSeparateQueuesUsingScopedCues() {
+        val html = """
+            <h1>Multi</h1><label for="file1">SEあり</label>
+            <div class="tab_content" id="file1_content">
+            <script>const src='https://cdn3.cloudintech.net/file/RJ123456/1.m3u8';</script>
+            <script>const src='https://cdn3.cloudintech.net/file/RJ123456/2.m3u8';</script>
+            <div id="chapter"><a data-value="0">One</a><a data-value="10">Another</a></div></div>
+        """.trimIndent()
+        val work = Asmr18Parser.parseWork("https://asmr18.fans/allages/rj123456/", html)
+
+        assertEquals(listOf(0L, 10_000L, 0L, 10_000L), work.tracks.map { it.clipStartMs })
+        assertEquals(work.tracks.take(2), work.queueFor(work.tracks.first()))
+        assertEquals(work.tracks.takeLast(2), work.queueFor(work.tracks.last()))
+        assertNotEquals(work.tracks.first().sourceTrackId, work.tracks.last().sourceTrackId)
+    }
+
+    @Test fun unscopedCuesAreNotAssignedWhenSeveralUrlsShareThePage() {
+        val html = """
+            <h1>Multi</h1><label for="file1">SEあり</label>
+            <div class="tab_content" id="file1_content">
+            <script>const src='https://cdn3.cloudintech.net/file/RJ123456/1.m3u8';</script>
+            <script>const src='https://cdn3.cloudintech.net/file/RJ123456/2.m3u8';</script>
+            </div><div id="chapter"><a data-value="0">One</a><a data-value="10">Another</a></div>
+        """.trimIndent()
+        val work = Asmr18Parser.parseWork("https://asmr18.fans/allages/rj123456/", html)
+
+        assertEquals(2, work.tracks.size)
+        assertTrue(work.tracks.all { it.clipStartMs == null && it.chapters.isEmpty() })
+    }
+
+    @Test fun descriptionStartsApplyOnlyToTheVersionWithThatDescription() {
+        val html = """
+            <h1>Multi</h1><label for="file1">SEあり</label><label for="file2">SEなし</label>
+            <div class="tab_content" id="file1_content">
+            <script>const src='https://cdn3.cloudintech.net/file/RJ123456/1.m3u8';</script>
+            <div id="post-info"><p>00:00 One<br>00:10 Another</p></div></div>
+            <div class="tab_content" id="file2_content">
+            <script>const src='https://cdn3.cloudintech.net/file/RJ123456/2.m3u8';</script></div>
+            <div class="entry-content"><p>00:00 Unscoped<br>00:30 Unscoped follow-up</p></div>
+        """.trimIndent()
+        val work = Asmr18Parser.parseWork("https://asmr18.fans/allages/rj123456/", html)
+
+        assertEquals(listOf("One", "Another", "SEなし"), work.tracks.map { it.title })
+        assertEquals(listOf(0L, 10_000L, null), work.tracks.map { it.clipStartMs })
+        assertTrue(work.tracks.last().chapters.isEmpty())
     }
 
     @Test fun canonicalizesOnlySupportedWorkPages() {

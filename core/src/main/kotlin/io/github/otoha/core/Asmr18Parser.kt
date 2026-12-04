@@ -187,14 +187,18 @@ object Asmr18Parser {
             actors.distinct(), tags.distinct(), rating(category), facets.values.toList())
         val selectedTabs = document.select(".tab_content")
         val tabs: List<Element> = if (selectedTabs.isEmpty()) listOf(document) else selectedTabs.toList()
+        val chapterAnchors = document.select("#chapter a[data-value]").groupBy { it.closest(".tab_content") }
         val seen = mutableSetOf<String>()
         val tracks = mutableListOf<AudioTrack>()
         tabs.forEachIndexed { index, tab ->
             val decoded = unpack(tab.html())
             val urls = mediaUrl.findAll(decoded).map { it.value }.filter(::validMediaUrl)
                 .filter { seen.add(it) }.toList()
-            var chapters = chapters(tab)
-            if (tabs.size == 1 && chapters.isEmpty()) chapters = chapters(document)
+            if (urls.isEmpty()) return@forEachIndexed
+            val chapters = if (tab === document) emptyList() else {
+                parseChapterAnchors(chapterAnchors[tab].orEmpty())
+                    .ifEmpty { parseAsmr18DescriptionChapters(tab) }
+            }
             val slot = tab.id().ifBlank { "file${index + 1}" }
             val labelFor = slot.removeSuffix("_content")
             val label = document.select("label[for]").firstOrNull { it.attr("for") == labelFor }
@@ -213,9 +217,19 @@ object Asmr18Parser {
             }
         }
         if (tracks.isEmpty()) throw SourceException("ASMR18 未找到受支持的 HLS 播放源，页面或 CDN 可能已变化")
-        val splitTracks = tracks.singleOrNull()?.let(::splitChapters)
-        val playableTracks = splitTracks ?: tracks.map { track ->
-            track.copy(chapters = track.chapters.distinctBy { it.startMs }.sortedBy { it.startMs })
+        // Page-level cues cannot be assigned to a particular version on multi-stream pages.
+        val onlyTrack = tracks.singleOrNull()
+        val scopedTracks = if (onlyTrack != null && onlyTrack.chapters.isEmpty()) {
+            val chapters = parseChapterAnchors(chapterAnchors[null].orEmpty())
+                .ifEmpty { parseAsmr18DescriptionChapters(document) }
+            listOf(onlyTrack.copy(chapters = chapters))
+        } else {
+            tracks
+        }
+        val playableTracks = scopedTracks.flatMap { track ->
+            splitChapters(track) ?: listOf(
+                track.copy(chapters = track.chapters.distinctBy { it.startMs }.sortedBy { it.startMs }),
+            )
         }
         return WorkDetail(summary, playableTracks)
     }
@@ -237,11 +251,12 @@ object Asmr18Parser {
                 chapters = emptyList(),
                 clipStartMs = chapter.startMs,
                 sourceTrackId = track.id,
+                sourceTrackTitle = track.title,
             )
         }
     }
 
-    private fun chapters(element: Element): List<Chapter> = element.select("#chapter a[data-value]")
+    private fun parseChapterAnchors(anchors: List<Element>): List<Chapter> = anchors
         .mapNotNull { anchor ->
             val seconds = anchor.attr("data-value").toDoubleOrNull()
             if (seconds == null || !seconds.isFinite() || seconds < 0) return@mapNotNull null
