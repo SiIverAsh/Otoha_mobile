@@ -47,10 +47,13 @@ class WorkDetailCoverTest {
     }
 
     @Test
-    fun detailUsesKnownReleaseDateOnlyWhenItsOwnDateIsMissing() {
-        val datedCard = selected.copy(releaseDate = "2024-10-12")
-        assertEquals(datedCard.releaseDate, detail.withKnownCardMetadata(datedCard).summary.releaseDate)
-        val datedDetail = detail.copy(summary = detail.summary.copy(releaseDate = "2025-01-01"))
-        assertEquals(datedDetail.summary.releaseDate, datedDetail.withKnownCardMetadata(datedCard).summary.releaseDate)
+    fun keepsKnownReleaseDateOnlyWhenMatchingDetailHasNoDate() {
+        val known = selected.copy(releaseDate = "2024-07-21")
+        val fresh = detail.copy(summary = detail.summary.copy(releaseDate = "2024-08-01"))
+        val differentSource = known.copy(ref = ref.copy(source = SourceId.ASMR18))
+
+        assertEquals("2024-07-21", detail.withKnownCardMetadata(known).summary.releaseDate)
+        assertEquals("2024-08-01", fresh.withKnownCardMetadata(known).summary.releaseDate)
+        assertSame(detail, detail.withKnownCardMetadata(differentSource))
     }
 }

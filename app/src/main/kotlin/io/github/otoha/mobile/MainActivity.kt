@@ -7,14 +7,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -103,8 +106,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -119,7 +125,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -144,12 +151,17 @@ import kotlinx.coroutines.launch
 private const val PANEL_DURATION_MS = 280
 private const val PAGE_DURATION_MS = 220
 private const val PAGE_INITIAL_ALPHA = 0.65f
+private const val DETAIL_EXIT_SCALE = 0.9f
 private const val PLAYER_SHEET_HEIGHT_FRACTION = 0.9f
 private const val PLAYER_SEEK_STEP_MS = 5_000L
 private const val WORK_GRID_COLUMNS = 2
 private const val WORK_COVER_ASPECT_RATIO = 4f / 3f
+private const val WORK_CARD_MEASUREMENT_TEXT = "Agあ声"
 private val HeaderCoverWidth = 112.dp
 private val RecommendationCardWidth = 144.dp
+private val WorkCardPadding = 12.dp
+private val WorkCardRowSpacing = 4.dp
+private val BadgeVerticalPadding = 4.dp
 private val PanelSizeSpec = tween<IntSize>(PANEL_DURATION_MS, easing = FastOutSlowInEasing)
 private val PanelFloatSpec = tween<Float>(PANEL_DURATION_MS, easing = FastOutSlowInEasing)
 private val PageEntranceSpec = tween<Float>(PAGE_DURATION_MS, easing = FastOutSlowInEasing)
@@ -188,8 +200,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun OtohaApp(vm: MainViewModel = viewModel()) {
-    CompositionLocalProvider(LocalWorkMetadataLoader provides vm::loadWorkMetadata) {
+internal fun OtohaApp(vm: MainViewModel = viewModel()) {
+    CompositionLocalProvider(
+        LocalWorkMetadataLoader provides vm::loadWorkMetadata,
+        LocalWorkMetadataClosed provides vm::applyCachedSeries,
+    ) {
         OtohaAppContent(vm)
     }
 }
@@ -224,6 +239,21 @@ private fun OtohaAppContent(vm: MainViewModel) {
     val detail = state.detail
     val inDetail = detail != null || state.detailLoading
     val listStates = rememberSaveableStateHolder()
+    val listKey = when {
+        inDetail -> "detail"
+        searchOpen -> "search"
+        else -> "tab-$tab"
+    }
+    var closingDetail by remember { mutableStateOf<WorkDetail?>(null) }
+    val isDetailDismissing = !inDetail && closingDetail != null
+    val navigateBack: () -> Unit = {
+        if (inDetail) {
+            closingDetail = detail
+            vm.closeDetail()
+        } else if (!isDetailDismissing) {
+            searchOpen = false
+        }
+    }
     val isDiscoveryVisible = tab == 0 && !inDetail && !searchOpen
     val showRecommendations = isDiscoveryVisible && !incognito &&
         state.filters.isEmpty && state.category == "allages"
@@ -234,14 +264,16 @@ private fun OtohaAppContent(vm: MainViewModel) {
         state.message?.let { snackbar.showSnackbar(it); vm.message(null) }
     }
     LaunchedEffect(pageMotion) { pageMotion.animateTo(1f, PageEntranceSpec) }
+    LaunchedEffect(inDetail) {
+        if (inDetail) closingDetail = null
+    }
     if (showRecommendations) {
         DisposableEffect(vm) {
             vm.setRecommendationsVisible(true)
             onDispose { vm.setRecommendationsVisible(false) }
         }
     }
-    BackHandler(searchOpen && !inDetail) { searchOpen = false }
-    BackHandler(inDetail) { vm.closeDetail() }
+    BackHandler(inDetail || searchOpen || isDetailDismissing, onBack = navigateBack)
 
     Scaffold(
         topBar = {
@@ -258,7 +290,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                 }
             }, navigationIcon = {
                 if (inDetail || searchOpen) {
-                    OtohaTextButton(onClick = { if (inDetail) vm.closeDetail() else searchOpen = false }, label = "‹ 返回")
+                    OtohaTextButton(onClick = navigateBack, label = "‹ 返回")
                 }
             }, actions = {
                 if (!inDetail && !searchOpen) {
@@ -306,90 +338,108 @@ private fun OtohaAppContent(vm: MainViewModel) {
             }
         }, snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Box(
-            Modifier.fillMaxSize().padding(padding).clipToBounds().graphicsLayer {
-                val progress = pageMotion.value
-                alpha = PAGE_INITIAL_ALPHA + (1f - PAGE_INITIAL_ALPHA) * progress
-                translationY = 8.dp.toPx() * (1f - progress)
-            },
-        ) {
-            val screen: @Composable () -> Unit = {
-                when {
-                    state.detailLoading -> Loading("正在读取作品与曲目…")
-                    detail != null -> DetailScreen(detail,
-                        favorite = personal.favorites.any { it.ref.key == detail.summary.ref.key },
-                        connected = playback.connected,
-                        onFavorite = { vm.store.toggleFavorite(detail.summary) },
-                        onFacet = { vm.selectDetailFacet(detail.summary, it); searchOpen = false; tab = 0 },
-                        onPlay = { vm.play(detail, it); playerOpen = true })
-                    searchOpen -> SearchScreen(state.search, searchGridStates.getValue(searchSource), personal.showRestricted, searchDraft,
-                        { searchDraft = it }, vm::search, searchSource, { searchSource = it },
-                        vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 }, vm::selectSearchReleaseOrder)
-                    tab == 0 -> {
-                        val selection = state.catalogSelection
-                        val key = selection.key
-                        val recommendations = if (showRecommendations) {
-                            state.recommendations.filter(vm::visible)
-                        } else emptyList()
-                        CatalogScreen(state, catalogGridState, personal.showRestricted, vm::selectSource, vm::selectCategory,
-                            vm::open, { vm.loadCatalogPage(key, it) },
-                            { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
-                            recommendations = recommendations, onReleaseOrder = vm::selectReleaseOrder)
-                    }
-                    tab == 1 -> LocalWorks("收藏", personal.favorites.filter(vm::visible).map(vm::withKnownSeries), "把喜欢的作品留在这里",
-                        favoritesGridState, vm::open, favoriteOrder, { favoriteOrder = it })
-                    tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible).map(vm::withKnownSeries), "开始播放后会在这里留下记录",
-                        recentGridState, vm::open, recentOrder, { recentOrder = it },
-                        leading = {
-                            Text(
-                                "累计收听时长 · ${time(personal.listeningTimeMs)}",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            personal.snapshot?.takeIf { vm.visible(it.work) }?.let { snapshot ->
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                                ) {
-                                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("接着听", style = MaterialTheme.typography.titleMedium)
-                                        ScrollingTitle(snapshot.work.title)
-                                        WorkRatingBadge(snapshot.work.rating)
-                                        val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
-                                            ?.takeIf(String::isNotBlank)
-                                        val position = time(snapshot.positionMs)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            if (trackTitle != null) {
-                                                CopyableTrackTitle(
-                                                    trackTitle,
-                                                    Modifier.weight(1f, fill = false),
+        val pageModifier = Modifier.fillMaxSize().graphicsLayer {
+            val progress = pageMotion.value
+            alpha = PAGE_INITIAL_ALPHA + (1f - PAGE_INITIAL_ALPHA) * progress
+            translationY = 8.dp.toPx() * (1f - progress)
+        }
+        Box(Modifier.fillMaxSize().padding(padding).clipToBounds()) {
+            listStates.SaveableStateProvider(listKey) {
+                Box(pageModifier) {
+                    when {
+                        inDetail -> Unit
+                        searchOpen -> SearchScreen(state.search, searchGridStates.getValue(searchSource), personal.showRestricted, searchDraft,
+                            { searchDraft = it }, vm::search, searchSource, { searchSource = it },
+                            vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 }, vm::selectSearchReleaseOrder)
+                        tab == 0 -> {
+                            val selection = state.catalogSelection
+                            val key = selection.key
+                            val recommendations = if (showRecommendations) {
+                                state.recommendations.filter(vm::visible)
+                            } else emptyList()
+                            CatalogScreen(state, catalogGridState, personal.showRestricted, vm::selectSource, vm::selectCategory,
+                                vm::open, { vm.loadCatalogPage(key, it) },
+                                { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
+                                recommendations = recommendations, onReleaseOrder = vm::selectReleaseOrder)
+                        }
+                        tab == 1 -> LocalWorks("收藏", personal.favorites.filter(vm::visible).map(vm::withKnownSeries), "把喜欢的作品留在这里",
+                            favoritesGridState, vm::open, favoriteOrder, { favoriteOrder = it })
+                        tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible).map(vm::withKnownSeries), "开始播放后会在这里留下记录",
+                            recentGridState, vm::open, recentOrder, { recentOrder = it },
+                            leading = {
+                                Text(
+                                    "累计收听时长 · ${time(personal.listeningTimeMs)}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                personal.snapshot?.takeIf { vm.visible(it.work) }?.let { snapshot ->
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                                    ) {
+                                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("接着听", style = MaterialTheme.typography.titleMedium)
+                                            ScrollingTitle(snapshot.work.title)
+                                            WorkRatingBadge(snapshot.work.rating)
+                                            val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
+                                                ?.takeIf(String::isNotBlank)
+                                            val position = time(snapshot.positionMs)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                if (trackTitle != null) {
+                                                    CopyableTrackTitle(
+                                                        trackTitle,
+                                                        Modifier.weight(1f, fill = false),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                    )
+                                                }
+                                                Text(
+                                                    if (trackTitle == null) position else "· $position",
                                                     style = MaterialTheme.typography.bodySmall,
                                                 )
                                             }
-                                            Text(
-                                                if (trackTitle == null) position else "· $position",
-                                                style = MaterialTheme.typography.bodySmall,
+                                            OtohaButton(
+                                                enabled = playback.connected && !state.restoring,
+                                                onClick = { vm.restore(snapshot); playerOpen = true },
+                                                label = if (state.restoring) "正在刷新播放地址…" else "恢复播放",
                                             )
                                         }
-                                        OtohaButton(
-                                            enabled = playback.connected && !state.restoring,
-                                            onClick = { vm.restore(snapshot); playerOpen = true },
-                                            label = if (state.restoring) "正在刷新播放地址…" else "恢复播放",
-                                        )
                                     }
                                 }
-                            }
-                        })
-                    else -> SettingsScreen(personal.showRestricted, incognito, vm::setRestricted, vm.store::setIncognito,
-                        onClear = vm.store::clearHistory, currentMirror = personal.asmrOneApiBaseUrl,
-                        onMirror = vm::setAsmrOneMirror, clearingCoverCache = state.clearingCoverCache,
-                        onClearCoverCache = vm::clearCoverCache, themeMode = personal.themeMode,
-                        onTheme = vm.store::setThemeMode)
+                            })
+                        else -> SettingsScreen(personal.showRestricted, incognito, vm::setRestricted, vm.store::setIncognito,
+                            onClear = vm.store::clearHistory, currentMirror = personal.asmrOneApiBaseUrl,
+                            onMirror = vm::setAsmrOneMirror, clearingCoverCache = state.clearingCoverCache,
+                            onClearCoverCache = vm::clearCoverCache, themeMode = personal.themeMode,
+                            onTheme = vm.store::setThemeMode)
+                    }
                 }
             }
-            if (inDetail || (!searchOpen && tab == 3)) {
-                screen()
-            } else {
-                listStates.SaveableStateProvider(if (searchOpen) "search" else "tab-$tab", screen)
+            WorkDetailTransition(
+                visible = inDetail,
+                dismissing = isDetailDismissing,
+                onDismissed = { closingDetail = null },
+            ) {
+                val displayedDetail = detail ?: closingDetail?.takeIf { vm.visible(it.summary) }
+                if (state.detailLoading) {
+                    Box(pageModifier) { Loading("正在读取作品与曲目…") }
+                } else if (displayedDetail != null) {
+                    Box(
+                        (if (isDetailDismissing) Modifier.fillMaxSize() else pageModifier)
+                            .background(MaterialTheme.colorScheme.background),
+                    ) {
+                        DetailScreen(
+                            displayedDetail,
+                            favorite = personal.favorites.any { it.ref.key == displayedDetail.summary.ref.key },
+                            connected = playback.connected,
+                            onFavorite = { vm.store.toggleFavorite(displayedDetail.summary) },
+                            onFacet = {
+                                vm.selectDetailFacet(displayedDetail.summary, it)
+                                searchOpen = false
+                                tab = 0
+                            },
+                            onPlay = { vm.play(displayedDetail, it); playerOpen = true },
+                        )
+                    }
+                }
             }
         }
     }
@@ -456,6 +506,44 @@ private fun OtohaAppContent(vm: MainViewModel) {
                 } else null,
             )
         }
+    }
+}
+
+/** Keeps the detail composed while its controlled return animation runs. */
+@Composable
+internal fun WorkDetailTransition(
+    visible: Boolean,
+    dismissing: Boolean,
+    onDismissed: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val visibility = remember { MutableTransitionState(false) }
+    visibility.targetState = visible
+    val hasExited = !visibility.currentState && visibility.isIdle
+    LaunchedEffect(dismissing, hasExited) {
+        if (dismissing && hasExited) onDismissed()
+    }
+    AnimatedVisibility(
+        visibleState = visibility,
+        enter = EnterTransition.None,
+        exit = if (dismissing) {
+            scaleOut(PanelFloatSpec, targetScale = DETAIL_EXIT_SCALE) + fadeOut(PanelFloatSpec)
+        } else {
+            ExitTransition.None
+        },
+    ) {
+        val modifier = if (dismissing) {
+            Modifier.clearAndSetSemantics { hideFromAccessibility() }.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                    }
+                }
+            }
+        } else {
+            Modifier
+        }
+        Box(modifier) { content() }
     }
 }
 
@@ -561,6 +649,30 @@ private fun CatalogScreen(
 /** Shows personalized recommendations with the provider identified on each card. */
 @Composable
 internal fun RecommendationStrip(works: List<WorkSummary>, onOpen: (WorkSummary) -> Unit) {
+    val typography = MaterialTheme.typography
+    val textMeasurer = rememberTextMeasurer()
+    // A sample spanning the usual scripts accounts for fallback font metrics.
+    val titleHeight = textMeasurer.measure(
+        WORK_CARD_MEASUREMENT_TEXT,
+        style = typography.titleSmall,
+        maxLines = 1,
+    ).size.height
+    val metaHeight = textMeasurer.measure(
+        WORK_CARD_MEASUREMENT_TEXT,
+        style = typography.labelSmall,
+        maxLines = 1,
+    ).size.height
+    val actorHeight = textMeasurer.measure(
+        WORK_CARD_MEASUREMENT_TEXT,
+        style = typography.bodySmall,
+        maxLines = 1,
+    ).size.height
+    val textHeight = with(LocalDensity.current) {
+        (titleHeight + metaHeight * 2 + actorHeight).toDp()
+    }
+    // Reserve space for the title, rating, credits, and cast on every card.
+    val cardHeight = RecommendationCardWidth / WORK_COVER_ASPECT_RATIO +
+        textHeight + (WorkCardPadding + BadgeVerticalPadding) * 2 + WorkCardRowSpacing * 3
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             "猜你喜欢",
@@ -569,7 +681,11 @@ internal fun RecommendationStrip(works: List<WorkSummary>, onOpen: (WorkSummary)
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(works, key = { it.ref.key }) { work ->
-                WorkCard(work, Modifier.width(RecommendationCardWidth), showSource = true) { onOpen(work) }
+                WorkCard(
+                    work = work,
+                    modifier = Modifier.size(width = RecommendationCardWidth, height = cardHeight),
+                    showSource = true,
+                ) { onOpen(work) }
             }
         }
     }
@@ -647,6 +763,7 @@ private fun PagedWorkList(
     workItems: LazyGridScope.(List<WorkSummary>) -> Unit, header: LazyGridScope.() -> Unit = {},
 ) {
     val visibility = CatalogVisibility.from(catalog.works, restricted)
+    var pageJumpOpen by remember(gridState) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         WorkGrid(gridState, Modifier.weight(1f)) {
             header()
@@ -696,12 +813,14 @@ private fun PagedWorkList(
                         enabled = catalog.canLoad(catalog.page - 1),
                     )
                 }
-                Text(
-                    "第 ${catalog.page} 页",
-                    Modifier.weight(1f),
-                    textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.labelLarge,
-                )
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    OtohaTextButton(
+                        onClick = { pageJumpOpen = true },
+                        label = "第 ${catalog.page} 页",
+                        modifier = Modifier.semantics { stateDescription = "点击输入页码" },
+                        enabled = !catalog.loading,
+                    )
+                }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                     OtohaTextButton(
                         onClick = { onPage(catalog.page + 1) },
@@ -712,6 +831,53 @@ private fun PagedWorkList(
             }
         }
     }
+    if (pageJumpOpen) {
+        PageJumpDialog(
+            catalog = catalog,
+            onDismiss = { pageJumpOpen = false },
+            onJump = { target ->
+                pageJumpOpen = false
+                onPage(target)
+            },
+        )
+    }
+}
+
+/** Lets the user enter a page for the current source and query. */
+@Composable
+internal fun PageJumpDialog(catalog: CatalogUi, onDismiss: () -> Unit, onJump: (Int) -> Unit) {
+    var input by rememberSaveable { mutableStateOf("") }
+    val target = input.trim().toIntOrNull()
+    val jumpTarget = target?.takeIf(catalog::canJumpTo)
+    val error = when {
+        input.isBlank() -> null
+        target == null || target < 1 -> "请输入大于 0 的整数"
+        target == catalog.page -> "当前已在第 ${catalog.page} 页"
+        target > catalog.page && !catalog.hasMore -> "最后一页是第 ${catalog.page} 页"
+        else -> null
+    }
+    val submit: () -> Unit = { jumpTarget?.let(onJump) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("跳转到指定页") },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("页码") },
+                isError = error != null,
+                supportingText = if (error != null) { { Text(error) } } else null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { submit() }),
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            OtohaTextButton(onClick = submit, label = "跳转", enabled = jumpTarget != null)
+        },
+        dismissButton = { OtohaTextButton(onClick = onDismiss, label = "取消") },
+    )
 }
 
 private fun SourceId.other(): SourceId = when (this) {
@@ -762,8 +928,18 @@ internal fun WorkCard(
 
 @Composable
 private fun WorkCardContent(work: WorkSummary, showSource: Boolean) {
-    Cover(work, Modifier.fillMaxWidth().aspectRatio(WORK_COVER_ASPECT_RATIO))
-    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Box(Modifier.fillMaxWidth().aspectRatio(WORK_COVER_ASPECT_RATIO)) {
+        Cover(work, Modifier.fillMaxSize())
+        if (work.releaseDate.isNotBlank()) {
+            PlayerBadge(
+                text = work.releaseDate,
+                containerColor = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+            )
+        }
+    }
+    Column(Modifier.padding(WorkCardPadding), verticalArrangement = Arrangement.spacedBy(WorkCardRowSpacing)) {
         ScrollingTitle(work.title, style = MaterialTheme.typography.titleSmall)
         WorkRatingBadge(work.rating)
         val source = work.ref.source.takeIf { showSource }?.displayName().orEmpty()
@@ -1555,11 +1731,12 @@ private fun PlayerBadge(
     text: String,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier: Modifier = Modifier,
 ) {
-    Surface(color = containerColor, shape = RoundedCornerShape(999.dp)) {
+    Surface(modifier = modifier, color = containerColor, shape = RoundedCornerShape(999.dp)) {
         Text(
             text = text,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = BadgeVerticalPadding),
             style = MaterialTheme.typography.labelSmall,
             color = contentColor,
             maxLines = 1,

@@ -62,6 +62,12 @@ data class CatalogUi(
         (target == page || target == page - 1 || target == request?.page ||
             (target == page + 1 && (page == 0 || hasMore)))
 
+    /** Allows a direct jump from a loaded page while no request is in flight. */
+    internal fun canJumpTo(target: Int): Boolean {
+        if (loading || page <= 0 || target <= 0) return false
+        return target < page || (target > page && hasMore)
+    }
+
     internal fun searchStatus(showRestricted: Boolean): String? = when {
         request?.error != null -> "加载失败"
         loading -> if (page == 0) "搜索中" else "翻页中"
@@ -302,7 +308,7 @@ class MainViewModel internal constructor(
 
     private fun loadCatalogPage(page: Int) {
         val old = state.value.catalog
-        if (!old.canLoad(page)) return
+        if (!old.canLoad(page) && !old.canJumpTo(page)) return
         val requestedSelection = selection()
         val key = requestedSelection.key
         val refresh = page == old.page
@@ -315,7 +321,8 @@ class MainViewModel internal constructor(
         val client = sourceFor(source)
         mutableState.value = state.value.copy(catalog = old.copy(request = CatalogUi.Request(page)))
         browseJob = viewModelScope.launch {
-            val result = fetchPage(old, page) {
+            val seriesArchive = source == SourceId.ASMR_ONE && requestedSelection.filters.values.any { it.kind == FacetKind.SERIES }
+            val result = fetchPage(old, page, allowEmptyLastPage = seriesArchive) {
                 client.filteredBrowse(
                     page, requestedSelection.category, requestedSelection.filters, requestedSelection.releaseOrder,
                 )
@@ -353,7 +360,8 @@ class MainViewModel internal constructor(
     fun loadSearchPage(source: SourceId, page: Int) {
         val search = state.value.search
         val old = search.pages[source] ?: CatalogUi()
-        if (search.keyword.isEmpty() || !old.canLoad(page)) return
+        if (search.keyword.isEmpty()) return
+        if (!old.canLoad(page) && !old.canJumpTo(page)) return
         searchPages.get(source, page)?.let { cached ->
             updateSearchPage(source, cached)
             return
@@ -380,10 +388,15 @@ class MainViewModel internal constructor(
         )
     }
 
-    private suspend fun fetchPage(old: CatalogUi, page: Int, fetch: suspend () -> CatalogPage): CatalogUi =
+    private suspend fun fetchPage(
+        old: CatalogUi, page: Int, allowEmptyLastPage: Boolean = false, fetch: suspend () -> CatalogPage,
+    ): CatalogUi =
         try {
             val result = fetch()
             check(result.page == page) { "音源返回的页码有误，请重试" }
+            check(allowEmptyLastPage || page == 1 || result.hasMore || result.works.isNotEmpty()) {
+                "该页没有作品，请确认页码后重试"
+            }
             CatalogUi(result.works.distinctBy { it.ref.key }, page, result.hasMore)
         } catch (cancel: CancellationException) {
             throw cancel
@@ -519,6 +532,15 @@ class MainViewModel internal constructor(
             Log.w("MainViewModel", "Could not load work metadata (${error.javaClass.simpleName})")
             WorkMetadataResult.Failed
         }
+    }
+
+    /** Remember the series learned from the card's metadata after its popup closes. */
+    internal fun applyCachedSeries(work: WorkSummary) {
+        val series = metadataCache.get(work.ref.key)?.series ?: return
+        val known = knownWorks[work.ref.key] ?: work
+        if (known.series == series) return
+        val facets = known.facets.filterNot { it.kind == FacetKind.SERIES } + series
+        rememberWorks(listOf(known.copy(facets = facets)))
     }
 
     fun open(work: WorkSummary) {

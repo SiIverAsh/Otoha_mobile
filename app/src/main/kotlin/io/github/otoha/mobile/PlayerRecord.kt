@@ -124,8 +124,8 @@ private fun CoverPreview(work: WorkSummary, onDismiss: () -> Unit) {
             }
             SubcomposeAsyncImage(
                 model = rememberCoverRequest(work),
-                contentDescription = "完整作品封面",
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentDescription = null,
+                modifier = Modifier.fillMaxWidth().weight(1f).semantics { contentDescription = "完整作品封面" },
                 contentScale = ContentScale.Fit,
                 loading = {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

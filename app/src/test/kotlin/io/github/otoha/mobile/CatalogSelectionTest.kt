@@ -151,6 +151,20 @@ class CatalogSelectionTest {
         assertFalse(last.canLoad(3))
     }
 
+    @Test fun `custom navigation allows distant pages when the current page is idle`() {
+        val current = CatalogUi(page = 3, hasMore = true)
+        assertTrue(current.canJumpTo(1))
+        assertTrue(current.canJumpTo(20))
+        assertFalse(current.canJumpTo(0))
+        assertFalse(current.canJumpTo(3))
+        assertFalse(CatalogUi().canJumpTo(2))
+        assertFalse(current.copy(request = CatalogUi.Request(20)).canJumpTo(2))
+
+        val last = current.copy(hasMore = false)
+        assertTrue(last.canJumpTo(1))
+        assertFalse(last.canJumpTo(4))
+    }
+
     @Test fun `search source reports loading failed empty and filtered pages distinctly`() {
         val hiddenWork = WorkSummary(WorkRef(SourceId.ASMR_ONE, "1"), "作品", rating = ContentRating.R15)
         val firstPage = CatalogUi(page = 1)

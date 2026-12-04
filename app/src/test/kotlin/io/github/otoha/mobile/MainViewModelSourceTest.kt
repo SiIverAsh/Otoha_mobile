@@ -211,6 +211,19 @@ class MainViewModelSourceTest {
     }
 
     @Test
+    fun catalogCanJumpForwardAndBackToAnAlreadyCachedPage() {
+        val key = CatalogSelection(SourceId.ASMR_ONE).key
+        val first = viewModel.state.value.catalog
+
+        viewModel.loadCatalogPage(key, 7)
+        assertEquals(7, viewModel.state.value.catalog.page)
+
+        viewModel.loadCatalogPage(key, 1)
+        assertEquals(first, viewModel.state.value.catalog)
+        assertEquals(listOf(1, 7), one.pagesRequested)
+    }
+
+    @Test
     fun changingReleaseOrderResetsThePageAndKeepsTheCurrentFilter() {
         val original = CatalogSelection().withFacet(one.tag)
         val ascending = original.copy(releaseOrder = ReleaseOrder.ASCENDING)
@@ -264,6 +277,32 @@ class MainViewModelSourceTest {
         checkNotNull(pending).resume(CatalogPage(listOf(one.work), 2, false))
         assertEquals(1, viewModel.state.value.search.pages.getValue(one.source).page)
         assertEquals(ReleaseOrder.ASCENDING, viewModel.state.value.search.releaseOrder)
+    }
+
+    @Test
+    fun anEmptyTerminalSearchJumpKeepsTheCurrentPageAndCanBeRetried() {
+        val target = 20
+        var targetWorks = emptyList<WorkSummary>()
+        one.loadPage = { page ->
+            val works = if (page == target) targetWorks else listOf(one.work)
+            CatalogPage(works, page, hasMore = page == 1)
+        }
+        viewModel.search("Work")
+        val before = viewModel.state.value.search.pages.getValue(SourceId.ASMR_ONE)
+
+        viewModel.loadSearchPage(SourceId.ASMR_ONE, target)
+
+        val failed = viewModel.state.value.search.pages.getValue(SourceId.ASMR_ONE)
+        assertEquals(before, failed.copy(request = null))
+        val request = checkNotNull(failed.request)
+        assertEquals(target, request.page)
+        assertTrue(!request.error.isNullOrBlank())
+
+        targetWorks = listOf(one.work)
+        viewModel.loadSearchPage(SourceId.ASMR_ONE, target)
+        val retried = viewModel.state.value.search.pages.getValue(SourceId.ASMR_ONE)
+        assertEquals(CatalogUi(targetWorks, target), retried)
+        assertEquals(listOf(1, 1, target, target), one.pagesRequested)
     }
 
     @Test
@@ -386,6 +425,18 @@ class MainViewModelSourceTest {
     }
 
     @Test
+    fun learningASeriesKeepsThePressedCardInPlaceUntilTheBubbleCloses() = runBlocking {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航")
+        fetchMetadata = { WorkMetadata(series = series) }
+
+        viewModel.loadWorkMetadata(one.work)
+        assertNull(viewModel.state.value.catalog.works.single().series)
+
+        viewModel.applyCachedSeries(one.work)
+        assertEquals(series, viewModel.state.value.catalog.works.single().series)
+    }
+
+    @Test
     fun missingMetadataAndNetworkErrorsAreDifferentAndALaterRequestCanSucceed() = runBlocking {
         var attempts = 0
         val credits = WorkMetadata(illustrators = listOf("Mio"))
@@ -457,7 +508,7 @@ class MainViewModelSourceTest {
         assertEquals(emptyList<WorkSummary>(), viewModel.state.value.recommendations)
     }
 
-    private class TestSource(override val source: SourceId, id: String, audioUrl: String) : SourceClient {
+    internal class TestSource(override val source: SourceId, id: String, audioUrl: String) : SourceClient {
         val work = WorkSummary(WorkRef(source, id), "Work", workNumber = "RJ123456", rating = ContentRating.GENERAL)
         val detail = WorkDetail(work, listOf(AudioTrack("audio", "Track", audioUrl)))
         val tag = FacetValue(source, FacetKind.TAG, "1", "Tag")

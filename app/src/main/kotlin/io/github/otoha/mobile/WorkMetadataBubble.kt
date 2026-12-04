@@ -12,6 +12,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,10 +33,14 @@ internal val LocalWorkMetadataLoader = staticCompositionLocalOf<suspend (WorkSum
     error("A work metadata loader must be provided by the app")
 }
 
+internal val LocalWorkMetadataClosed = staticCompositionLocalOf<(WorkSummary) -> Unit> { {} }
+
 /** Shows known catalog fields immediately and loads the pressed edition's credits on demand. */
 @Composable
 internal fun WorkMetadataBubble(work: WorkSummary, onDismiss: () -> Unit) {
     val loadMetadata = LocalWorkMetadataLoader.current
+    val onClosed = LocalWorkMetadataClosed.current
+    DisposableEffect(work.ref) { onDispose { onClosed(work) } }
     var attempt by remember { mutableIntStateOf(0) }
     var result by remember(work.ref, attempt) { mutableStateOf<WorkMetadataResult?>(null) }
     LaunchedEffect(work.ref, attempt, loadMetadata) { result = loadMetadata(work) }
@@ -77,7 +82,7 @@ internal fun WorkMetadataBubble(work: WorkSummary, onDismiss: () -> Unit) {
             MetadataField("社团", metadata?.circle.orEmpty().ifBlank { work.circle })
             MetadataField("系列", (work.series ?: metadata?.series)?.name.orEmpty())
             MetadataField("声优", actors.joinToString(" / "))
-            MetadataField("发售日", metadata?.releaseDate.orEmpty())
+            MetadataField("发售日", metadata?.releaseDate.orEmpty().ifBlank { work.releaseDate })
             MetadataField("内容分级", PlayerInfo.ratingLabel(work.rating).orEmpty())
             MetadataField("标签", tags.joinToString(" · "))
             OtohaTextButton(onClick = onDismiss, label = "关闭", modifier = Modifier.align(Alignment.End))
