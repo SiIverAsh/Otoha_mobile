@@ -17,7 +17,7 @@ enum class ContentRating {
 }
 
 @Serializable
-enum class FacetKind { TAG, ACTOR, CIRCLE }
+enum class FacetKind { TAG, ACTOR, CIRCLE, SERIES }
 
 @Serializable
 data class FacetValue(
@@ -25,7 +25,7 @@ data class FacetValue(
     val kind: FacetKind,
     val id: String,
     val name: String,
-    // Original upstream name (ASMR.one) or canonical archive URL (ASMR18).
+    // Original name, DLsite storefront for a series, or canonical ASMR18 archive URL.
     val queryValue: String = name,
 ) {
     val key: String get() = "${source.name}:${kind.name}:$id"
@@ -66,7 +66,10 @@ data class WorkSummary(
     val tags: List<String> = emptyList(),
     val rating: ContentRating = ContentRating.UNKNOWN,
     val facets: List<FacetValue> = emptyList(),
-)
+) {
+    /** The series identified by the source's catalog or by DLsite. */
+    val series: FacetValue? get() = facets.firstOrNull { it.kind == FacetKind.SERIES }
+}
 
 @Serializable
 data class Chapter(val title: String, val startMs: Long)
@@ -107,6 +110,9 @@ interface SourceClient {
         require(filters.isEmpty) { "此音源尚未接入远端筛选" }
         return browse(page, category)
     }
+    /** Resolves the series when a catalog row lacks its official identifier. */
+    suspend fun lookupSeries(work: WorkSummary): FacetValue? = work.series
+
     suspend fun facetOptions(kind: FacetKind): List<FacetValue> = emptyList()
 }
 

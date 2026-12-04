@@ -44,7 +44,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -94,6 +93,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -204,6 +204,12 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
     val snackbar = remember { SnackbarHostState() }
     val detail = state.detail
     val inDetail = detail != null || state.detailLoading
+    val listStates = rememberSaveableStateHolder()
+    val browseSeries: (FacetValue) -> Unit = { series ->
+        vm.browseFacet(series)
+        searchOpen = false
+        tab = 0
+    }
     val isDiscoveryVisible = tab == 0 && !inDetail && !searchOpen
     val showRecommendations = isDiscoveryVisible && !incognito &&
         state.filters.isEmpty && state.category == "allages"
@@ -293,76 +299,83 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
                 translationY = 8.dp.toPx() * (1f - progress)
             },
         ) {
-            when {
-                state.detailLoading -> Loading("正在读取作品与曲目…")
-                detail != null -> DetailScreen(detail,
-                    favorite = personal.favorites.any { it.ref.key == detail.summary.ref.key },
-                    connected = playback.connected,
-                    onFavorite = { vm.store.toggleFavorite(detail.summary) },
-                    onFacet = { vm.selectDetailFacet(detail.summary, it); searchOpen = false; tab = 0 },
-                    onPlay = { vm.play(detail, it); playerOpen = true })
-                searchOpen -> SearchScreen(state.search, searchGridStates.getValue(searchSource), personal.showRestricted, searchDraft,
-                    { searchDraft = it }, vm::search, searchSource, { searchSource = it },
-                    vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 })
-                tab == 0 -> {
-                    val selection = CatalogSelection(state.source, state.category, state.filters)
-                    val key = selection.key
-                    val recommendations = if (showRecommendations) {
-                        state.recommendations.filter(vm::visible)
-                    } else emptyList()
-                    CatalogScreen(state, catalogGridState, personal.showRestricted, vm::selectSource, vm::selectCategory,
-                        vm::open, { vm.loadCatalogPage(key, it) },
-                        { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
-                        recommendations = recommendations)
-                }
-                tab == 1 -> LocalWorks("收藏", personal.favorites.filter(vm::visible), "把喜欢的作品留在这里",
-                    favoritesGridState, vm::open)
-                tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible), "开始播放后会在这里留下记录",
-                    recentGridState, vm::open,
-                    leading = {
-                        Text(
-                            "累计收听时长 · ${time(personal.listeningTimeMs)}",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        personal.snapshot?.takeIf { vm.visible(it.work) }?.let { snapshot ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                            ) {
-                                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("接着听", style = MaterialTheme.typography.titleMedium)
-                                    ScrollingTitle(snapshot.work.title)
-                                    WorkRatingBadge(snapshot.work.rating)
-                                    val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
-                                        ?.takeIf(String::isNotBlank)
-                                    val position = time(snapshot.positionMs)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (trackTitle != null) {
-                                            CopyableTrackTitle(
-                                                trackTitle,
-                                                Modifier.weight(1f, fill = false),
+            val screen: @Composable () -> Unit = {
+                when {
+                    state.detailLoading -> Loading("正在读取作品与曲目…")
+                    detail != null -> DetailScreen(detail,
+                        favorite = personal.favorites.any { it.ref.key == detail.summary.ref.key },
+                        connected = playback.connected,
+                        onFavorite = { vm.store.toggleFavorite(detail.summary) },
+                        onFacet = { vm.selectDetailFacet(detail.summary, it); searchOpen = false; tab = 0 },
+                        onPlay = { vm.play(detail, it); playerOpen = true })
+                    searchOpen -> SearchScreen(state.search, searchGridStates.getValue(searchSource), personal.showRestricted, searchDraft,
+                        { searchDraft = it }, vm::search, searchSource, { searchSource = it },
+                        vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 }, browseSeries)
+                    tab == 0 -> {
+                        val selection = CatalogSelection(state.source, state.category, state.filters)
+                        val key = selection.key
+                        val recommendations = if (showRecommendations) {
+                            state.recommendations.filter(vm::visible)
+                        } else emptyList()
+                        CatalogScreen(state, catalogGridState, personal.showRestricted, vm::selectSource, vm::selectCategory,
+                            vm::open, { vm.loadCatalogPage(key, it) },
+                            { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
+                            recommendations = recommendations, onBrowseSeries = browseSeries)
+                    }
+                    tab == 1 -> LocalWorks("收藏", personal.favorites.filter(vm::visible).map(vm::withKnownSeries), "把喜欢的作品留在这里",
+                        favoritesGridState, vm::open, browseSeries)
+                    tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible).map(vm::withKnownSeries), "开始播放后会在这里留下记录",
+                        recentGridState, vm::open, browseSeries,
+                        leading = {
+                            Text(
+                                "累计收听时长 · ${time(personal.listeningTimeMs)}",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            personal.snapshot?.takeIf { vm.visible(it.work) }?.let { snapshot ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                                ) {
+                                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("接着听", style = MaterialTheme.typography.titleMedium)
+                                        ScrollingTitle(snapshot.work.title)
+                                        WorkRatingBadge(snapshot.work.rating)
+                                        val trackTitle = snapshot.tracks.getOrNull(snapshot.index)?.title
+                                            ?.takeIf(String::isNotBlank)
+                                        val position = time(snapshot.positionMs)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (trackTitle != null) {
+                                                CopyableTrackTitle(
+                                                    trackTitle,
+                                                    Modifier.weight(1f, fill = false),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            }
+                                            Text(
+                                                if (trackTitle == null) position else "· $position",
                                                 style = MaterialTheme.typography.bodySmall,
                                             )
                                         }
-                                        Text(
-                                            if (trackTitle == null) position else "· $position",
-                                            style = MaterialTheme.typography.bodySmall,
+                                        OtohaButton(
+                                            enabled = playback.connected && !state.restoring,
+                                            onClick = { vm.restore(snapshot); playerOpen = true },
+                                            label = if (state.restoring) "正在刷新播放地址…" else "恢复播放",
                                         )
                                     }
-                                    OtohaButton(
-                                        enabled = playback.connected && !state.restoring,
-                                        onClick = { vm.restore(snapshot); playerOpen = true },
-                                        label = if (state.restoring) "正在刷新播放地址…" else "恢复播放",
-                                    )
                                 }
                             }
-                        }
-                    })
-                else -> SettingsScreen(personal.showRestricted, incognito, vm::setRestricted, vm.store::setIncognito,
-                    onClear = vm.store::clearHistory, currentMirror = personal.asmrOneApiBaseUrl,
-                    onMirror = vm::setAsmrOneMirror, clearingCoverCache = state.clearingCoverCache,
-                    onClearCoverCache = vm::clearCoverCache, themeMode = personal.themeMode,
-                    onTheme = vm.store::setThemeMode)
+                        })
+                    else -> SettingsScreen(personal.showRestricted, incognito, vm::setRestricted, vm.store::setIncognito,
+                        onClear = vm.store::clearHistory, currentMirror = personal.asmrOneApiBaseUrl,
+                        onMirror = vm::setAsmrOneMirror, clearingCoverCache = state.clearingCoverCache,
+                        onClearCoverCache = vm::clearCoverCache, themeMode = personal.themeMode,
+                        onTheme = vm.store::setThemeMode)
+                }
+            }
+            if (inDetail || (!searchOpen && tab == 3)) {
+                screen()
+            } else {
+                listStates.SaveableStateProvider(if (searchOpen) "search" else "tab-$tab", screen)
             }
         }
     }
@@ -441,10 +454,11 @@ private fun CatalogScreen(
     onPickFacet: (FacetKind) -> Unit, onRemoveFacet: (FacetValue) -> Unit, onClearFacets: () -> Unit,
     onDisplaySettings: () -> Unit,
     recommendations: List<WorkSummary>,
+    onBrowseSeries: (FacetValue) -> Unit,
 ) {
     PagedWorkList(state.catalog, gridState, restricted, onOpen, onPage, onDisplaySettings,
         if (state.filters.isEmpty) "音源暂未返回作品" else "音源没有返回符合当前条件的作品",
-        state.source.other(), onSource) {
+        state.source.other(), onSource, onBrowseSeries, state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }) {
         fullWidthItem {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("发现好声音", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
@@ -552,6 +566,7 @@ private fun SearchScreen(
     search: SearchUi, gridState: LazyGridState, restricted: Boolean, draft: String, onDraft: (String) -> Unit,
     onSearch: (String) -> Unit, source: SourceId, onSource: (SourceId) -> Unit,
     onPage: (SourceId, Int) -> Unit, onOpen: (WorkSummary) -> Unit, onDisplaySettings: () -> Unit,
+    onBrowseSeries: (FacetValue) -> Unit,
 ) {
     val focus = LocalFocusManager.current
     val submit = {
@@ -599,7 +614,7 @@ private fun SearchScreen(
             Box(Modifier.padding(horizontal = 20.dp)) { EmptyState("输入关键词，同时搜索两个音源。") }
         } else {
             PagedWorkList(search.pages[source] ?: CatalogUi(), gridState, restricted, onOpen, { onPage(source, it) },
-                onDisplaySettings, "此音源未找到相关作品", source.other(), onSource)
+                onDisplaySettings, "此音源未找到相关作品", source.other(), onSource, onBrowseSeries)
         }
     }
 }
@@ -609,7 +624,8 @@ private fun PagedWorkList(
     catalog: CatalogUi, gridState: LazyGridState, restricted: Boolean,
     onOpen: (WorkSummary) -> Unit, onPage: (Int) -> Unit,
     onDisplaySettings: () -> Unit, emptyMessage: String,
-    otherSource: SourceId, onSource: (SourceId) -> Unit, header: LazyGridScope.() -> Unit = {},
+    otherSource: SourceId, onSource: (SourceId) -> Unit, onBrowseSeries: (FacetValue) -> Unit,
+    selectedSeries: FacetValue? = null, header: LazyGridScope.() -> Unit = {},
 ) {
     val visibility = CatalogVisibility.from(catalog.works, restricted)
     Column(Modifier.fillMaxSize()) {
@@ -622,7 +638,7 @@ private fun PagedWorkList(
                     OtohaTextButton(onClick = onDisplaySettings, label = "调整分级显示设置")
                 }
             }
-            items(visibility.visible, key = { it.ref.key }) { work -> WorkCard(work) { onOpen(work) } }
+            workAlbumItems(visibility.visible, onOpen, selectedSeries = selectedSeries, onBrowseSeries = onBrowseSeries)
             if (catalog.page > 0 && visibility.visible.isEmpty()) fullWidthItem {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val hidden = visibility.hiddenCount
@@ -815,6 +831,9 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
                     fontWeight = FontWeight.SemiBold,
                 )
                 WorkRatingBadge(detail.summary.rating)
+                detail.summary.series?.let { series ->
+                    WorkFacetChip(label = "系列 · ${series.name}", onClick = { onFacet(series) })
+                }
                 val circle = detail.summary.facets.firstOrNull { it.kind == FacetKind.CIRCLE }
                 if (circle != null) {
                     WorkFacetChip(label = circle.name, onClick = { onFacet(circle) })
@@ -950,13 +969,14 @@ private fun DetailFacetChips(facets: List<FacetValue>, labels: List<String>, onF
 @Composable
 private fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
     gridState: LazyGridState, onOpen: (WorkSummary) -> Unit,
+    onBrowseSeries: (FacetValue) -> Unit,
     leading: (@Composable () -> Unit)? = null) {
     WorkGrid(gridState) {
         fullWidthItem { Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold) }
         if (leading != null) fullWidthItem {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { leading() }
         }
-        items(works, key = { it.ref.key }) { work -> WorkCard(work) { onOpen(work) } }
+        workAlbumItems(works, onOpen, countScope = "当前列表", onBrowseSeries = onBrowseSeries)
         if (works.isEmpty()) fullWidthItem { EmptyState(empty) }
     }
 }

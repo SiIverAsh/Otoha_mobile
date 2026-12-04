@@ -69,6 +69,69 @@ class Asmr18FacetTest {
         assertTrue(page.works.all { it.facets.isEmpty() && it.tags.isEmpty() && it.actors.isEmpty() && it.circle.isEmpty() })
     }
 
+    @Test fun seriesDirectoryLeadsToPagedAlbumsWithOnlyArchiveMembers() = runBlocking {
+        val seriesUrl = "https://asmr18.fans/series/ear-days/"
+        val requests = mutableListOf<String>()
+        val client = Asmr18Client(request = { url, _ ->
+            requests += url
+            when (url) {
+                "https://asmr18.fans/series/" -> """
+                    <div id="main"><a href="$seriesUrl">耳の日々<span>(23)</span></a></div>
+                """.trimIndent()
+                "${seriesUrl}page/2/" -> """
+                    <div id="main">
+                      <div class="post-list">
+                        <a href="/allages/rj01752865/"><span>First work</span></a>
+                        <a href="/boys/rj123456/"><span>Another work</span></a>
+                      </div>
+                      <a class="nextpostslink" href="${seriesUrl}page/3/">Next</a>
+                      <a href="/boys/rj654321/">Unrelated work</a>
+                    </div>
+                """.trimIndent()
+                else -> error("Unexpected URL $url")
+            }
+        })
+        val series = client.facetOptions(FacetKind.SERIES).single()
+        assertEquals("耳の日々", series.name)
+        val page = client.filteredBrowse(2, "allages", BrowseFilters(listOf(series)))
+        assertEquals(listOf("First work", "Another work"), page.works.map { it.title })
+        assertEquals(listOf(series, series), page.works.map { it.series })
+        assertEquals(listOf(ContentRating.GENERAL, ContentRating.R18), page.works.map { it.rating })
+        assertEquals(2, page.page)
+        assertTrue(page.hasMore)
+        assertEquals(listOf("https://asmr18.fans/series/", "${seriesUrl}page/2/"), requests)
+    }
+
+    @Test fun onlyAnExplicitSeriesLinkOnTheWorkSuppliesItsAlbum() {
+        val seriesLink = "<a href='/series/ear-days/' rel='tag'>耳の日々</a>"
+        val body = """
+            <div id="main"><div class="post-list">
+                <article><a href="/allages/rj01752865/">Episode</a>$seriesLink</article>
+                <a href="/allages/rj123456/">耳の日々 2</a>
+            </div>$seriesLink</div>
+        """.trimIndent()
+        val works = Asmr18Parser.parseCatalog("allages", 1, body).works
+        assertEquals(listOf("耳の日々", null), works.map { it.series?.name })
+
+        val detail = Asmr18Parser.parseWork("https://asmr18.fans/allages/rj01752865/", """
+            <h1>Episode</h1><div id="post-tag">$seriesLink</div>
+            <script>const src='https://cdn3.cloudintech.net/file/example/example.m3u8';</script>
+        """.trimIndent())
+        assertEquals(works.first().series, detail.summary.series)
+    }
+
+    @Test fun emptySeriesArchiveDoesNotIncludeSidebarWorks() {
+        val url = "https://asmr18.fans/series/empty/"
+        val series = FacetValue(SourceId.ASMR18, FacetKind.SERIES, url, "Empty", url)
+        val html = """
+            <div id="main">
+                <div class="post-list"><p>作品が見つかりませんでした。</p></div>
+                <a href="/allages/rj123456/">Another work</a>
+            </div>
+        """.trimIndent()
+        assertEquals(CatalogPage(emptyList(), 1, false), Asmr18Parser.parseFacetCatalog(series, 1, html))
+    }
+
     @Test fun workDetailsExposeOnlyActualTaxonomyLinks() {
         val work = Asmr18Parser.parseWork("https://asmr18.fans/allages/rj01752865/",
             javaClass.getResource("/asmr18-work.html")!!.readText())

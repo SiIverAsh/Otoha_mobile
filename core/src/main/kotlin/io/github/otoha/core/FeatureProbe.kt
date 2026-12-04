@@ -8,7 +8,8 @@ import okhttp3.OkHttpClient
 /** Explicit live checks, never part of the offline test suite or automatic CI. */
 fun verifyRemoteFilters() = withProbeClients { one, eighteen, http ->
     val oneSeed = one.detail(WorkRef(SourceId.ASMR_ONE, "1699648"))
-    val oneValues = FacetKind.entries.map { kind ->
+    val referenceKinds = listOf(FacetKind.TAG, FacetKind.ACTOR, FacetKind.CIRCLE)
+    val oneValues = referenceKinds.map { kind ->
         val options = one.facetOptions(kind)
         val fromWork = oneSeed.summary.facets.first { it.kind == kind && (kind != FacetKind.TAG || it.id == "500") }
         val selected = options.single { it.id == fromWork.id }
@@ -29,7 +30,7 @@ fun verifyRemoteFilters() = withProbeClients { one, eighteen, http ->
     println("[ASMR_ONE] combination count=${combination.works.size} strictIdsMatch=true includesRelatedTranslations=true")
 
     val eighteenSeed = eighteen.detail(Asmr18Parser.ref("https://asmr18.fans/allages/rj01752865/"))
-    for (kind in FacetKind.entries) {
+    for (kind in referenceKinds) {
         val fromWork = eighteenSeed.summary.facets.first { it.kind == kind }
         val options = eighteen.facetOptions(kind)
         val selected = options.single { it.id == fromWork.id }

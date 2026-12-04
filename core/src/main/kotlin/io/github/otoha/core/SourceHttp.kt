@@ -8,12 +8,14 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -51,6 +53,35 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
     private val dlsiteGate = Gate()
 
     suspend fun get(url: String, source: SourceId): String = fetch(url, source).decodeText()
+
+    /** Reads only the published series of the requested DLsite edition. */
+    internal suspend fun getDlsiteSeries(work: WorkSummary): FacetValue? {
+        val number = AsmrOneParser.canonicalWorkNumber(work.workNumber.ifBlank { work.ref.id })
+        if (number.isEmpty()) return null
+        val section = dlsiteStorefront(number, work.rating)
+        val url = "https://www.dlsite.com/$section/api/=/product.json".toHttpUrl().newBuilder()
+            .addQueryParameter("workno", number)
+            .addQueryParameter("locale", "ja_JP")
+            .build()
+        val request = Request.Builder().url(url).header("User-Agent", SOURCE_USER_AGENT).build()
+        val body = try {
+            fetch(request, dlsiteGate).decodeText()
+        } catch (error: SourceException) {
+            if (!error.challenge && (error.status == 404 || error.status == 410)) return null
+            throw error
+        }
+        return withContext(Dispatchers.Default) { parseDlsiteSeries(body, number, section) }
+    }
+
+    /** Looks up edition numbers in the official series archive on the original storefront. */
+    internal suspend fun getDlsiteSeriesPage(series: FacetValue, page: Int): DlsiteSeriesPage {
+        val request = Request.Builder().url(dlsiteSeriesUrl(series, page))
+            .header("User-Agent", SOURCE_USER_AGENT)
+            .header("Cookie", "locale=ja-jp")
+            .build()
+        val html = fetch(request, dlsiteGate).decodeText()
+        return withContext(Dispatchers.Default) { parseDlsiteSeriesPage(html, page) }
+    }
 
     /** Reads the original Japanese description so track labels match the published list. */
     internal suspend fun getDlsiteTrackPage(

@@ -47,6 +47,7 @@ object Asmr18Parser {
         FacetKind.TAG -> "genre"
         FacetKind.ACTOR -> "cv"
         FacetKind.CIRCLE -> "circle"
+        FacetKind.SERIES -> "series"
     }
 
     fun facetIndexUrl(kind: FacetKind): String = "$baseUrl/${taxonomy(kind)}/"
@@ -122,8 +123,12 @@ object Asmr18Parser {
         return parseCatalog(category, page, html, "$baseUrl/$category/")
     }
 
-    fun parseFacetCatalog(facet: FacetValue, page: Int, html: String): CatalogPage =
-        parseCatalog(null, page, html, facetArchiveUrl(facet, page))
+    fun parseFacetCatalog(facet: FacetValue, page: Int, html: String): CatalogPage {
+        val url = facetArchiveUrl(facet, page)
+        if (facet.kind != FacetKind.SERIES) return parseCatalog(null, page, html, url)
+        val archive = parseCatalog(null, page, html, url, CatalogKind.SERIES)
+        return archive.copy(works = archive.works.map { it.copy(facets = listOf(facet)) })
+    }
 
     internal fun parseSearch(page: Int, html: String, documentUrl: String): CatalogPage =
         parseCatalog(null, page, html, documentUrl, CatalogKind.SEARCH)
@@ -132,7 +137,7 @@ object Asmr18Parser {
     internal fun parseTagIntersection(page: Int, html: String, documentUrl: String): CatalogPage =
         parseCatalog(null, page, html, documentUrl, CatalogKind.TAG_INTERSECTION)
 
-    private enum class CatalogKind { ARCHIVE, SEARCH, TAG_INTERSECTION }
+    private enum class CatalogKind { ARCHIVE, SEARCH, TAG_INTERSECTION, SERIES }
 
     private fun parseCatalog(
         category: String?, page: Int, html: String, documentUrl: String, kind: CatalogKind = CatalogKind.ARCHIVE,
@@ -142,6 +147,7 @@ object Asmr18Parser {
         val main = document.selectFirst("#main") ?: throw SourceException("ASMR18 分类页结构已变化，请稍后重试")
         val results = when (kind) {
             CatalogKind.ARCHIVE -> main
+            CatalogKind.SERIES -> main.selectFirst(".post-list") ?: throw SourceException("ASMR18 系列页结构已变化")
             CatalogKind.SEARCH -> {
                 if (document.body().hasClass("search-no-results")) return CatalogPage(emptyList(), page, false)
                 if (!document.body().hasClass("search-results"))
@@ -151,12 +157,11 @@ object Asmr18Parser {
             CatalogKind.TAG_INTERSECTION -> {
                 if (!document.body().`is`(".archive.tag"))
                     throw SourceException("ASMR18 未返回标签筛选页，请稍后重试")
-                val list = main.selectFirst(".post-list") ?: throw SourceException("ASMR18 标签筛选页结构已变化")
-                if (list.children().any { it.tagName() == "p" && it.text() == "作品が見つかりませんでした。" }) {
-                    return CatalogPage(emptyList(), page, false)
-                }
-                list
+                main.selectFirst(".post-list") ?: throw SourceException("ASMR18 标签筛选页结构已变化")
             }
+        }
+        if (results.children().any { it.tagName() == "p" && it.text() == "作品が見つかりませんでした。" }) {
+            return CatalogPage(emptyList(), page, false)
         }
         val works = linkedMapOf<String, WorkSummary>()
         for (anchor in results.select("a[href]")) {
@@ -165,7 +170,8 @@ object Asmr18Parser {
             val workCategory = workRef.id.substringBefore('/')
             if (category != null && workCategory != category) continue
             val number = workRef.id.substringAfter('/').uppercase(Locale.ROOT)
-            val card = anchor.closest("article, .post, .item, .entry, li") ?: anchor.parent() ?: anchor
+            val workCard = anchor.closest("article, .post, .item, .entry, li")
+            val card = workCard ?: anchor.parent() ?: anchor
             val image = anchor.selectFirst("img") ?: card.selectFirst("img")
             val title = anchor.children().firstOrNull { it.tagName() == "span" }?.text().orEmpty().trim()
                 .ifBlank { anchor.clone().apply { select(".post-list-time").remove() }.text().trim() }
@@ -175,12 +181,16 @@ object Asmr18Parser {
                 .ifBlank { number }
             val cover = image?.let { imageUrl(it) }.orEmpty()
             val previous = works[workRef.key]
+            val series = workCard?.select("a[href*=/series/]")?.firstNotNullOfOrNull {
+                facetValue(it, FacetKind.SERIES)
+            } ?: previous?.series
             works[workRef.key] = WorkSummary(
                 ref = workRef,
                 title = if (title == number && previous != null) previous.title else title,
                 workNumber = number,
                 coverUrl = cover.ifBlank { previous?.coverUrl.orEmpty() },
                 rating = rating(workCategory),
+                facets = listOfNotNull(series),
             )
         }
         if (works.isEmpty() && (kind != CatalogKind.ARCHIVE || main.select(".no-results, .not-found").isEmpty())) {

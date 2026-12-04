@@ -122,7 +122,10 @@ object AsmrOneParser {
         val actors = actorObjects
             .map { it.string("name").trim() }.filter { it.isNotBlank() && !it.equals("N/A", true) }.distinct()
         val tags = tagObjects.map(::tagDisplayName).filter(String::isNotBlank).distinct()
-        val facets = (listOfNotNull(circleObject?.let { toFacet(it, FacetKind.CIRCLE) }) +
+        val series = (item["series"] as? JsonObject)?.let {
+            dlsiteSeriesFacet(it.string("source_id"), it.string("name"), dlsiteStorefront(workNumber, rating))
+        }
+        val facets = (listOfNotNull(series, circleObject?.let { toFacet(it, FacetKind.CIRCLE) }) +
             actorObjects.mapNotNull { toFacet(it, FacetKind.ACTOR) } +
             tagObjects.mapNotNull { toFacet(it, FacetKind.TAG) }).distinctBy { it.key }
         return WorkSummary(

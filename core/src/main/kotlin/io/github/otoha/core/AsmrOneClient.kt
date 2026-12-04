@@ -6,8 +6,13 @@ import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -18,6 +23,8 @@ class AsmrOneClient internal constructor(
     private val requestTimeoutMs: Long,
     private val mirrorTimeoutMs: Long,
     private val requestTrackPage: suspend (String) -> String = SourceHttp()::getDlsiteTrackPage,
+    private val seriesHttp: SourceHttp = SourceHttp(),
+    private val requestSeriesPage: suspend (FacetValue, Int) -> DlsiteSeriesPage = seriesHttp::getDlsiteSeriesPage,
 ) : SourceClient {
     constructor(
         http: SourceHttp = SourceHttp(),
@@ -26,6 +33,7 @@ class AsmrOneClient internal constructor(
     ) : this(
         mirrors, request, requestTimeoutMs = 20_000, mirrorTimeoutMs = 5_000,
         requestTrackPage = http::getDlsiteTrackPage,
+        seriesHttp = http,
     )
 
     override val source = SourceId.ASMR_ONE
@@ -42,7 +50,33 @@ class AsmrOneClient internal constructor(
 
     override suspend fun filteredBrowse(page: Int, category: String, filters: BrowseFilters): CatalogPage {
         if (filters.isEmpty) return browse(page, category)
-        return search(filterKeyword(filters), page)
+        val series = filters.values.firstOrNull { it.kind == FacetKind.SERIES } ?: return search(filterKeyword(filters), page)
+        require(page > 0 && series.source == source) { "无效的 ASMR.one 系列筛选" }
+        val selection = requestSeriesPage(series, page)
+        val otherFacetKeys = filters.values.filterNot { it.kind == FacetKind.SERIES }.map { it.key }
+        val permits = Semaphore(SERIES_MEMBER_CONCURRENCY)
+        val works = coroutineScope {
+            selection.workNumbers.map { number ->
+                async { permits.withPermit { seriesMember(number, series) } }
+            }.awaitAll().filterNotNull()
+        }
+        return CatalogPage(
+            works.filter { work -> otherFacetKeys.all { key -> work.facets.any { it.key == key } } },
+            page, selection.hasMore,
+        )
+    }
+
+    private suspend fun seriesMember(workNumber: String, series: FacetValue): WorkSummary? {
+        val work = try {
+            withinRequestTimeout {
+                acrossMirrors("/api/workInfo/$workNumber") { AsmrOneParser.work(it) }
+            }
+        } catch (error: SourceException) {
+            if (!error.challenge && (error.status == 404 || error.status == 410)) return null
+            throw error
+        }
+        if (work.workNumber != workNumber) throw SourceException("ASMR.one 系列成员编号与请求的 $workNumber 不符")
+        return work.copy(facets = work.facets.filterNot { it.kind == FacetKind.SERIES } + series)
     }
 
     override suspend fun search(keyword: String, page: Int): CatalogPage {
@@ -55,11 +89,17 @@ class AsmrOneClient internal constructor(
         return withinRequestTimeout { acrossMirrors(path) { AsmrOneParser.catalog(it, page, 30) } }
     }
 
+    override suspend fun lookupSeries(work: WorkSummary): FacetValue? {
+        require(work.ref.source == source) { "作品不属于 ASMR.one" }
+        return work.series ?: seriesHttp.getDlsiteSeries(work)
+    }
+
     override suspend fun facetOptions(kind: FacetKind): List<FacetValue> {
         val endpoint = when (kind) {
             FacetKind.TAG -> "tags"
             FacetKind.ACTOR -> "vas"
             FacetKind.CIRCLE -> "circles"
+            FacetKind.SERIES -> return emptyList()
         }
         // The trailing slash is required by the public ASMR.one deployment.
         return withinRequestTimeout { acrossMirrors("/api/$endpoint/") { AsmrOneParser.options(kind, it) } }
@@ -119,6 +159,7 @@ class AsmrOneClient internal constructor(
     }
 
     companion object {
+        private const val SERIES_MEMBER_CONCURRENCY = 4
         val DEFAULT_MIRRORS = listOf("https://api.asmr-200.com", "https://api.asmr.one", "https://api.asmr-100.com", "https://api.asmr-300.com")
 
         internal fun filterKeyword(filters: BrowseFilters): String {
@@ -134,6 +175,7 @@ class AsmrOneClient internal constructor(
                         FacetKind.TAG -> "tag"
                         FacetKind.ACTOR -> "va"
                         FacetKind.CIRCLE -> "circle"
+                        FacetKind.SERIES -> throw IllegalArgumentException("系列需要按 DLsite 合集查询")
                     }
                     buildString { append('$'); append(token); append(':'); append(original); append('$') }
                 }

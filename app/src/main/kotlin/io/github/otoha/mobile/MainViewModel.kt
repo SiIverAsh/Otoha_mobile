@@ -104,6 +104,7 @@ class MainViewModel internal constructor(
     private val catalogs = CatalogPageCache<CatalogKey>(capacity = 12)
     private val searchPages = CatalogPageCache<SourceId>(capacity = 8)
     private val knownWorks = mutableMapOf<String, WorkSummary>()
+    private val worksWithoutSeries = mutableSetOf<String>()
     private val facetCache = mutableMapOf<Pair<SourceId, FacetKind>, List<FacetValue>>()
     private val recommendationsVisible = MutableStateFlow(false)
     private val recommendationCatalog = RecommendationCatalog(sourceFor, ::revision)
@@ -218,7 +219,7 @@ class MainViewModel internal constructor(
         val key = next.key
         if (resetPage) catalogs.invalidate { it == key }
         mutableState.value = state.value.copy(source = next.source, category = next.category, filters = next.filters,
-            catalog = catalogs.latest(key) ?: CatalogUi(), message = null)
+            catalog = catalogs.latest(key)?.withKnownSeries() ?: CatalogUi(), message = null)
         if (state.value.catalog.page == 0) loadCatalogPage(1)
     }
     fun selectFacet(value: FacetValue) {
@@ -249,8 +250,13 @@ class MainViewModel internal constructor(
         val source = work.ref.source
         if (value.source != source) return
         store.recordTagClick(value)
+        browseFacet(value)
+    }
+
+    /** Opens the source catalog for a facet from a work or album in any list. */
+    internal fun browseFacet(value: FacetValue) {
         closeDetail()
-        switchCatalog(CatalogSelection(source).withFacet(value), resetPage = true)
+        switchCatalog(CatalogSelection(value.source).withFacet(value), resetPage = true)
     }
     fun removeFacet(value: FacetValue) {
         val current = selection()
@@ -271,7 +277,7 @@ class MainViewModel internal constructor(
         val key = requestedSelection.key
         val refresh = page == old.page
         if (!refresh) catalogs.get(key, page)?.let { cached ->
-            mutableState.value = state.value.copy(catalog = cached)
+            mutableState.value = state.value.copy(catalog = cached.withKnownSeries())
             return
         }
         val source = requestedSelection.source
@@ -288,7 +294,7 @@ class MainViewModel internal constructor(
                 catalogs.put(key, result)
                 rememberWorks(result.works)
             }
-            mutableState.value = state.value.copy(catalog = result)
+            mutableState.value = state.value.copy(catalog = result.withKnownSeries())
         }
     }
 
@@ -325,7 +331,9 @@ class MainViewModel internal constructor(
 
     private fun updateSearchPage(source: SourceId, page: CatalogUi) {
         val current = state.value
-        mutableState.value = current.copy(search = current.search.copy(pages = current.search.pages + (source to page)))
+        mutableState.value = current.copy(
+            search = current.search.copy(pages = current.search.pages + (source to page.withKnownSeries())),
+        )
     }
 
     private suspend fun fetchPage(old: CatalogUi, page: Int, fetch: suspend () -> CatalogPage): CatalogUi =
@@ -339,14 +347,33 @@ class MainViewModel internal constructor(
             old.copy(request = CatalogUi.Request(page, error.message ?: "加载失败，请重试"))
         }
     private fun rememberWorks(works: List<WorkSummary>) {
+        val learnedSeries = works.any { it.series != null && it.series != knownWorks[it.ref.key]?.series }
         works.forEach { incoming ->
             knownWorks[incoming.ref.key] = FacetDiscovery.merge(knownWorks[incoming.ref.key], incoming)
+        }
+        if (learnedSeries) {
+            val current = state.value
+            mutableState.value = current.copy(
+                catalog = current.catalog.withKnownSeries(),
+                search = current.search.copy(pages = current.search.pages.mapValues { it.value.withKnownSeries() }),
+            )
         }
         state.value.facetPicker?.let { picker ->
             mutableState.value = state.value.copy(facetPicker = pickerState(picker.source, picker.kind,
                 picker.loading, picker.error))
         }
     }
+
+    private fun CatalogUi.withKnownSeries(): CatalogUi = copy(works = works.map(::withKnownSeries))
+
+    /** Restores a series learned from an archive or detail to sparse list and saved cards. */
+    internal fun withKnownSeries(work: WorkSummary): WorkSummary {
+        val series = knownWorks[work.ref.key]?.series ?: return work
+        return if (work.series == series) work else work.copy(
+            facets = work.facets.filterNot { it.kind == FacetKind.SERIES } + series,
+        )
+    }
+
     private fun discovered(source: SourceId, kind: FacetKind): List<FacetValue> =
         knownWorks.values.filter { it.ref.source == source && visible(it) }.flatMap { it.facets }
             .filter { it.source == source && it.kind == kind && it.queryValue.isNotBlank() }.distinctBy { it.key }
@@ -370,6 +397,16 @@ class MainViewModel internal constructor(
         facetJob?.cancel()
         val generation = ++facetGeneration
         val requestRevision = revision(source)
+        if (source == SourceId.ASMR_ONE && kind == FacetKind.SERIES) {
+            mutableState.value = state.value.copy(facetPicker = pickerState(source, kind, loading = true))
+            facetJob = viewModelScope.launch {
+                val error = discoverPageSeries(sourceFor(source), reload)
+                if (generation == facetGeneration && requestRevision == revision(source)) {
+                    mutableState.value = state.value.copy(facetPicker = pickerState(source, kind, false, error))
+                }
+            }
+            return
+        }
         val cached = facetCache.containsKey(source to kind)
         mutableState.value = state.value.copy(facetPicker = pickerState(source, kind, !cached || reload))
         if (cached && !reload) return
@@ -387,6 +424,32 @@ class MainViewModel internal constructor(
             }
         }
     }
+
+    /** DLsite publishes the series on each product page for this source. */
+    private suspend fun discoverPageSeries(client: SourceClient, reload: Boolean): String? {
+        var failed = false
+        for (work in state.value.catalog.works) {
+            if (!visible(work) || withKnownSeries(work).series != null) continue
+            if (!reload && work.ref.key in worksWithoutSeries) continue
+            currentCoroutineContext().ensureActive()
+            val series = try {
+                client.lookupSeries(work)
+            } catch (error: IOException) {
+                Log.w("MainViewModel", "Series lookup failed (${error.javaClass.simpleName})")
+                failed = true
+                continue
+            }
+            currentCoroutineContext().ensureActive()
+            if (series == null) {
+                worksWithoutSeries += work.ref.key
+            } else {
+                val known = knownWorks[work.ref.key] ?: work
+                rememberWorks(listOf(known.copy(facets = known.facets.filterNot { it.kind == FacetKind.SERIES } + series)))
+            }
+        }
+        return if (failed) "部分 DLsite 作品资料读取失败" else null
+    }
+
     fun closeFacetPicker() {
         facetGeneration++
         facetJob?.cancel()
@@ -409,7 +472,13 @@ class MainViewModel internal constructor(
                 currentCoroutineContext().ensureActive()
                 if (revision(ref.source) != requestRevision) return@launch
                 check(received.summary.ref.source == ref.source) { "作品音源不匹配" }
-                val result = received.withKnownCover(knownWork)
+                val withCover = received.withKnownCover(knownWork)
+                val summary = withCover.summary
+                val selected = knownWork?.takeIf { it.ref.key == summary.ref.key }
+                val series = knownWorks[summary.ref.key]?.series ?: selected?.series
+                val result = if (series != null && summary.series == null) {
+                    withCover.copy(summary = summary.copy(facets = summary.facets + series))
+                } else withCover
                 rememberWorks(listOf(result.summary))
                 if (!visible(result.summary)) {
                     mutableState.value = state.value.copy(detailLoading = false)

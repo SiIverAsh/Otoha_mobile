@@ -46,4 +46,15 @@ class FacetDiscoveryTest {
         assertSame(incoming, FacetDiscovery.merge(null, incoming))
         assertTrue(FacetDiscovery.merge(null, incoming).facets.isEmpty())
     }
+
+    @Test fun `a catalog row with fresh tags retains a known series for the same work`() {
+        val series = tag.copy(kind = FacetKind.SERIES, id = "series", name = "夜航")
+        val known = detail.copy(facets = listOf(tag, series))
+        val newTag = tag.copy(id = "new")
+        val sparse = detail.copy(facets = listOf(newTag))
+        assertEquals(listOf(newTag, series), FacetDiscovery.merge(known, sparse).facets)
+        val corrected = sparse.copy(facets = listOf(series.copy(id = "corrected")))
+        assertSame(corrected, FacetDiscovery.merge(known, corrected))
+        assertSame(sparse, FacetDiscovery.merge(known.copy(ref = known.ref.copy(id = "other")), sparse))
+    }
 }

@@ -37,6 +37,7 @@ internal fun FacetKind.title(): String = when (this) {
     FacetKind.TAG -> "标签"
     FacetKind.ACTOR -> "声优"
     FacetKind.CIRCLE -> "社团"
+    FacetKind.SERIES -> "系列"
 }
 
 /** Displays source options and keeps tag edits local until the user applies them. */
@@ -57,6 +58,9 @@ internal fun FacetPickerScreen(
         picker.options.filter { it.name.contains(query.trim(), ignoreCase = true) }
     }
     val instructions = when {
+        picker.kind == FacetKind.SERIES && picker.source == SourceId.ASMR_ONE ->
+            "可按名称查找已发现的 DLsite 系列。打开时会补查本页可见作品的系列资料。"
+        picker.kind == FacetKind.SERIES -> "按系列名查找合集，选择后可展开查看其中的作品。"
         onApplyTags != null -> "可多选，作品需同时匹配所选标签。"
         picker.source == SourceId.ASMR18 -> "选择${picker.kind.title()}会替换当前筛选条件。"
         else -> "声优和社团各可选一个，可与标签组合筛选。结果包含关联翻译版本。"

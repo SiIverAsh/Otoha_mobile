@@ -17,12 +17,14 @@ import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
+import java.io.IOException
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -103,6 +105,72 @@ class MainViewModelSourceTest {
 
         assertEquals(BrowseFilters(listOf(eighteen.tag)), viewModel.state.value.filters)
         assertEquals(eighteen.source, viewModel.state.value.facetPicker?.source)
+    }
+
+    @Test
+    fun seriesPickerLooksUpOnlyVisibleCardsAndRemembersConfirmedResults() {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        val standalone = one.work.copy(ref = one.work.ref.copy(id = "standalone"))
+        val hidden = one.work.copy(ref = one.work.ref.copy(id = "hidden"), rating = ContentRating.R18)
+        one.pageWorks = listOf(one.work, standalone, hidden)
+        val requests = mutableListOf<WorkRef>()
+        one.seriesFor = { work ->
+            requests += work.ref
+            series.takeIf { work.ref == one.work.ref }
+        }
+
+        viewModel.openFacetPicker(one.source, FacetKind.SERIES)
+        assertEquals(listOf(series), viewModel.state.value.facetPicker?.options)
+        assertEquals(series, viewModel.state.value.catalog.works.first().series)
+        viewModel.closeFacetPicker()
+        viewModel.openFacetPicker(one.source, FacetKind.SERIES)
+        assertEquals(listOf(one.work.ref, standalone.ref), requests)
+    }
+
+    @Test
+    fun seriesLookupFailuresCanBeRetriedAndCancelledResultsCannotChangeOtherPickers() {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        one.seriesFor = { throw IOException("offline") }
+        viewModel.openFacetPicker(one.source, FacetKind.SERIES)
+        assertTrue(!viewModel.state.value.facetPicker?.error.isNullOrBlank())
+
+        var pending: Continuation<FacetValue?>? = null
+        one.seriesFor = { suspendCoroutine { pending = it } }
+        viewModel.openFacetPicker(one.source, FacetKind.SERIES, reload = true)
+        viewModel.selectSource(eighteen.source)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.TAG)
+        requireNotNull(pending).resume(series)
+        assertEquals(FacetKind.TAG, viewModel.state.value.facetPicker?.kind)
+        assertNull(viewModel.withKnownSeries(one.work).series)
+    }
+
+    @Test
+    fun finalSeriesPageCanHaveNoMembersAvailableOnTheAudioSource() {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        one.taggedPages = mapOf(1 to listOf(one.work.copy(facets = listOf(series))), 2 to emptyList())
+        viewModel.browseFacet(series)
+        viewModel.loadCatalogPage(CatalogSelection(one.source).withFacet(series).key, 2)
+        assertEquals(CatalogUi(page = 2), viewModel.state.value.catalog)
+    }
+
+    @Test
+    fun seriesFromAnArchiveSurvivesSparseDetailAndCatalogAndSearchPageCaches() {
+        val series = eighteen.tag.copy(kind = FacetKind.SERIES, id = "series", name = "夜航")
+        val member = eighteen.work.copy(facets = listOf(series))
+        eighteen.taggedPages = mapOf(1 to listOf(member))
+        viewModel.selectSource(eighteen.source)
+        viewModel.search("Work")
+        viewModel.browseFacet(series)
+        assertEquals(BrowseFilters(listOf(series)), viewModel.state.value.filters)
+        assertEquals(listOf(member), viewModel.state.value.catalog.works)
+        viewModel.open(member)
+        assertEquals(series, viewModel.state.value.detail?.summary?.series)
+
+        viewModel.closeDetail()
+        viewModel.clearFacets()
+        assertEquals(series, viewModel.state.value.catalog.works.single().series)
+        assertEquals(series, viewModel.state.value.search.pages.getValue(eighteen.source).works.single().series)
+        assertNull(viewModel.state.value.search.pages.getValue(one.source).works.single().series)
     }
 
     @Test
@@ -218,10 +286,14 @@ class MainViewModelSourceTest {
         val filteredRequests = mutableListOf<BrowseFilters>()
         val detailRequests = mutableListOf<WorkRef>()
         var loadDetail: suspend () -> WorkDetail = { detail }
+        var pageWorks = listOf(work)
+        var seriesFor: suspend (WorkSummary) -> FacetValue? = { it.series }
+
+        override suspend fun lookupSeries(work: WorkSummary): FacetValue? = seriesFor(work)
 
         override suspend fun browse(page: Int, category: String): CatalogPage {
             pagesRequested += page
-            return CatalogPage(listOf(work), page, hasMore = page == 1)
+            return CatalogPage(pageWorks, page, hasMore = page == 1)
         }
 
         override suspend fun filteredBrowse(page: Int, category: String, filters: BrowseFilters): CatalogPage {

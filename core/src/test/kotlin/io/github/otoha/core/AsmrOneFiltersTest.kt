@@ -8,6 +8,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsmrOneFiltersTest {
+    @Test fun catalogAndWorkReadTheSameDlsiteSeriesWithoutInferringItFromTitles() {
+        val member = """{"id":123456,"title":"One","age_category_string":"general",
+            "series":{"id":17,"source_id":"SRI0000000042","name":" Album "}}"""
+        val standalone = """{"id":123457,"title":"Album Vol. 2","series":{"id":17,"name":"Album"}}"""
+        val page = AsmrOneParser.catalog("""{"works":[$member,$standalone]}""", 1)
+        val expected = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
+        assertEquals(expected, page.works.first().series)
+        assertEquals(expected, AsmrOneParser.work(member).series)
+        assertNull(page.works.last().series)
+    }
+
     @Test fun workFacetsRetainTypedUpstreamIdsAndOriginalNames() {
         val summary = AsmrOneParser.work("""{
             "id":123456,"title":"Work","circle_id":1005704,
@@ -104,6 +115,48 @@ class AsmrOneFiltersTest {
         assertFalse(requested.contains("/api/search/"))
     }
 
+    @Test fun seriesMembersUseWorkInfoAndIntersectOtherFacetsInAlbumOrder() = runBlocking {
+        val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
+        val tag = value(FacetKind.TAG, "5", "Selected")
+        val numbers = listOf("RJ000001", "RJ000002", "RJ000003", "RJ000004", "RJ000005")
+        val client = seriesClient(
+            { selected, page ->
+                assertEquals(series, selected)
+                assertEquals(2, page)
+                DlsiteSeriesPage(numbers, true)
+            },
+            { workNumber ->
+                when (workNumber) {
+                    "RJ000002" -> throw SourceException("missing", 404)
+                    "RJ000004" -> throw SourceException("removed", 410)
+                }
+                val tagId = if (workNumber == "RJ000003") 6 else 5
+                """{"id":${workNumber.drop(2).toInt()},"title":"Work","tags":[{"id":$tagId,"name":"Selected"}]}"""
+            },
+        )
+        val page = client.filteredBrowse(page = 2, filters = BrowseFilters(listOf(tag, series)))
+        assertEquals(listOf("RJ000001", "RJ000005"), page.works.map { it.workNumber })
+        assertTrue(page.works.all { it.series == series })
+        assertEquals(2, page.page)
+        assertTrue(page.hasMore)
+    }
+
+    @Test fun failedOrMismatchedMemberResponsesAreNotReportedAsAnEmptyAlbum() = runBlocking {
+        val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
+        val members = DlsiteSeriesPage(listOf("RJ000001"), false)
+        val wrongWork = seriesClient({ _, _ -> members }) { """{"id":2,"title":"Other work"}""" }
+        val unavailable = seriesClient({ _, _ -> members }) { throw SourceException("unavailable", 503) }
+        val challenge = seriesClient({ _, _ -> members }) { throw SourceException("verify", 404, challenge = true) }
+        for (client in listOf(wrongWork, unavailable, challenge)) {
+            try {
+                client.filteredBrowse(1, filters = BrowseFilters(listOf(series)))
+                fail("Expected an error fetching the matching work")
+            } catch (expected: IOException) {
+                assertFalse(expected.message.isNullOrBlank())
+            }
+        }
+    }
+
     @Test fun optionsRequestsUseRequiredTrailingSlashes() = runBlocking {
         val requested = mutableListOf<String>()
         val client = client { url -> requested += URI(url).path; "[]" }
@@ -140,6 +193,21 @@ class AsmrOneFiltersTest {
 
     private fun client(request: suspend (String) -> String) = AsmrOneClient(
         mirrors = listOf("https://api.example"), request = { url, _ -> request(url) },
+    )
+
+    private fun seriesClient(
+        seriesPage: suspend (FacetValue, Int) -> DlsiteSeriesPage,
+        workInfo: suspend (String) -> String,
+    ) = AsmrOneClient(
+        mirrors = listOf("https://api.example"),
+        request = { url, _ ->
+            val path = URI(url).path
+            assertTrue(path.startsWith("/api/workInfo/"))
+            workInfo(path.substringAfterLast('/'))
+        },
+        requestTimeoutMs = 5_000,
+        mirrorTimeoutMs = 2_000,
+        requestSeriesPage = seriesPage,
     )
 
     private fun emptyPage(page: Int = 1) = """{"works":[],"pagination":{"currentPage":$page,"pageSize":30,"totalCount":0}}"""

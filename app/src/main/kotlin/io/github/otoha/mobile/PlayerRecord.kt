@@ -54,6 +54,20 @@ private val Vinyl = Color(0xFF17151D)
 private val VinylSheen = Color(0xFF4E4956)
 private val Groove = Color.White.copy(alpha = 0.12f)
 
+/** Draws the pressed vinyl surface used by the player and series sleeves. */
+internal fun Modifier.vinylSurface(): Modifier = drawWithCache {
+    val sheen = Brush.sweepGradient(listOf(Vinyl, VinylSheen, Vinyl, VinylSheen, Vinyl))
+    val radius = size.minDimension / 2
+    val grooveSpacing = radius * (1f - LABEL_FRACTION) / GROOVE_COUNT
+    val stroke = Stroke(width = 0.65.dp.toPx())
+    onDrawBehind {
+        drawCircle(sheen)
+        for (index in 1..GROOVE_COUNT) {
+            drawCircle(Groove, radius - index * grooveSpacing, style = stroke)
+        }
+    }
+}
+
 /** Shows the work's sleeve as a rotating record label and opens the full artwork. */
 @Composable
 internal fun PlayerRecord(work: WorkSummary, isPlaying: Boolean, modifier: Modifier = Modifier) {
@@ -80,18 +94,7 @@ internal fun PlayerRecord(work: WorkSummary, isPlaying: Boolean, modifier: Modif
             .width(RecordSize)
             .aspectRatio(1f)
             .shadow(5.dp, CircleShape)
-            .drawWithCache {
-                val sheen = Brush.sweepGradient(listOf(Vinyl, VinylSheen, Vinyl, VinylSheen, Vinyl))
-                val radius = size.minDimension / 2
-                val grooveSpacing = radius * (1f - LABEL_FRACTION) / GROOVE_COUNT
-                val stroke = Stroke(width = 0.65.dp.toPx())
-                onDrawBehind {
-                    drawCircle(sheen)
-                    for (index in 1..GROOVE_COUNT) {
-                        drawCircle(Groove, radius - index * grooveSpacing, style = stroke)
-                    }
-                }
-            }
+            .vinylSurface()
             .then(previewAction)
             .semantics { contentDescription = if (hasCover) "作品封面" else "暂无作品封面" },
         contentAlignment = Alignment.Center,
