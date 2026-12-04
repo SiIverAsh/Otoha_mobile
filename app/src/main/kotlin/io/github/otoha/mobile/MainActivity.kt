@@ -213,11 +213,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
     val detail = state.detail
     val inDetail = detail != null || state.detailLoading
     val listStates = rememberSaveableStateHolder()
-    val browseSeries: (FacetValue) -> Unit = { series ->
-        vm.browseFacet(series)
-        searchOpen = false
-        tab = 0
-    }
     val isDiscoveryVisible = tab == 0 && !inDetail && !searchOpen
     val showRecommendations = isDiscoveryVisible && !incognito &&
         state.filters.isEmpty && state.category == "allages"
@@ -318,7 +313,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         onPlay = { vm.play(detail, it); playerOpen = true })
                     searchOpen -> SearchScreen(state.search, searchGridStates.getValue(searchSource), personal.showRestricted, searchDraft,
                         { searchDraft = it }, vm::search, searchSource, { searchSource = it },
-                        vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 }, browseSeries)
+                        vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 })
                     tab == 0 -> {
                         val selection = CatalogSelection(state.source, state.category, state.filters)
                         val key = selection.key
@@ -328,12 +323,12 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         CatalogScreen(state, catalogGridState, personal.showRestricted, vm::selectSource, vm::selectCategory,
                             vm::open, { vm.loadCatalogPage(key, it) },
                             { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
-                            recommendations = recommendations, onBrowseSeries = browseSeries)
+                            recommendations = recommendations)
                     }
                     tab == 1 -> LocalWorks("收藏", personal.favorites.filter(vm::visible).map(vm::withKnownSeries), "把喜欢的作品留在这里",
-                        favoritesGridState, vm::open, browseSeries)
+                        favoritesGridState, vm::open)
                     tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible).map(vm::withKnownSeries), "开始播放后会在这里留下记录",
-                        recentGridState, vm::open, browseSeries,
+                        recentGridState, vm::open,
                         leading = {
                             Text(
                                 "累计收听时长 · ${time(personal.listeningTimeMs)}",
@@ -462,11 +457,10 @@ private fun CatalogScreen(
     onPickFacet: (FacetKind) -> Unit, onRemoveFacet: (FacetValue) -> Unit, onClearFacets: () -> Unit,
     onDisplaySettings: () -> Unit,
     recommendations: List<WorkSummary>,
-    onBrowseSeries: (FacetValue) -> Unit,
 ) {
     PagedWorkList(state.catalog, gridState, restricted, onOpen, onPage, onDisplaySettings,
         if (state.filters.isEmpty) "音源暂未返回作品" else "音源没有返回符合当前条件的作品",
-        state.source.other(), onSource, onBrowseSeries, state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }) {
+        state.source.other(), onSource, selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }) {
         fullWidthItem {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("发现好声音", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
@@ -574,7 +568,6 @@ private fun SearchScreen(
     search: SearchUi, gridState: LazyGridState, restricted: Boolean, draft: String, onDraft: (String) -> Unit,
     onSearch: (String) -> Unit, source: SourceId, onSource: (SourceId) -> Unit,
     onPage: (SourceId, Int) -> Unit, onOpen: (WorkSummary) -> Unit, onDisplaySettings: () -> Unit,
-    onBrowseSeries: (FacetValue) -> Unit,
 ) {
     val focus = LocalFocusManager.current
     val submit = {
@@ -622,7 +615,7 @@ private fun SearchScreen(
             Box(Modifier.padding(horizontal = 20.dp)) { EmptyState("输入关键词，同时搜索两个音源。") }
         } else {
             PagedWorkList(search.pages[source] ?: CatalogUi(), gridState, restricted, onOpen, { onPage(source, it) },
-                onDisplaySettings, "此音源未找到相关作品", source.other(), onSource, onBrowseSeries)
+                onDisplaySettings, "此音源未找到相关作品", source.other(), onSource)
         }
     }
 }
@@ -632,7 +625,7 @@ private fun PagedWorkList(
     catalog: CatalogUi, gridState: LazyGridState, restricted: Boolean,
     onOpen: (WorkSummary) -> Unit, onPage: (Int) -> Unit,
     onDisplaySettings: () -> Unit, emptyMessage: String,
-    otherSource: SourceId, onSource: (SourceId) -> Unit, onBrowseSeries: (FacetValue) -> Unit,
+    otherSource: SourceId, onSource: (SourceId) -> Unit,
     selectedSeries: FacetValue? = null, header: LazyGridScope.() -> Unit = {},
 ) {
     val visibility = CatalogVisibility.from(catalog.works, restricted)
@@ -646,7 +639,7 @@ private fun PagedWorkList(
                     OtohaTextButton(onClick = onDisplaySettings, label = "调整分级显示设置")
                 }
             }
-            workAlbumItems(visibility.visible, onOpen, selectedSeries = selectedSeries, onBrowseSeries = onBrowseSeries)
+            workGridItems(visibility.visible, onOpen, selectedSeries)
             if (catalog.page > 0 && visibility.visible.isEmpty()) fullWidthItem {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val hidden = visibility.hiddenCount
@@ -1003,14 +996,13 @@ private fun DetailFacetChips(
 @Composable
 private fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
     gridState: LazyGridState, onOpen: (WorkSummary) -> Unit,
-    onBrowseSeries: (FacetValue) -> Unit,
     leading: (@Composable () -> Unit)? = null) {
     WorkGrid(gridState) {
         fullWidthItem { Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold) }
         if (leading != null) fullWidthItem {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { leading() }
         }
-        workAlbumItems(works, onOpen, countScope = "当前列表", onBrowseSeries = onBrowseSeries)
+        workGridItems(works, onOpen)
         if (works.isEmpty()) fullWidthItem { EmptyState(empty) }
     }
 }

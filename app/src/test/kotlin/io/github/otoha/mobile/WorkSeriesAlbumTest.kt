@@ -22,7 +22,6 @@ import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,12 +40,11 @@ class WorkSeriesAlbumTest {
     private val single = WorkSummary(WorkRef(series.source, "3"), "朝の散歩")
 
     @Test
-    fun albumSpansBothColumnsAndOpensTheChosenMemberOrItsSeries() {
+    fun selectedAlbumSpansBothColumnsAndKeepsItsExpansionWhenReturningFromDetail() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         var root: RootForTest? = null
         var opened: WorkSummary? = null
         var browsing by mutableStateOf(true)
-        var filter: FacetValue? = null
         try {
             ComposeTestFrames(controller.get()) {
                 val view = LocalView.current
@@ -55,10 +53,10 @@ class WorkSeriesAlbumTest {
                     val listState = rememberSaveableStateHolder()
                     if (browsing) listState.SaveableStateProvider("catalog") {
                         WorkGrid(rememberLazyGridState()) {
-                            workAlbumItems(
+                            workGridItems(
                                 works = listOf(first, single, second),
                                 onOpen = { opened = it; browsing = false },
-                                onBrowseSeries = { filter = it },
+                                selectedSeries = series,
                             )
                         }
                     }
@@ -68,14 +66,17 @@ class WorkSeriesAlbumTest {
                 val grid = checkNotNull(root)
                 val header = grid.node(series.name)
                 assertTrue(header.hasText("本页 2 部 · ASMR.one"))
-                assertEquals("已折叠", header.config[SemanticsProperties.StateDescription])
+                assertEquals("已展开", header.config[SemanticsProperties.StateDescription])
                 assertTrue(header.boundsInRoot.width > grid.node(single.title).boundsInRoot.width)
+                header.click()
+                frames.advance(36)
                 assertFalse(grid.nodes().any { it.hasText(first.title) })
                 grid.node(single.title).click()
                 assertEquals(single, opened)
                 frames.advance(2)
                 browsing = true
                 frames.advance(24)
+                assertEquals("已折叠", grid.node(series.name).config[SemanticsProperties.StateDescription])
                 grid.node(series.name).click()
                 frames.advance(36)
                 assertEquals("已展开", grid.node(series.name).config[SemanticsProperties.StateDescription])
@@ -86,12 +87,6 @@ class WorkSeriesAlbumTest {
                 browsing = true
                 frames.advance(24)
                 assertEquals("已展开", grid.node(series.name).config[SemanticsProperties.StateDescription])
-                assertNull(filter)
-                grid.node("按此系列筛选").click()
-                assertEquals(series, filter)
-                grid.node(series.name).click()
-                frames.advance(36)
-                assertFalse(grid.nodes().any { it.hasText(second.title) || it.hasText("按此系列筛选") })
             }
         } finally {
             controller.pause().stop().destroy()
@@ -99,10 +94,11 @@ class WorkSeriesAlbumTest {
     }
 
     @Test
-    fun onlyTheSelectedSourceAndSeriesOpensByDefaultEvenWithOneVisibleMember() {
+    fun worksKeepTheirOrderAndOpenIndividuallyUnlessTheirSeriesIsSelected() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val otherSeries = series.copy(source = SourceId.ASMR18)
         val otherWork = WorkSummary(WorkRef(otherSeries.source, "1"), "別の雨", facets = listOf(otherSeries))
+        val opened = mutableListOf<WorkSummary>()
         var selected by mutableStateOf<FacetValue?>(null)
         var root: RootForTest? = null
         try {
@@ -111,25 +107,41 @@ class WorkSeriesAlbumTest {
                 SideEffect { root = view as? RootForTest }
                 MaterialTheme {
                     WorkGrid(rememberLazyGridState()) {
-                        workAlbumItems(
-                            works = listOf(first, otherWork),
-                            onOpen = {},
-                            countScope = "当前列表",
+                        workGridItems(
+                            works = listOf(first, otherWork, second),
+                            onOpen = { opened += it },
                             selectedSeries = selected,
-                            onBrowseSeries = { selected = it },
                         )
                     }
                 }
             }.use { frames ->
                 frames.advance(24)
                 val grid = checkNotNull(root)
-                assertEquals(2, grid.nodes().count { it.hasText(series.name) })
-                assertFalse(grid.nodes().any { it.hasText(first.title) || it.hasText(otherWork.title) })
+                assertFalse(grid.nodes().any { it.hasText(series.name) })
+                assertTrue(grid.node(first.title).boundsInRoot.left < grid.node(otherWork.title).boundsInRoot.left)
+                assertTrue(grid.node(otherWork.title).boundsInRoot.top < grid.node(second.title).boundsInRoot.top)
+                grid.node(first.title).click()
+                assertEquals(listOf(first), opened)
                 selected = series
                 frames.advance(36)
-                assertTrue(grid.nodes().any { it.hasText(first.title) })
-                assertFalse(grid.nodes().any { it.hasText(otherWork.title) || it.hasText("按此系列筛选") })
-                assertEquals("已折叠", grid.node("当前列表 1 部 · ASMR18").config[SemanticsProperties.StateDescription])
+                assertTrue(grid.node(series.name).hasText("本页 2 部 · ASMR.one"))
+                grid.node(series.name).click()
+                frames.advance(36)
+                assertFalse(grid.nodes().any { it.hasText(first.title) || it.hasText(second.title) })
+                grid.node(otherWork.title).click()
+                assertEquals(listOf(first, otherWork), opened)
+
+                selected = otherSeries
+                frames.advance(36)
+                val otherAlbum = grid.node(otherSeries.name)
+                assertTrue(otherAlbum.hasText("本页 1 部 · ASMR18"))
+                assertEquals("已展开", otherAlbum.config[SemanticsProperties.StateDescription])
+
+                selected = null
+                frames.advance(36)
+                assertFalse(grid.nodes().any { it.hasText(series.name) })
+                grid.node(second.title).click()
+                assertEquals(listOf(first, otherWork, second), opened)
             }
         } finally {
             controller.pause().stop().destroy()

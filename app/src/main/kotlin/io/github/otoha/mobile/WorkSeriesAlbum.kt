@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -43,67 +44,39 @@ import io.github.otoha.core.WorkSummary
 
 private const val ALBUM_COLUMNS = 2
 
-/** Keeps standalone works in the grid and groups series at their first visible member. */
-internal fun LazyGridScope.workAlbumItems(
+/** Shows individual covers until the user chooses a series filter. */
+internal fun LazyGridScope.workGridItems(
     works: List<WorkSummary>,
     onOpen: (WorkSummary) -> Unit,
-    countScope: String = "本页",
     selectedSeries: FacetValue? = null,
-    onBrowseSeries: ((FacetValue) -> Unit)? = null,
 ) {
-    val groups = works.groupBy { work -> work.series?.let { "series:${it.key}" } ?: work.ref.key }
-    groups.forEach { (groupKey, members) ->
-        val first = members.first()
-        val series = first.series
-        if (series == null) {
-            item(key = groupKey, contentType = "work") { WorkCard(first) { onOpen(first) } }
-        } else {
-            val isSelected = selectedSeries?.key == series.key
-            item(key = "$groupKey:$isSelected", span = { GridItemSpan(maxLineSpan) }, contentType = "series") {
-                SeriesAlbum(
-                    series = series,
-                    cover = members.firstOrNull { it.coverUrl.isNotBlank() } ?: first,
-                    countLabel = "$countScope ${members.size} 部",
-                    initiallyExpanded = isSelected,
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        members.chunked(ALBUM_COLUMNS).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                row.forEach { work ->
-                                    key(work.ref.key) {
-                                        WorkCard(work, Modifier.weight(1f)) { onOpen(work) }
-                                    }
-                                }
-                                if (row.size < ALBUM_COLUMNS) Spacer(Modifier.weight(1f))
-                            }
-                        }
-                        if (!isSelected && onBrowseSeries != null) {
-                            OtohaTextButton(
-                                onClick = { onBrowseSeries(series) },
-                                label = "按此系列筛选",
-                                modifier = Modifier.align(Alignment.End),
-                            )
-                        }
-                    }
-                }
-            }
+    if (selectedSeries == null) {
+        individualWorkItems(works, onOpen)
+        return
+    }
+    val (members, otherWorks) = works.partition { it.series?.key == selectedSeries.key }
+    if (members.isNotEmpty()) {
+        item(key = "series:${selectedSeries.key}", span = { GridItemSpan(maxLineSpan) }, contentType = "series") {
+            SeriesAlbum(selectedSeries, members, onOpen)
         }
+    }
+    individualWorkItems(otherWorks, onOpen)
+}
+
+private fun LazyGridScope.individualWorkItems(works: List<WorkSummary>, onOpen: (WorkSummary) -> Unit) {
+    items(works, key = { it.ref.key }, contentType = { "work" }) { work ->
+        WorkCard(work) { onOpen(work) }
     }
 }
 
 @Composable
 private fun SeriesAlbum(
     series: FacetValue,
-    cover: WorkSummary,
-    countLabel: String,
-    initiallyExpanded: Boolean,
-    content: @Composable () -> Unit,
+    members: List<WorkSummary>,
+    onOpen: (WorkSummary) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
     val chevronAngle by animateFloatAsState(if (expanded) 180f else 0f, label = "series chevron")
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -127,7 +100,7 @@ private fun SeriesAlbum(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AlbumSleeve(cover)
+                AlbumSleeve(members.firstOrNull { it.coverUrl.isNotBlank() } ?: members.first())
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("DLsite 系列", style = MaterialTheme.typography.labelSmall, color = colors.primary)
                     ScrollingTitle(
@@ -136,7 +109,7 @@ private fun SeriesAlbum(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "$countLabel · ${series.source.displayName()}",
+                        "本页 ${members.size} 部 · ${series.source.displayName()}",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant,
                     )
@@ -153,7 +126,21 @@ private fun SeriesAlbum(
                     )
                 }
             }
-            AnimatedVisibility(visible = expanded) { content() }
+            AnimatedVisibility(visible = expanded) { AlbumMembers(members, onOpen) }
+        }
+    }
+}
+
+@Composable
+private fun AlbumMembers(members: List<WorkSummary>, onOpen: (WorkSummary) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        members.chunked(ALBUM_COLUMNS).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { work ->
+                    key(work.ref.key) { WorkCard(work, Modifier.weight(1f)) { onOpen(work) } }
+                }
+                if (row.size < ALBUM_COLUMNS) Spacer(Modifier.weight(1f))
+            }
         }
     }
 }
