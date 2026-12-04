@@ -10,6 +10,10 @@ import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.WorkSummary
 import java.io.File
 import java.io.IOException
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
@@ -24,6 +28,63 @@ private const val MAX_RECENT_TAG_CLICKS = 100
 @Serializable
 data class TagClick(val tag: FacetValue, val clickedAtMs: Long)
 
+/** Uses the local start to assign monotonic playback time to calendar days. */
+private data class ListeningStart(val elapsedMs: Long, val localTime: ZonedDateTime, val work: WorkSummary?) {
+    fun addUntil(nowMs: Long, pending: PendingListening) {
+        var remainingMs = nowMs - elapsedMs
+        var cursor = localTime
+        while (remainingMs > 0L) {
+            val date = cursor.toLocalDate()
+            val nextDay = date.plusDays(1).atStartOfDay(cursor.zone)
+            val sliceMs = minOf(remainingMs, Duration.between(cursor, nextDay).toMillis())
+            pending.add(date.toString(), work, sliceMs)
+            remainingMs -= sliceMs
+            cursor = nextDay
+        }
+    }
+}
+
+/** One reusable work summary per source ID, with listening time indexed by date and work. */
+@Serializable
+data class ListeningWorkIndex(
+    val works: Map<String, WorkSummary> = emptyMap(),
+    val byDay: Map<String, Map<String, Long>> = emptyMap(),
+)
+
+private class PendingListening {
+    private val days = mutableMapOf<String, MutableMap<String?, Long>>()
+    private val works = mutableMapOf<String, WorkSummary>()
+    val isEmpty: Boolean get() = days.isEmpty()
+
+    fun add(day: String, work: WorkSummary?, durationMs: Long) {
+        val key = work?.ref?.key
+        if (work != null) works[work.ref.key] = work
+        days.getOrPut(day) { mutableMapOf() }.merge(key, durationMs, Long::plus)
+    }
+
+    fun applyTo(data: PersonalData): PersonalData {
+        if (isEmpty) return data
+        var total = data.listeningTimeMs
+        val dailyTotals = data.dailyListeningMs.toMutableMap()
+        val indexedDays = data.listeningWorkIndex.byDay.toMutableMap()
+        for ((day, durations) in days) {
+            val elapsed = durations.values.sum()
+            total += elapsed
+            dailyTotals.merge(day, elapsed, Long::plus)
+            val workTotals = indexedDays[day].orEmpty().toMutableMap()
+            for ((key, duration) in durations) {
+                if (key != null) workTotals.merge(key, duration, Long::plus)
+            }
+            if (workTotals.isNotEmpty()) indexedDays[day] = workTotals
+        }
+        return data.copy(
+            listeningTimeMs = total,
+            dailyListeningMs = dailyTotals,
+            listeningWorkIndex = ListeningWorkIndex(data.listeningWorkIndex.works + works, indexedDays),
+        )
+    }
+}
+
 @Serializable
 data class PersonalData(
     val version: Int = 1,
@@ -35,6 +96,8 @@ data class PersonalData(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val listeningTimeMs: Long = 0L,
     val recentTagClicks: List<TagClick> = emptyList(),
+    val dailyListeningMs: Map<String, Long> = emptyMap(),
+    val listeningWorkIndex: ListeningWorkIndex = ListeningWorkIndex(),
 )
 
 /** A small versioned, atomically replaced private store. Media bytes are never persisted. */
@@ -42,6 +105,7 @@ class AppStore(
     context: Context,
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
     private val currentTimeMillis: () -> Long = System::currentTimeMillis,
+    private val zoneId: () -> ZoneId = ZoneId::systemDefault,
 ) {
     private val file = AtomicFile(File(context.filesDir, "personal-data.json"))
     private val mutableData = MutableStateFlow(read())
@@ -51,8 +115,8 @@ class AppStore(
     private val mutableSleepTimer = MutableStateFlow<SleepTimer>(SleepTimer.Off)
     internal val sleepTimer = mutableSleepTimer.asStateFlow()
     private val recording = RecordingPolicy()
-    private var listeningSinceMs: Long? = null
-    private var unsavedListeningMs = 0L
+    private var listeningStart: ListeningStart? = null
+    private var pendingListening = PendingListening()
 
     private fun read(): PersonalData = runCatching {
         file.openRead().bufferedReader().use { appJson.decodeFromString<PersonalData>(it.readText()) }
@@ -140,21 +204,21 @@ class AppStore(
 
     private fun writeCheckpoint(snapshot: PlaybackSnapshot?, isPlaying: Boolean) {
         val nowMs = elapsedRealtime()
-        listeningSinceMs?.let { unsavedListeningMs += nowMs - it }
-        listeningSinceMs = nowMs.takeIf { isPlaying }
-        if (unsavedListeningMs == 0L && snapshot == null) return
+        listeningStart?.addUntil(nowMs, pendingListening)
+        listeningStart = if (isPlaying) {
+            ListeningStart(nowMs, Instant.ofEpochMilli(currentTimeMillis()).atZone(zoneId()), snapshot?.work)
+        } else null
+        if (pendingListening.isEmpty && snapshot == null) return
 
         try {
             update { data ->
-                val totalMs = data.listeningTimeMs + unsavedListeningMs
-                if (snapshot == null) data.copy(listeningTimeMs = totalMs)
-                else data.copy(
-                    listeningTimeMs = totalMs,
+                val timed = pendingListening.applyTo(data)
+                if (snapshot == null) timed else timed.copy(
                     snapshot = snapshot,
                     recent = (listOf(snapshot.work) + data.recent.filterNot { it.ref.key == snapshot.work.ref.key }).take(100),
                 )
             }
-            unsavedListeningMs = 0L
+            pendingListening = PendingListening()
         } catch (error: IOException) {
             Log.e("AppStore", "Could not save the playback checkpoint", error)
         }
@@ -163,8 +227,11 @@ class AppStore(
     @Synchronized
     fun clearHistory() {
         recording.revoke()
-        listeningSinceMs = null
-        unsavedListeningMs = 0L
-        update { it.copy(snapshot = null, recent = emptyList(), listeningTimeMs = 0L, recentTagClicks = emptyList()) }
+        listeningStart = null
+        pendingListening = PendingListening()
+        update {
+            it.copy(snapshot = null, recent = emptyList(), listeningTimeMs = 0L,
+                dailyListeningMs = emptyMap(), listeningWorkIndex = ListeningWorkIndex(), recentTagClicks = emptyList())
+        }
     }
 }

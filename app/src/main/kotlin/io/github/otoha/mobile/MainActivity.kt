@@ -1,5 +1,9 @@
 package io.github.otoha.mobile
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -132,6 +136,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -146,6 +151,7 @@ import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkSummary
 import io.github.otoha.core.requestHeaders
+import java.time.LocalDate
 import kotlinx.coroutines.launch
 
 private const val PANEL_DURATION_MS = 280
@@ -367,10 +373,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible).map(vm::withKnownSeries), "开始播放后会在这里留下记录",
                             recentGridState, vm::open, recentOrder, { recentOrder = it },
                             leading = {
-                                Text(
-                                    "累计收听时长 · ${time(personal.listeningTimeMs)}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
                                 personal.snapshot?.takeIf { vm.visible(it.work) }?.let { snapshot ->
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
@@ -404,6 +406,11 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                         }
                                     }
                                 }
+                                Text(
+                                    "累计收听时长 · ${time(personal.listeningTimeMs)}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                ListeningActivityChart(personal, today = rememberLocalDate(), onOpenWork = vm::open)
                             })
                         else -> SettingsScreen(personal.showRestricted, incognito, vm::setRestricted, vm.store::setIncognito,
                             onClear = vm.store::clearHistory, currentMirror = personal.asmrOneApiBaseUrl,
@@ -1187,6 +1194,28 @@ private fun DetailFacetChips(
     }
 }
 
+/** Keeps the visible calendar current across midnight and device time zone changes. */
+@Composable
+private fun rememberLocalDate(): LocalDate {
+    val context = LocalContext.current
+    var date by remember { mutableStateOf(LocalDate.now()) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                date = LocalDate.now()
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_DATE_CHANGED).apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        date = LocalDate.now()
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    return date
+}
+
 /** Displays a personal library and preserves its original order by default. */
 @Composable
 internal fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
@@ -1346,7 +1375,7 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
             color = MaterialTheme.colorScheme.secondary)
     }
     if (clearOpen) AlertDialog(onDismissRequest = { clearOpen = false }, title = { Text("清除收听记录？") },
-        text = { Text("最近收听、续播位置和点过的标签会被清除，累计收听时长也会归零。收藏会保留。") },
+        text = { Text("最近收听、续播位置、每日作品明细和点过的标签会被清除，每日和累计时长也会归零。收藏会保留。") },
         confirmButton = { OtohaTextButton(onClick = { onClear(); clearOpen = false }, label = "清除") },
         dismissButton = { OtohaTextButton(onClick = { clearOpen = false }, label = "取消") })
 }
