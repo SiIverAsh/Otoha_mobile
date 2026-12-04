@@ -12,7 +12,7 @@
 
 三种选择都会将 Android `versionCode` 加 1。工作流固定使用 dispatch 时的提交和同一版本计算结果进行测试、Lint、模拟器回归及签名构建，再读取 APK 的 `output-metadata.json` 核对版本名和 versionCode。
 
-所有检查通过后，工作流自动提交新的 `versionName` / `versionCode` 到默认分支，Release 及其内部版本 tag 指向这个版本提交，供下次发布继续递增。发布说明默认由 GitHub 根据提交自动生成；也可提前提交 `docs/releases/vX.Y.Z.md` 使用自定义说明，文件不是必需项。
+所有检查通过后，工作流自动提交新的 `versionName` / `versionCode` 到默认分支，Release 及其内部版本 tag 指向这个版本提交，供下次发布继续递增。发布说明默认逐条列出自上一版以来的 `feat`（`## 新增功能`）与 `fix`（`## Bug 修复`）提交并附带 GitHub 自动生成的变更说明；也可提前提交 `docs/releases/vX.Y.Z.md` 使用自定义说明，文件不是必需项。
 
 ## 签名配置
 

@@ -1,4 +1,4 @@
-name: Update release bug notes
+name: Update release notes
 
 on:
   release:
