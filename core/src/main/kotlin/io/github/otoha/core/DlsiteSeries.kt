@@ -55,11 +55,15 @@ internal fun dlsiteSeriesFacet(id: String?, name: String?, storefront: String): 
     return FacetValue(SourceId.ASMR_ONE, FacetKind.SERIES, seriesId, title, queryValue = storefront)
 }
 
-internal fun dlsiteSeriesUrl(series: FacetValue, page: Int): HttpUrl {
+internal fun dlsiteSeriesUrl(series: FacetValue, page: Int, order: ReleaseOrder): HttpUrl {
     require(page > 0 && series.source == SourceId.ASMR_ONE && series.kind == FacetKind.SERIES)
     require(seriesIdPattern.matches(series.id) && series.queryValue in seriesStorefronts) { "无效的 DLsite 系列" }
+    val sort = when (order) {
+        ReleaseOrder.ASCENDING -> "release"
+        ReleaseOrder.DESCENDING -> "release_d"
+    }
     val url = "https://www.dlsite.com".toHttpUrl().newBuilder()
-        .addPathSegments("${series.queryValue}/fsr/=/title_id/${series.id}/order/release_d/ana_flg/all")
+        .addPathSegments("${series.queryValue}/fsr/=/title_id/${series.id}/order/$sort/ana_flg/all")
     editionLanguages.forEachIndexed { index, language ->
         url.addEncodedPathSegment("options%5B$index%5D").addPathSegment(language)
     }

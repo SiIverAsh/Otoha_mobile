@@ -19,7 +19,7 @@ class WorkDetailCoverTest {
 
     @Test
     fun missingDetailCoverUsesSelectedWorkCover() {
-        val result = detail.withKnownCover(selected)
+        val result = detail.withKnownCardMetadata(selected)
 
         assertEquals(detail.copy(summary = detail.summary.copy(coverUrl = selected.coverUrl)), result)
     }
@@ -28,7 +28,7 @@ class WorkDetailCoverTest {
     fun freshDetailCoverTakesPriority() {
         val fresh = detail.copy(summary = detail.summary.copy(coverUrl = "https://example.org/detail.jpg"))
 
-        assertSame(fresh, fresh.withKnownCover(selected))
+        assertSame(fresh, fresh.withKnownCardMetadata(selected))
     }
 
     @Test
@@ -36,13 +36,21 @@ class WorkDetailCoverTest {
         val differentWork = selected.copy(ref = ref.copy(id = "654321"))
         val differentSource = selected.copy(ref = ref.copy(source = SourceId.ASMR18))
 
-        assertSame(detail, detail.withKnownCover(differentWork))
-        assertSame(detail, detail.withKnownCover(differentSource))
+        assertSame(detail, detail.withKnownCardMetadata(differentWork))
+        assertSame(detail, detail.withKnownCardMetadata(differentSource))
     }
 
     @Test
     fun absentOrBlankCoverKeepsDetailUnchanged() {
-        assertSame(detail, detail.withKnownCover(null))
-        assertSame(detail, detail.withKnownCover(selected.copy(coverUrl = " ")))
+        assertSame(detail, detail.withKnownCardMetadata(null))
+        assertSame(detail, detail.withKnownCardMetadata(selected.copy(coverUrl = " ")))
+    }
+
+    @Test
+    fun detailUsesKnownReleaseDateOnlyWhenItsOwnDateIsMissing() {
+        val datedCard = selected.copy(releaseDate = "2024-10-12")
+        assertEquals(datedCard.releaseDate, detail.withKnownCardMetadata(datedCard).summary.releaseDate)
+        val datedDetail = detail.copy(summary = detail.summary.copy(releaseDate = "2025-01-01"))
+        assertEquals(datedDetail.summary.releaseDate, datedDetail.withKnownCardMetadata(datedCard).summary.releaseDate)
     }
 }

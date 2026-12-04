@@ -12,6 +12,7 @@ import io.github.otoha.core.CatalogPage
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
@@ -207,6 +208,62 @@ class MainViewModelSourceTest {
         viewModel.loadCatalogPage(eighteenKey, 2)
         assertEquals(listOf(1, 2), eighteen.pagesRequested)
         assertEquals(2, viewModel.state.value.catalog.page)
+    }
+
+    @Test
+    fun changingReleaseOrderResetsThePageAndKeepsTheCurrentFilter() {
+        val original = CatalogSelection().withFacet(one.tag)
+        val ascending = original.copy(releaseOrder = ReleaseOrder.ASCENDING)
+        viewModel.browseFacet(one.tag)
+        viewModel.loadCatalogPage(original.key, 2)
+        viewModel.selectReleaseOrder(ReleaseOrder.ASCENDING)
+        viewModel.loadCatalogPage(original.key, 2)
+        assertEquals(1, viewModel.state.value.catalog.page)
+
+        viewModel.loadCatalogPage(ascending.key, 2)
+        assertEquals(2, viewModel.state.value.catalog.page)
+        assertEquals(original.filters, viewModel.state.value.filters)
+        assertEquals(listOf(null, null, ReleaseOrder.ASCENDING, ReleaseOrder.ASCENDING), one.filteredOrders)
+
+        viewModel.selectSource(eighteen.source)
+        viewModel.selectReleaseOrder(ReleaseOrder.DESCENDING)
+        assertNull(viewModel.state.value.releaseOrder)
+        viewModel.selectSource(one.source)
+        assertEquals(ReleaseOrder.ASCENDING, viewModel.state.value.releaseOrder)
+        viewModel.selectReleaseOrder(null)
+        assertNull(viewModel.state.value.releaseOrder)
+    }
+
+    @Test
+    fun reorderingSearchRestartsOnlyAsmrOneAndDiscardsItsOldPages() {
+        viewModel.search("Work")
+        viewModel.loadSearchPage(one.source, 2)
+        viewModel.loadSearchPage(eighteen.source, 2)
+        viewModel.selectSearchReleaseOrder(ReleaseOrder.DESCENDING)
+        assertEquals(1, viewModel.state.value.search.pages.getValue(one.source).page)
+        assertEquals(2, viewModel.state.value.search.pages.getValue(eighteen.source).page)
+        viewModel.loadSearchPage(one.source, 2)
+        viewModel.selectSearchReleaseOrder(ReleaseOrder.ASCENDING)
+        viewModel.search("New query")
+
+        assertEquals(listOf(null, null, ReleaseOrder.DESCENDING, ReleaseOrder.DESCENDING,
+            ReleaseOrder.ASCENDING, ReleaseOrder.ASCENDING), one.searchOrders)
+        assertEquals(listOf(null, null, null), eighteen.searchOrders)
+        assertNull(viewModel.state.value.releaseOrder)
+    }
+
+    @Test
+    fun anOlderSearchPageCannotReplaceTheNewReleaseOrder() {
+        viewModel.search("Work")
+        var pending: Continuation<CatalogPage>? = null
+        one.loadPage = { page ->
+            if (page == 2) suspendCoroutine { pending = it } else CatalogPage(listOf(one.work), page, true)
+        }
+        viewModel.loadSearchPage(one.source, 2)
+        viewModel.selectSearchReleaseOrder(ReleaseOrder.ASCENDING)
+        checkNotNull(pending).resume(CatalogPage(listOf(one.work), 2, false))
+        assertEquals(1, viewModel.state.value.search.pages.getValue(one.source).page)
+        assertEquals(ReleaseOrder.ASCENDING, viewModel.state.value.search.releaseOrder)
     }
 
     @Test
@@ -408,26 +465,35 @@ class MainViewModelSourceTest {
         var taggedPages = mapOf(1 to listOf(work), 2 to listOf(work))
         val pagesRequested = mutableListOf<Int>()
         val filteredRequests = mutableListOf<BrowseFilters>()
+        val filteredOrders = mutableListOf<ReleaseOrder?>()
+        val searchOrders = mutableListOf<ReleaseOrder?>()
         val detailRequests = mutableListOf<WorkRef>()
         var loadDetail: suspend () -> WorkDetail = { detail }
         var pageWorks = listOf(work)
+        var loadPage: suspend (Int) -> CatalogPage = { page -> CatalogPage(pageWorks, page, hasMore = page == 1) }
         var seriesFor: suspend (WorkSummary) -> FacetValue? = { it.series }
 
         override suspend fun lookupSeries(work: WorkSummary): FacetValue? = seriesFor(work)
 
-        override suspend fun browse(page: Int, category: String): CatalogPage {
+        override suspend fun browse(page: Int, category: String, order: ReleaseOrder?): CatalogPage {
             pagesRequested += page
-            return CatalogPage(pageWorks, page, hasMore = page == 1)
+            return loadPage(page)
         }
 
-        override suspend fun filteredBrowse(page: Int, category: String, filters: BrowseFilters): CatalogPage {
-            if (filters.isEmpty) return browse(page, category)
+        override suspend fun filteredBrowse(
+            page: Int, category: String, filters: BrowseFilters, order: ReleaseOrder?,
+        ): CatalogPage {
+            if (filters.isEmpty) return browse(page, category, order)
             filteredRequests += filters
+            filteredOrders += order
             pagesRequested += page
             return CatalogPage(taggedPages.getValue(page), page, hasMore = page + 1 in taggedPages)
         }
 
-        override suspend fun search(keyword: String, page: Int): CatalogPage = browse(page)
+        override suspend fun search(keyword: String, page: Int, order: ReleaseOrder?): CatalogPage {
+            searchOrders += order
+            return browse(page, order = order)
+        }
 
         override suspend fun facetOptions(kind: FacetKind): List<FacetValue> = tagOptions.map { it.copy(kind = kind) }
 

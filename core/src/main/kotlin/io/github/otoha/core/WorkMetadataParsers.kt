@@ -70,7 +70,7 @@ internal fun parseDlsiteMetadata(body: String, workNumber: String, storefront: S
     }
 }
 
-private fun parseReleaseDate(raw: String): String {
+internal fun parseReleaseDate(raw: String): String {
     val value = raw.trim()
     if (value.length != ISO_DATE_LENGTH) return ""
     return try {

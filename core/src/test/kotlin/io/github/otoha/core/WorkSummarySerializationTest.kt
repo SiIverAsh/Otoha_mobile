@@ -15,6 +15,12 @@ class WorkSummarySerializationTest {
         assertEquals(WorkRef(SourceId.ASMR_ONE, "123456"), work.ref)
         assertEquals(ContentRating.RESTRICTED, work.rating)
         assertNull(work.series)
+        assertEquals("", work.releaseDate)
+    }
+
+    @Test fun savedWorkRetainsItsReleaseDate() {
+        val work = WorkSummary(WorkRef(SourceId.ASMR_ONE, "123456"), "Saved work", releaseDate = "2024-02-29")
+        assertEquals(work.releaseDate, Json.decodeFromString<WorkSummary>(Json.encodeToString(work)).releaseDate)
     }
 
     @Test fun savedWorkRetainsItsSeriesAndFiltersAllowOnlyOneSeries() {

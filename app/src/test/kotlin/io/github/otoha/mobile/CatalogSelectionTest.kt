@@ -4,6 +4,7 @@ import io.github.otoha.core.BrowseFilters
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
@@ -17,6 +18,20 @@ import org.junit.Test
 class CatalogSelectionTest {
     private fun facet(kind: FacetKind, id: String, source: SourceId = SourceId.ASMR_ONE) =
         FacetValue(source, kind, id, "选项$id", "query-$id")
+
+    @Test fun `saved lists preserve ties and put undated works last in both release orders`() {
+        fun work(id: String, date: String = "") = WorkSummary(WorkRef(SourceId.ASMR_ONE, id), id, releaseDate = date)
+        val oldest = work("old", "2025-09-30")
+        val newer = work("new", "2026-01-01")
+        val sameDay = work("same", newer.releaseDate)
+        val missing = work("missing")
+        val alsoMissing = work("also-missing")
+        val works = listOf(missing, newer, oldest, alsoMissing, sameDay)
+
+        assertEquals(works, works.sortedByReleaseDate(null))
+        assertEquals(listOf(oldest, newer, sameDay, missing, alsoMissing), works.sortedByReleaseDate(ReleaseOrder.ASCENDING))
+        assertEquals(listOf(newer, sameDay, oldest, missing, alsoMissing), works.sortedByReleaseDate(ReleaseOrder.DESCENDING))
+    }
 
     @Test fun `ASMRone replaces one category while retaining the other two AND conditions`() {
         val tag = facet(FacetKind.TAG, "t1")

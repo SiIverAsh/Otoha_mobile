@@ -4,10 +4,13 @@ import io.github.otoha.core.BrowseFilters
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkSummary
 
-internal data class CatalogKey(val source: SourceId, val category: String, val facets: List<FacetValue>)
+internal data class CatalogKey(
+    val source: SourceId, val category: String, val facets: List<FacetValue>, val releaseOrder: ReleaseOrder?,
+)
 
 internal class CatalogPageCache<Scope>(private val capacity: Int) {
     private data class Key<Scope>(val scope: Scope, val page: Int)
@@ -45,8 +48,9 @@ internal data class CatalogSelection(
     val source: SourceId = SourceId.ASMR_ONE,
     val category: String = "allages",
     val filters: BrowseFilters = BrowseFilters(),
+    val releaseOrder: ReleaseOrder? = null,
 ) {
-    val key: CatalogKey get() = CatalogKey(source, category, filters.values.sortedBy { it.key })
+    val key: CatalogKey get() = CatalogKey(source, category, filters.values.sortedBy { it.key }, releaseOrder)
 
     fun withFacet(value: FacetValue): CatalogSelection {
         require(value.source == source) { "筛选条件不属于当前音源" }
@@ -67,6 +71,16 @@ internal data class CatalogSelection(
 
     fun without(value: FacetValue): CatalogSelection = copy(filters = filters.without(value))
     fun cleared(): CatalogSelection = copy(filters = BrowseFilters())
+}
+
+/** Sorts saved ISO dates, preserving the original order for ties and missing dates. */
+internal fun List<WorkSummary>.sortedByReleaseDate(order: ReleaseOrder?): List<WorkSummary> {
+    val byDate = when (order) {
+        null -> return this
+        ReleaseOrder.ASCENDING -> compareBy<WorkSummary> { it.releaseDate }
+        ReleaseOrder.DESCENDING -> compareByDescending<WorkSummary> { it.releaseDate }
+    }
+    return sortedWith(compareBy<WorkSummary> { it.releaseDate.isEmpty() }.then(byDate))
 }
 
 internal data class CatalogVisibility(val visible: List<WorkSummary>, val loadedCount: Int, val hiddenCount: Int) {

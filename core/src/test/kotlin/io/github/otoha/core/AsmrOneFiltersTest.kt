@@ -115,14 +115,33 @@ class AsmrOneFiltersTest {
         assertFalse(requested.contains("/api/search/"))
     }
 
+    @Test fun discoverySearchAndTagFiltersRequestTheSelectedReleaseOrderOnLaterPages() = runBlocking {
+        val requests = mutableListOf<URI>()
+        val client = client { url -> requests += URI(url); emptyPage(page = 2) }
+        val filters = BrowseFilters(listOf(value(FacetKind.TAG, "5", "Selected")))
+        val directions = listOf(null to "desc", ReleaseOrder.ASCENDING to "asc", ReleaseOrder.DESCENDING to "desc")
+        for ((order, direction) in directions) {
+            requests.clear()
+            client.filteredBrowse(page = 2, order = order)
+            client.search("selected", page = 2, order = order)
+            client.filteredBrowse(page = 2, filters = filters, order = order)
+            assertEquals(listOf("/api/works", "/api/search/selected", "/api/search/\$tag:Selected\$"), requests.map { it.path })
+            for (request in requests) {
+                val params = request.rawQuery.split('&')
+                assertTrue(params.containsAll(listOf("order=release", "sort=$direction", "page=2")))
+            }
+        }
+    }
+
     @Test fun seriesMembersUseWorkInfoAndIntersectOtherFacetsInAlbumOrder() = runBlocking {
         val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
         val tag = value(FacetKind.TAG, "5", "Selected")
         val numbers = listOf("RJ000001", "RJ000002", "RJ000003", "RJ000004", "RJ000005")
         val client = seriesClient(
-            { selected, page ->
+            { selected, page, order ->
                 assertEquals(series, selected)
                 assertEquals(2, page)
+                assertEquals(ReleaseOrder.ASCENDING, order)
                 DlsiteSeriesPage(numbers, true)
             },
             { workNumber ->
@@ -134,7 +153,7 @@ class AsmrOneFiltersTest {
                 """{"id":${workNumber.drop(2).toInt()},"title":"Work","tags":[{"id":$tagId,"name":"Selected"}]}"""
             },
         )
-        val page = client.filteredBrowse(page = 2, filters = BrowseFilters(listOf(tag, series)))
+        val page = client.filteredBrowse(page = 2, filters = BrowseFilters(listOf(tag, series)), order = ReleaseOrder.ASCENDING)
         assertEquals(listOf("RJ000001", "RJ000005"), page.works.map { it.workNumber })
         assertTrue(page.works.all { it.series == series })
         assertEquals(2, page.page)
@@ -144,9 +163,9 @@ class AsmrOneFiltersTest {
     @Test fun failedOrMismatchedMemberResponsesAreNotReportedAsAnEmptyAlbum() = runBlocking {
         val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
         val members = DlsiteSeriesPage(listOf("RJ000001"), false)
-        val wrongWork = seriesClient({ _, _ -> members }) { """{"id":2,"title":"Other work"}""" }
-        val unavailable = seriesClient({ _, _ -> members }) { throw SourceException("unavailable", 503) }
-        val challenge = seriesClient({ _, _ -> members }) { throw SourceException("verify", 404, challenge = true) }
+        val wrongWork = seriesClient({ _, _, _ -> members }) { """{"id":2,"title":"Other work"}""" }
+        val unavailable = seriesClient({ _, _, _ -> members }) { throw SourceException("unavailable", 503) }
+        val challenge = seriesClient({ _, _, _ -> members }) { throw SourceException("verify", 404, challenge = true) }
         for (client in listOf(wrongWork, unavailable, challenge)) {
             try {
                 client.filteredBrowse(1, filters = BrowseFilters(listOf(series)))
@@ -196,7 +215,7 @@ class AsmrOneFiltersTest {
     )
 
     private fun seriesClient(
-        seriesPage: suspend (FacetValue, Int) -> DlsiteSeriesPage,
+        seriesPage: suspend (FacetValue, Int, ReleaseOrder) -> DlsiteSeriesPage,
         workInfo: suspend (String) -> String,
     ) = AsmrOneClient(
         mirrors = listOf("https://api.example"),

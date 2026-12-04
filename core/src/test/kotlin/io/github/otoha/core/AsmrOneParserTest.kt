@@ -7,6 +7,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsmrOneParserTest {
+    @Test fun catalogAndDetailKeepTheSourceReleaseDate() {
+        val body = """{"id":123,"title":"Work","release":" 2024-02-29 ","create_date":"2024-03-01"}"""
+
+        val page = AsmrOneParser.catalog("""{"works":[$body]}""", page = 1)
+        assertEquals("2024-02-29", page.works.single().releaseDate)
+        assertEquals("2024-02-29", AsmrOneParser.work(body).releaseDate)
+    }
+
+    @Test fun invalidOrMissingReleaseDateDoesNotUseTheCreationDate() {
+        val invalid = listOf("null", "\"\"", "\"2023-02-29\"", "\"0000-01-01\"", "\"2024-01-01 junk\"", "20240229")
+        for (release in invalid) {
+            val work = AsmrOneParser.work(
+                """{"id":123,"title":"Work","release":$release,"create_date":"2024-03-01"}""",
+            )
+            assertEquals(release, "", work.releaseDate)
+        }
+        val work = AsmrOneParser.work("""{"id":123,"title":"Work","create_date":"2024-03-01"}""")
+        assertEquals("", work.releaseDate)
+    }
+
     @Test fun catalogUsesSourceIdentityAgeEvidenceAndPagination() {
         val page = AsmrOneParser.catalog("""{
             "works":[

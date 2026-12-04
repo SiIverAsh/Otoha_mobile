@@ -132,6 +132,7 @@ object AsmrOneParser {
             ref = WorkRef(SourceId.ASMR_ONE, identity, "https://asmr.one/work/$identity"),
             title = title, workNumber = workNumber, coverUrl = firstMediaUrl(item, "mainCoverUrl", "samCoverUrl", "thumbnailCoverUrl"),
             circle = circle, actors = actors, tags = tags, rating = rating, facets = facets,
+            releaseDate = parseReleaseDate(item.string("release")),
         )
     }
 

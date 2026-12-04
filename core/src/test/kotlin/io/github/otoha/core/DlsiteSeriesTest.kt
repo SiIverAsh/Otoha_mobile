@@ -15,10 +15,10 @@ class DlsiteSeriesTest {
         val body = """[{"workno":"RJ123456","series_id":"SRI0123","series_name":" 雨音 "}]"""
         val series = requireNotNull(parseDlsiteSeries(body, "RJ123456", "home"))
         assertEquals(FacetValue(SourceId.ASMR_ONE, FacetKind.SERIES, "SRI0123", "雨音", "home"), series)
-        assertEquals("www.dlsite.com", dlsiteSeriesUrl(series, 2).host)
+        assertEquals("www.dlsite.com", dlsiteSeriesUrl(series, 2, ReleaseOrder.DESCENDING).host)
         assertNull(dlsiteSeriesFacet("../SRI0123", "雨音", "home"))
         assertNull(dlsiteSeriesFacet("SRI0123", " ", "home"))
-        assertFailsWith<IllegalArgumentException> { dlsiteSeriesUrl(series.copy(queryValue = "../"), 1) }
+        assertFailsWith<IllegalArgumentException> { dlsiteSeriesUrl(series.copy(queryValue = "../"), 1, ReleaseOrder.ASCENDING) }
     }
 
     @Test fun lookupRequestsOnlyAnUnresolvedEditionsPublishedSeries() = runBlocking {
@@ -46,6 +46,15 @@ class DlsiteSeriesTest {
         assertFailsWith<SourceException> { parseDlsiteSeries("{}", "RJ123456", "maniax") }
         assertFailsWith<SourceException> {
             parseDlsiteSeries("""[{"workno":"RJ999999"}]""", "RJ123456", "maniax")
+        }
+    }
+
+    @Test fun seriesUrlsApplyReleaseOrderBeforePagination() {
+        val series = FacetValue(SourceId.ASMR_ONE, FacetKind.SERIES, "SRI0123", "雨音", "home")
+        for ((order, expected) in listOf(ReleaseOrder.ASCENDING to "release", ReleaseOrder.DESCENDING to "release_d")) {
+            val segments = dlsiteSeriesUrl(series, 3, order).pathSegments
+            assertEquals(expected, segments[segments.indexOf("order") + 1])
+            assertEquals("3", segments[segments.indexOf("page") + 1])
         }
     }
 

@@ -69,6 +69,16 @@ class Asmr18FacetTest {
         assertTrue(page.works.all { it.facets.isEmpty() && it.tags.isEmpty() && it.actors.isEmpty() && it.circle.isEmpty() })
     }
 
+    @Test fun releaseDateOrderIsRejectedBeforeRequestingAnyOnlineList() = runBlocking {
+        val client = Asmr18Client(request = { _, _ -> error("An unsupported order must not issue a request") })
+        val filters = BrowseFilters(listOf(actor))
+        for (order in ReleaseOrder.entries) {
+            expectSuspendFailure<IllegalArgumentException> { client.browse(order = order) }
+            expectSuspendFailure<IllegalArgumentException> { client.filteredBrowse(filters = filters, order = order) }
+            expectSuspendFailure<IllegalArgumentException> { client.search("test", order = order) }
+        }
+    }
+
     @Test fun seriesDirectoryLeadsToPagedAlbumsWithOnlyArchiveMembers() = runBlocking {
         val seriesUrl = "https://asmr18.fans/series/ear-days/"
         val requests = mutableListOf<String>()

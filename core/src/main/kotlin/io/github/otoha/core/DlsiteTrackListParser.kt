@@ -2,12 +2,15 @@ package io.github.otoha.core
 
 import java.io.IOException
 import java.text.Normalizer
+import java.time.DateTimeException
+import java.time.LocalDate
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 private const val TRACK_LIST_TIMEOUT_MS = 6_000L
@@ -16,21 +19,30 @@ private val logger: Logger = Logger.getLogger(DlsiteTrackListParser::class.java.
 /** A title and duration published in a DLsite work's track list. */
 internal data class DlsiteTrack(val title: String, val durationMs: Long)
 
+/** Track timing and release date from one DLsite product page. */
+internal data class DlsiteWorkPage(val tracks: List<DlsiteTrack>, val releaseDate: String)
+
 /** Loads the optional public track list within the detail request's lookup budget. */
 internal suspend fun loadDlsiteTrackList(
     workNumber: String,
     requestTrackPage: suspend (String) -> String,
-): List<DlsiteTrack> = try {
-    val entries = withTimeoutOrNull(TRACK_LIST_TIMEOUT_MS) {
+): List<DlsiteTrack> = loadDlsiteWorkPage(workNumber, requestTrackPage)?.tracks.orEmpty()
+
+/** Reads both fields without issuing a second request for the release date. */
+internal suspend fun loadDlsiteWorkPage(
+    workNumber: String,
+    requestTrackPage: suspend (String) -> String,
+): DlsiteWorkPage? = try {
+    val workPage = withTimeoutOrNull(TRACK_LIST_TIMEOUT_MS) {
         val page = requestTrackPage(workNumber)
-        withContext(Dispatchers.Default) { DlsiteTrackListParser.parse(page) }
+        withContext(Dispatchers.Default) { DlsiteTrackListParser.parseWorkPage(page) }
     }
-    if (entries == null) logger.log(Level.WARNING, "DLsite track list lookup timed out for {0}", workNumber)
-    entries.orEmpty()
+    if (workPage == null) logger.log(Level.WARNING, "DLsite work page lookup timed out for {0}", workNumber)
+    workPage
 } catch (error: IOException) {
-    logger.log(Level.WARNING, "DLsite track list could not be loaded for {0}: {1}",
+    logger.log(Level.WARNING, "DLsite work page could not be loaded for {0}: {1}",
         arrayOf(workNumber, error.javaClass.simpleName))
-    emptyList()
+    null
 }
 
 /** Reads complete track lists following the desktop Otoha DLsite parser. */
@@ -62,10 +74,22 @@ internal object DlsiteTrackListParser {
         Regex("^(?:★[ \\t　]*)?$TRACK_PREFIX($TRACK_NUMBER)[ .．、_　\\t:：-]*([^0-9０-９].*|)$"),
     )
     private val totalTitles = setOf("総収録時間", "合計収録時間", "合計時間", "総再生時間", "合計")
+    private val releaseDateLabels = setOf("販売日", "贩卖日", "販賣日", "Release date", "판매일")
+    private val releaseDateFormats = listOf(
+        Regex("""([0-9]{4})年\s*([0-9]{1,2})月\s*([0-9]{1,2})日"""),
+        Regex("""([0-9]{4})-([0-9]{2})-([0-9]{2})"""),
+    )
 
     /** Returns the one complete timed list, or an empty list for ambiguous pages. */
-    fun parse(html: String): List<DlsiteTrack> {
+    fun parse(html: String): List<DlsiteTrack> = parseTracks(Jsoup.parse(html))
+
+    /** Reads product metadata using the same DOM as the timed track list. */
+    fun parseWorkPage(html: String): DlsiteWorkPage {
         val document = Jsoup.parse(html)
+        return DlsiteWorkPage(tracks = parseTracks(document), releaseDate = parseReleaseDate(document))
+    }
+
+    private fun parseTracks(document: Document): List<DlsiteTrack> {
         val tables = document.select(TRACK_LIST_SELECTOR).map(::parseTable).filter { it.size >= MIN_TRACK_COUNT }
         if (tables.isNotEmpty()) return tables.singleOrNull().orEmpty()
 
@@ -73,6 +97,29 @@ internal object DlsiteTrackListParser {
             .map(::parseNumberedList)
             .filter { it.size >= MIN_TRACK_COUNT }
         return descriptions.singleOrNull().orEmpty()
+    }
+
+    private fun parseReleaseDate(document: Document): String = document.select("#work_outline tr")
+        .mapNotNull { row ->
+            val label = row.selectFirst("th")?.text() ?: return@mapNotNull null
+            if (label !in releaseDateLabels) return@mapNotNull null
+            val value = row.selectFirst("td")?.text() ?: return@mapNotNull null
+            parseReleaseDate(value)
+        }
+        .distinct()
+        .singleOrNull()
+        .orEmpty()
+
+    private fun parseReleaseDate(value: String): String? {
+        val normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).trim()
+        val match = releaseDateFormats.firstNotNullOfOrNull { it.matchEntire(normalized) } ?: return null
+        val (year, month, day) = match.destructured
+        if (year == "0000") return null
+        return try {
+            LocalDate.of(year.toInt(), month.toInt(), day.toInt()).toString()
+        } catch (_: DateTimeException) {
+            null
+        }
     }
 
     private fun parseTable(table: Element): List<DlsiteTrack> {

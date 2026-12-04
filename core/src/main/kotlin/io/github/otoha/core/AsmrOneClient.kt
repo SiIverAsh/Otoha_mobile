@@ -24,7 +24,7 @@ class AsmrOneClient internal constructor(
     private val mirrorTimeoutMs: Long,
     private val requestTrackPage: suspend (String) -> String = SourceHttp()::getDlsiteTrackPage,
     private val seriesHttp: SourceHttp = SourceHttp(),
-    private val requestSeriesPage: suspend (FacetValue, Int) -> DlsiteSeriesPage = seriesHttp::getDlsiteSeriesPage,
+    private val requestSeriesPage: suspend (FacetValue, Int, ReleaseOrder) -> DlsiteSeriesPage = seriesHttp::getDlsiteSeriesPage,
 ) : SourceClient {
     constructor(
         http: SourceHttp = SourceHttp(),
@@ -41,18 +41,21 @@ class AsmrOneClient internal constructor(
 
     init { require(mirrors.isNotEmpty()) { "至少需要一个 ASMR.one 镜像" } }
 
-    override suspend fun browse(page: Int, category: String): CatalogPage {
+    override suspend fun browse(page: Int, category: String, order: ReleaseOrder?): CatalogPage {
         require(page > 0) { "页码必须大于 0" }
         // General-only filtering is also enforced locally by the app: the API parameter is not trusted as an age guarantee.
-        val path = "/api/works?order=release&sort=desc&page=$page&pageSize=30"
+        val path = "/api/works?${catalogQuery(page, order)}"
         return withinRequestTimeout { acrossMirrors(path) { AsmrOneParser.catalog(it, page, 30) } }
     }
 
-    override suspend fun filteredBrowse(page: Int, category: String, filters: BrowseFilters): CatalogPage {
-        if (filters.isEmpty) return browse(page, category)
-        val series = filters.values.firstOrNull { it.kind == FacetKind.SERIES } ?: return search(filterKeyword(filters), page)
+    override suspend fun filteredBrowse(
+        page: Int, category: String, filters: BrowseFilters, order: ReleaseOrder?,
+    ): CatalogPage {
+        if (filters.isEmpty) return browse(page, category, order)
+        val series = filters.values.firstOrNull { it.kind == FacetKind.SERIES }
+            ?: return search(filterKeyword(filters), page, order)
         require(page > 0 && series.source == source) { "无效的 ASMR.one 系列筛选" }
-        val selection = requestSeriesPage(series, page)
+        val selection = requestSeriesPage(series, page, order ?: ReleaseOrder.DESCENDING)
         val otherFacetKeys = filters.values.filterNot { it.kind == FacetKind.SERIES }.map { it.key }
         val permits = Semaphore(SERIES_MEMBER_CONCURRENCY)
         val works = coroutineScope {
@@ -79,13 +82,13 @@ class AsmrOneClient internal constructor(
         return work.copy(facets = work.facets.filterNot { it.kind == FacetKind.SERIES } + series)
     }
 
-    override suspend fun search(keyword: String, page: Int): CatalogPage {
+    override suspend fun search(keyword: String, page: Int, order: ReleaseOrder?): CatalogPage {
         require(page > 0) { "页码必须大于 0" }
         val query = keyword.trim()
         require(query.isNotEmpty() && query != "." && query != "..") { "请输入有效的搜索关键词" }
         // Encode once as a single path segment. The charset-name overload is available on Android 26.
         val encoded = URLEncoder.encode(query, "UTF-8").replace("+", "%20")
-        val path = "/api/search/$encoded?order=release&sort=desc&page=$page&pageSize=30&includeTranslationWorks=true"
+        val path = "/api/search/$encoded?${catalogQuery(page, order)}&includeTranslationWorks=true"
         return withinRequestTimeout { acrossMirrors(path) { AsmrOneParser.catalog(it, page, 30) } }
     }
 
@@ -159,6 +162,14 @@ class AsmrOneClient internal constructor(
     }
 
     companion object {
+        private fun catalogQuery(page: Int, order: ReleaseOrder?): String {
+            val direction = when (order) {
+                ReleaseOrder.ASCENDING -> "asc"
+                ReleaseOrder.DESCENDING, null -> "desc"
+            }
+            return "order=release&sort=$direction&page=$page&pageSize=30"
+        }
+
         private const val SERIES_MEMBER_CONCURRENCY = 4
         val DEFAULT_MIRRORS = listOf("https://api.asmr-200.com", "https://api.asmr.one", "https://api.asmr-100.com", "https://api.asmr-300.com")
 

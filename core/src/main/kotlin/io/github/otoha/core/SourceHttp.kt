@@ -97,8 +97,8 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
     }
 
     /** Looks up edition numbers in the official series archive on the original storefront. */
-    internal suspend fun getDlsiteSeriesPage(series: FacetValue, page: Int): DlsiteSeriesPage {
-        val request = Request.Builder().url(dlsiteSeriesUrl(series, page))
+    internal suspend fun getDlsiteSeriesPage(series: FacetValue, page: Int, order: ReleaseOrder): DlsiteSeriesPage {
+        val request = Request.Builder().url(dlsiteSeriesUrl(series, page, order))
             .header("User-Agent", SOURCE_USER_AGENT)
             .header("Cookie", "locale=ja-jp")
             .build()

@@ -18,15 +18,19 @@ class Asmr18Client(
 ) : SourceClient {
     override val source = SourceId.ASMR18
 
-    override suspend fun browse(page: Int, category: String): CatalogPage {
+    override suspend fun browse(page: Int, category: String, order: ReleaseOrder?): CatalogPage {
+        require(order == null) { UNSUPPORTED_RELEASE_ORDER }
         require(page >= 1) { "页码必须大于 0" }
         require(category in Asmr18Parser.categories) { "未知 ASMR18 分类" }
         val url = "${Asmr18Parser.baseUrl}/$category/" + if (page == 1) "" else "page/$page/"
         return Asmr18Parser.parseCatalog(category, page, request(url, source))
     }
 
-    override suspend fun filteredBrowse(page: Int, category: String, filters: BrowseFilters): CatalogPage {
-        if (filters.isEmpty) return browse(page, category)
+    override suspend fun filteredBrowse(
+        page: Int, category: String, filters: BrowseFilters, order: ReleaseOrder?,
+    ): CatalogPage {
+        if (filters.isEmpty) return browse(page, category, order)
+        require(order == null) { UNSUPPORTED_RELEASE_ORDER }
         if (filters.values.size > 1) {
             val url = Asmr18Parser.tagIntersectionUrl(filters.values, page)
             return Asmr18Parser.parseTagIntersection(page, request(url, source), url)
@@ -38,7 +42,8 @@ class Asmr18Client(
         return Asmr18Parser.parseFacetCatalog(facet, page, request(url, source))
     }
 
-    override suspend fun search(keyword: String, page: Int): CatalogPage {
+    override suspend fun search(keyword: String, page: Int, order: ReleaseOrder?): CatalogPage {
+        require(order == null) { UNSUPPORTED_RELEASE_ORDER }
         require(page >= 1) { "页码必须大于 0" }
         val query = keyword.trim()
         require(query.isNotEmpty()) { "请输入有效的搜索关键词" }
@@ -60,23 +65,28 @@ class Asmr18Client(
         if (candidates.isEmpty()) return detail
 
         val work = detail.summary
-        val entries = loadDlsiteTrackList(work.workNumber) { number ->
+        val workPage = loadDlsiteWorkPage(work.workNumber) { number ->
             http.getDlsiteTrackPage(number, work.rating)
+        } ?: return detail
+        val detailWithReleaseDate = if (workPage.releaseDate.isBlank()) detail else {
+            detail.copy(summary = work.copy(releaseDate = workPage.releaseDate))
         }
-        if (entries.isEmpty()) return detail
+        if (workPage.tracks.isEmpty()) return detailWithReleaseDate
 
         val splitTracks = coroutineScope {
             candidates.map { track ->
                 async {
                     val playlist = loadPlaylist(track.url, work.workNumber)
                     val replacements = playlist?.let {
-                        withContext(Dispatchers.Default) { splitAsmr18FromPublishedTracks(track, entries, it) }
+                        withContext(Dispatchers.Default) {
+                            splitAsmr18FromPublishedTracks(track, workPage.tracks, it)
+                        }
                     }
                     track.id to replacements
                 }
             }.awaitAll().toMap()
         }
-        return detail.copy(tracks = detail.tracks.flatMap { splitTracks[it.id] ?: listOf(it) })
+        return detailWithReleaseDate.copy(tracks = detail.tracks.flatMap { splitTracks[it.id] ?: listOf(it) })
     }
 
     private suspend fun loadPlaylist(url: String, workNumber: String): String? = try {
@@ -92,6 +102,7 @@ class Asmr18Client(
     }
 
     private companion object {
+        const val UNSUPPORTED_RELEASE_ORDER = "ASMR18 在线列表仅支持站点默认排序"
         const val PLAYLIST_TIMEOUT_MS = 6_000L
         val logger: Logger = Logger.getLogger(Asmr18Client::class.java.name)
     }

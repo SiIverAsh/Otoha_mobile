@@ -13,6 +13,7 @@ import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.PlaybackSnapshot
+import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
@@ -74,6 +75,7 @@ data class CatalogUi(
 data class SearchUi(
     val keyword: String = "",
     val pages: Map<SourceId, CatalogUi> = emptyMap(),
+    val releaseOrder: ReleaseOrder? = null,
 )
 
 data class MainUi(
@@ -89,7 +91,11 @@ data class MainUi(
     val restoring: Boolean = false,
     val clearingCoverCache: Boolean = false,
     val recommendations: List<WorkSummary> = emptyList(),
-)
+    val asmrOneReleaseOrder: ReleaseOrder? = null,
+) {
+    val releaseOrder: ReleaseOrder? get() = if (source == SourceId.ASMR_ONE) asmrOneReleaseOrder else null
+    internal val catalogSelection: CatalogSelection get() = CatalogSelection(source, category, filters, releaseOrder)
+}
 
 data class FacetPickerUi(
     val source: SourceId,
@@ -212,11 +218,21 @@ class MainViewModel internal constructor(
         }
     }
 
-    private fun selection(): CatalogSelection = CatalogSelection(state.value.source, state.value.category, state.value.filters)
+    private fun selection(): CatalogSelection = state.value.catalogSelection
+
+    private fun catalogFor(source: SourceId): CatalogSelection = CatalogSelection(
+        source, releaseOrder = if (source == SourceId.ASMR_ONE) state.value.asmrOneReleaseOrder else null,
+    )
 
     fun selectSource(source: SourceId) {
         if (source == state.value.source) return
-        switchCatalog(CatalogSelection(source))
+        switchCatalog(catalogFor(source))
+    }
+
+    /** Restarts discovery at the first page in the selected order, keeping all filters. */
+    internal fun selectReleaseOrder(order: ReleaseOrder?) {
+        if (state.value.source != SourceId.ASMR_ONE || state.value.releaseOrder == order) return
+        switchCatalog(selection().copy(releaseOrder = order), resetPage = true)
     }
     fun selectCategory(category: String) {
         if (state.value.source != SourceId.ASMR18) return
@@ -232,6 +248,7 @@ class MainViewModel internal constructor(
         val key = next.key
         if (resetPage) catalogs.invalidate { it == key }
         mutableState.value = state.value.copy(source = next.source, category = next.category, filters = next.filters,
+            asmrOneReleaseOrder = if (next.source == SourceId.ASMR_ONE) next.releaseOrder else state.value.asmrOneReleaseOrder,
             catalog = catalogs.latest(key)?.withKnownSeries() ?: CatalogUi(), message = null)
         if (state.value.catalog.page == 0) loadCatalogPage(1)
     }
@@ -269,7 +286,7 @@ class MainViewModel internal constructor(
     /** Opens the source catalog for a facet from a work or album in any list. */
     internal fun browseFacet(value: FacetValue) {
         closeDetail()
-        switchCatalog(CatalogSelection(value.source).withFacet(value), resetPage = true)
+        switchCatalog(catalogFor(value.source).withFacet(value), resetPage = true)
     }
     fun removeFacet(value: FacetValue) {
         val current = selection()
@@ -299,7 +316,9 @@ class MainViewModel internal constructor(
         mutableState.value = state.value.copy(catalog = old.copy(request = CatalogUi.Request(page)))
         browseJob = viewModelScope.launch {
             val result = fetchPage(old, page) {
-                client.filteredBrowse(page, requestedSelection.category, requestedSelection.filters)
+                client.filteredBrowse(
+                    page, requestedSelection.category, requestedSelection.filters, requestedSelection.releaseOrder,
+                )
             }
             if (!browseRequests.accepts(requestToken, selection().key, revision(source))) return@launch
             if (result.request == null) {
@@ -316,8 +335,19 @@ class MainViewModel internal constructor(
         if (keyword.isEmpty()) return
         searchJobs.values.forEach { it.cancel() }
         searchPages.clear()
-        mutableState.value = state.value.copy(search = SearchUi(keyword))
+        mutableState.value = state.value.copy(search = SearchUi(keyword, releaseOrder = state.value.search.releaseOrder))
         SourceId.entries.forEach { loadSearchPage(it, 1) }
+    }
+
+    /** Restarts only the ASMR.one search when its release order changes. */
+    internal fun selectSearchReleaseOrder(order: ReleaseOrder?) {
+        val search = state.value.search
+        if (search.releaseOrder == order) return
+        val source = SourceId.ASMR_ONE
+        searchJobs[source]?.cancel()
+        searchPages.invalidate { it == source }
+        mutableState.value = state.value.copy(search = search.copy(releaseOrder = order, pages = search.pages - source))
+        if (search.keyword.isNotEmpty()) loadSearchPage(source, 1)
     }
 
     fun loadSearchPage(source: SourceId, page: Int) {
@@ -331,7 +361,8 @@ class MainViewModel internal constructor(
         val client = sourceFor(source)
         updateSearchPage(source, old.copy(request = CatalogUi.Request(page)))
         searchJobs[source] = viewModelScope.launch {
-            val result = fetchPage(old, page) { client.search(search.keyword, page) }
+            val order = if (source == SourceId.ASMR_ONE) search.releaseOrder else null
+            val result = fetchPage(old, page) { client.search(search.keyword, page, order) }
             // The previous query or mirror can be cancelled while the network response is arriving.
             currentCoroutineContext().ensureActive()
             if (result.request == null) {
@@ -507,13 +538,13 @@ class MainViewModel internal constructor(
                 currentCoroutineContext().ensureActive()
                 if (revision(ref.source) != requestRevision) return@launch
                 check(received.summary.ref.source == ref.source) { "作品音源不匹配" }
-                val withCover = received.withKnownCover(knownWork)
-                val summary = withCover.summary
+                val withCardMetadata = received.withKnownCardMetadata(knownWork)
+                val summary = withCardMetadata.summary
                 val selected = knownWork?.takeIf { it.ref.key == summary.ref.key }
                 val series = knownWorks[summary.ref.key]?.series ?: selected?.series
                 val result = if (series != null && summary.series == null) {
-                    withCover.copy(summary = summary.copy(facets = summary.facets + series))
-                } else withCover
+                    withCardMetadata.copy(summary = summary.copy(facets = summary.facets + series))
+                } else withCardMetadata
                 rememberWorks(listOf(result.summary))
                 if (!visible(result.summary)) {
                     mutableState.value = state.value.copy(detailLoading = false)
@@ -671,9 +702,11 @@ private data class RecommendationPreferences(
     }
 }
 
-/** Retains the selected work's cover when its detail response omits it. */
-internal fun WorkDetail.withKnownCover(knownWork: WorkSummary?): WorkDetail {
-    if (summary.coverUrl.isNotBlank() || knownWork == null) return this
-    if (knownWork.ref.key != summary.ref.key || knownWork.coverUrl.isBlank()) return this
-    return copy(summary = summary.copy(coverUrl = knownWork.coverUrl))
+/** Preserves the selected work's cover and release date when a detail response omits them. */
+internal fun WorkDetail.withKnownCardMetadata(knownWork: WorkSummary?): WorkDetail {
+    if (knownWork == null || knownWork.ref.key != summary.ref.key) return this
+    val coverUrl = summary.coverUrl.ifBlank { knownWork.coverUrl.takeIf(String::isNotBlank) ?: summary.coverUrl }
+    val releaseDate = summary.releaseDate.ifEmpty { knownWork.releaseDate }
+    if (coverUrl == summary.coverUrl && releaseDate == summary.releaseDate) return this
+    return copy(summary = summary.copy(coverUrl = coverUrl, releaseDate = releaseDate))
 }

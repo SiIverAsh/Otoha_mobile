@@ -116,6 +116,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -133,6 +134,7 @@ import io.github.otoha.core.AsmrOneClient
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkSummary
@@ -158,6 +160,12 @@ private val SleepMenuOptions = listOf(
     SleepOption.MINUTES_60 to "60 分钟",
     SleepOption.TRACK_END to "播完当前音轨停止",
     SleepOption.WORK_END to "播完当前作品停止",
+)
+
+private val ReleaseOrderOptions = listOf(
+    null to "默认排序",
+    ReleaseOrder.DESCENDING to "发售时间 · 由新到旧",
+    ReleaseOrder.ASCENDING to "发售时间 · 由旧到新",
 )
 
 class MainActivity : ComponentActivity() {
@@ -201,14 +209,17 @@ private fun OtohaAppContent(vm: MainViewModel) {
     var searchDraft by rememberSaveable { mutableStateOf("") }
     var searchSource by rememberSaveable { mutableStateOf(SourceId.ASMR_ONE) }
     // Keep grid positions alive while the detail screen replaces the grid.
-    val catalogGridState = key(state.source, state.category, state.filters, state.catalog.page) {
+    val catalogGridState = key(state.source, state.category, state.filters, state.releaseOrder, state.catalog.page) {
         rememberLazyGridState()
     }
     val searchGridStates = SourceId.entries.associateWith { source ->
-        key(source, state.search.keyword, state.search.pages[source]?.page) { rememberLazyGridState() }
+        val order = state.search.releaseOrder.takeIf { source == SourceId.ASMR_ONE }
+        key(source, state.search.keyword, order, state.search.pages[source]?.page) { rememberLazyGridState() }
     }
-    val favoritesGridState = rememberLazyGridState()
-    val recentGridState = rememberLazyGridState()
+    var favoriteOrder by rememberSaveable { mutableStateOf<ReleaseOrder?>(null) }
+    var recentOrder by rememberSaveable { mutableStateOf<ReleaseOrder?>(null) }
+    val favoritesGridState = key(favoriteOrder) { rememberLazyGridState() }
+    val recentGridState = key(recentOrder) { rememberLazyGridState() }
     val snackbar = remember { SnackbarHostState() }
     val detail = state.detail
     val inDetail = detail != null || state.detailLoading
@@ -313,9 +324,9 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         onPlay = { vm.play(detail, it); playerOpen = true })
                     searchOpen -> SearchScreen(state.search, searchGridStates.getValue(searchSource), personal.showRestricted, searchDraft,
                         { searchDraft = it }, vm::search, searchSource, { searchSource = it },
-                        vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 })
+                        vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 }, vm::selectSearchReleaseOrder)
                     tab == 0 -> {
-                        val selection = CatalogSelection(state.source, state.category, state.filters)
+                        val selection = state.catalogSelection
                         val key = selection.key
                         val recommendations = if (showRecommendations) {
                             state.recommendations.filter(vm::visible)
@@ -323,12 +334,12 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         CatalogScreen(state, catalogGridState, personal.showRestricted, vm::selectSource, vm::selectCategory,
                             vm::open, { vm.loadCatalogPage(key, it) },
                             { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
-                            recommendations = recommendations)
+                            recommendations = recommendations, onReleaseOrder = vm::selectReleaseOrder)
                     }
                     tab == 1 -> LocalWorks("收藏", personal.favorites.filter(vm::visible).map(vm::withKnownSeries), "把喜欢的作品留在这里",
-                        favoritesGridState, vm::open)
+                        favoritesGridState, vm::open, favoriteOrder, { favoriteOrder = it })
                     tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible).map(vm::withKnownSeries), "开始播放后会在这里留下记录",
-                        recentGridState, vm::open,
+                        recentGridState, vm::open, recentOrder, { recentOrder = it },
                         leading = {
                             Text(
                                 "累计收听时长 · ${time(personal.listeningTimeMs)}",
@@ -456,11 +467,12 @@ private fun CatalogScreen(
     onPage: (Int) -> Unit,
     onPickFacet: (FacetKind) -> Unit, onRemoveFacet: (FacetValue) -> Unit, onClearFacets: () -> Unit,
     onDisplaySettings: () -> Unit,
-    recommendations: List<WorkSummary>,
+    recommendations: List<WorkSummary>, onReleaseOrder: (ReleaseOrder?) -> Unit,
 ) {
     PagedWorkList(state.catalog, gridState, restricted, onOpen, onPage, onDisplaySettings,
         if (state.filters.isEmpty) "音源暂未返回作品" else "音源没有返回符合当前条件的作品",
-        state.source.other(), onSource, selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }) {
+        state.source.other(), onSource,
+        selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES && state.releaseOrder == null }) {
         fullWidthItem {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("发现好声音", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
@@ -537,10 +549,10 @@ private fun CatalogScreen(
             }
         }
         item(key = "catalog-work-list", span = { GridItemSpan(maxLineSpan) }) {
-            Text(
-                "作品列表",
-                modifier = Modifier.padding(top = 6.dp).semantics { heading() },
-                style = MaterialTheme.typography.titleMedium,
+            WorkListHeading(
+                title = "作品列表", order = state.releaseOrder,
+                onReleaseOrder = onReleaseOrder.takeIf { state.source == SourceId.ASMR_ONE },
+                modifier = Modifier.padding(top = 6.dp),
             )
         }
     }
@@ -568,7 +580,9 @@ private fun SearchScreen(
     search: SearchUi, gridState: LazyGridState, restricted: Boolean, draft: String, onDraft: (String) -> Unit,
     onSearch: (String) -> Unit, source: SourceId, onSource: (SourceId) -> Unit,
     onPage: (SourceId, Int) -> Unit, onOpen: (WorkSummary) -> Unit, onDisplaySettings: () -> Unit,
+    onReleaseOrder: (ReleaseOrder?) -> Unit,
 ) {
+    val order = search.releaseOrder.takeIf { source == SourceId.ASMR_ONE }
     val focus = LocalFocusManager.current
     val submit = {
         if (draft.isNotBlank()) {
@@ -607,8 +621,11 @@ private fun SearchScreen(
                 }
             }
             if (search.keyword.isNotEmpty()) {
-                Text("“${search.keyword}”的搜索结果", style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                WorkListHeading(
+                    title = "“${search.keyword}”的搜索结果", order = order,
+                    onReleaseOrder = onReleaseOrder.takeIf { source == SourceId.ASMR_ONE },
+                    style = MaterialTheme.typography.titleSmall,
+                )
             }
         }
         if (search.keyword.isEmpty()) {
@@ -993,17 +1010,44 @@ private fun DetailFacetChips(
     }
 }
 
+/** Displays a personal library and preserves its original order by default. */
 @Composable
-private fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
+internal fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
     gridState: LazyGridState, onOpen: (WorkSummary) -> Unit,
+    order: ReleaseOrder?, onReleaseOrder: (ReleaseOrder?) -> Unit,
     leading: (@Composable () -> Unit)? = null) {
+    val orderedWorks = remember(works, order) { works.sortedByReleaseDate(order) }
     WorkGrid(gridState) {
-        fullWidthItem { Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold) }
+        fullWidthItem {
+            WorkListHeading(title, order, onReleaseOrder,
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold))
+        }
         if (leading != null) fullWidthItem {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { leading() }
         }
-        workGridItems(works, onOpen)
+        workGridItems(orderedWorks, onOpen)
         if (works.isEmpty()) fullWidthItem { EmptyState(empty) }
+    }
+}
+
+/** Shows the active order alongside the list it controls. */
+@Composable
+private fun WorkListHeading(
+    title: String, order: ReleaseOrder?, onReleaseOrder: ((ReleaseOrder?) -> Unit)?,
+    modifier: Modifier = Modifier, style: TextStyle = MaterialTheme.typography.titleMedium,
+) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = style,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (onReleaseOrder != null) {
+            OptionMenu(
+                label = ReleaseOrderOptions.first { it.first == order }.second,
+                description = "作品排序",
+                selected = order,
+                options = ReleaseOrderOptions,
+                onSelect = onReleaseOrder,
+            )
+        }
     }
 }
 
@@ -1358,7 +1402,7 @@ internal fun PlayerScreen(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PlayerOptionMenu(
+                    OptionMenu(
                         label = "${state.speed.toString().removeSuffix(".0")}×",
                         description = "播放速度",
                         selected = state.speed,
@@ -1376,7 +1420,7 @@ internal fun PlayerScreen(
                         is SleepTimer.AfterTrack -> "播完本轨"
                         is SleepTimer.AfterWork -> "播完作品"
                     }
-                    PlayerOptionMenu(
+                    OptionMenu(
                         label = sleepLabel,
                         description = "睡眠定时",
                         selected = sleepTimer.option,
@@ -1606,19 +1650,19 @@ private fun WorkTagChips(
 }
 
 @Composable
-private fun <T> PlayerOptionMenu(label: String, description: String, selected: T?, options: List<Pair<T, String>>,
+private fun <T> OptionMenu(label: String, description: String, selected: T?, options: List<Pair<T, String>>,
     onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }
     val press = rememberButtonPress()
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        label = "player menu arrow",
+        label = "menu arrow",
     )
-    Box(modifier) {
+    Box(modifier, propagateMinConstraints = true) {
         TextButton(
             onClick = { expanded = true },
             contentPadding = PaddingValues(horizontal = 12.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+            modifier = Modifier.heightIn(min = 48.dp).semantics {
                 contentDescription = description
                 stateDescription = label
             }.then(press.modifier),

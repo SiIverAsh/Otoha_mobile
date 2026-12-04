@@ -5,6 +5,9 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class SourceId { ASMR_ONE, ASMR18 }
 
+/** Chronological order by the work's original release date. */
+enum class ReleaseOrder { ASCENDING, DESCENDING }
+
 /** The age classification available for a work. */
 @Serializable
 enum class ContentRating {
@@ -66,6 +69,7 @@ data class WorkSummary(
     val tags: List<String> = emptyList(),
     val rating: ContentRating = ContentRating.UNKNOWN,
     val facets: List<FacetValue> = emptyList(),
+    val releaseDate: String = "",
 ) {
     /** The series identified by the source's catalog or by DLsite. */
     val series: FacetValue? get() = facets.firstOrNull { it.kind == FacetKind.SERIES }
@@ -103,12 +107,15 @@ data class CatalogPage(val works: List<WorkSummary>, val page: Int, val hasMore:
 
 interface SourceClient {
     val source: SourceId
-    suspend fun browse(page: Int = 1, category: String = "allages"): CatalogPage
-    suspend fun search(keyword: String, page: Int = 1): CatalogPage
+    /** A null order keeps the source's native catalog order. */
+    suspend fun browse(page: Int = 1, category: String = "allages", order: ReleaseOrder? = null): CatalogPage
+    suspend fun search(keyword: String, page: Int = 1, order: ReleaseOrder? = null): CatalogPage
     suspend fun detail(ref: WorkRef): WorkDetail
-    suspend fun filteredBrowse(page: Int = 1, category: String = "allages", filters: BrowseFilters = BrowseFilters()): CatalogPage {
+    suspend fun filteredBrowse(
+        page: Int = 1, category: String = "allages", filters: BrowseFilters = BrowseFilters(), order: ReleaseOrder? = null,
+    ): CatalogPage {
         require(filters.isEmpty) { "此音源尚未接入远端筛选" }
-        return browse(page, category)
+        return browse(page, category, order)
     }
     /** Resolves the series when a catalog row lacks its official identifier. */
     suspend fun lookupSeries(work: WorkSummary): FacetValue? = work.series
