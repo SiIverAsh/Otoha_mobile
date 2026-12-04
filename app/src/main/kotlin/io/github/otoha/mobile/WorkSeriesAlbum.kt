@@ -44,11 +44,11 @@ import io.github.otoha.core.WorkSummary
 
 private const val ALBUM_COLUMNS = 2
 
-/** Shows individual covers until the user chooses a series filter. */
+/** Only the discovery catalog's active series filter can request an album. */
 internal fun LazyGridScope.workGridItems(
     works: List<WorkSummary>,
     onOpen: (WorkSummary) -> Unit,
-    selectedSeries: FacetValue? = null,
+    selectedSeries: FacetValue?,
 ) {
     if (selectedSeries == null) {
         individualWorkItems(works, onOpen)
@@ -63,7 +63,8 @@ internal fun LazyGridScope.workGridItems(
     individualWorkItems(otherWorks, onOpen)
 }
 
-private fun LazyGridScope.individualWorkItems(works: List<WorkSummary>, onOpen: (WorkSummary) -> Unit) {
+/** Displays one card per work in the supplied order, including works with known series. */
+internal fun LazyGridScope.individualWorkItems(works: List<WorkSummary>, onOpen: (WorkSummary) -> Unit) {
     items(works, key = { it.ref.key }, contentType = { "work" }) { work ->
         WorkCard(work) { onOpen(work) }
     }

@@ -469,10 +469,10 @@ private fun CatalogScreen(
     onDisplaySettings: () -> Unit,
     recommendations: List<WorkSummary>, onReleaseOrder: (ReleaseOrder?) -> Unit,
 ) {
-    PagedWorkList(state.catalog, gridState, restricted, onOpen, onPage, onDisplaySettings,
+    val selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES && state.releaseOrder == null }
+    PagedWorkList(state.catalog, gridState, restricted, onPage, onDisplaySettings,
         if (state.filters.isEmpty) "音源暂未返回作品" else "音源没有返回符合当前条件的作品",
-        state.source.other(), onSource,
-        selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES && state.releaseOrder == null }) {
+        state.source.other(), onSource, workItems = { workGridItems(it, onOpen, selectedSeries) }) {
         fullWidthItem {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("发现好声音", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
@@ -631,8 +631,9 @@ private fun SearchScreen(
         if (search.keyword.isEmpty()) {
             Box(Modifier.padding(horizontal = 20.dp)) { EmptyState("输入关键词，同时搜索两个音源。") }
         } else {
-            PagedWorkList(search.pages[source] ?: CatalogUi(), gridState, restricted, onOpen, { onPage(source, it) },
-                onDisplaySettings, "此音源未找到相关作品", source.other(), onSource)
+            PagedWorkList(search.pages[source] ?: CatalogUi(), gridState, restricted, { onPage(source, it) },
+                onDisplaySettings, "此音源未找到相关作品", source.other(), onSource,
+                workItems = { individualWorkItems(it, onOpen) })
         }
     }
 }
@@ -640,10 +641,10 @@ private fun SearchScreen(
 @Composable
 private fun PagedWorkList(
     catalog: CatalogUi, gridState: LazyGridState, restricted: Boolean,
-    onOpen: (WorkSummary) -> Unit, onPage: (Int) -> Unit,
+    onPage: (Int) -> Unit,
     onDisplaySettings: () -> Unit, emptyMessage: String,
     otherSource: SourceId, onSource: (SourceId) -> Unit,
-    selectedSeries: FacetValue? = null, header: LazyGridScope.() -> Unit = {},
+    workItems: LazyGridScope.(List<WorkSummary>) -> Unit, header: LazyGridScope.() -> Unit = {},
 ) {
     val visibility = CatalogVisibility.from(catalog.works, restricted)
     Column(Modifier.fillMaxSize()) {
@@ -656,7 +657,7 @@ private fun PagedWorkList(
                     OtohaTextButton(onClick = onDisplaySettings, label = "调整分级显示设置")
                 }
             }
-            workGridItems(visibility.visible, onOpen, selectedSeries)
+            workItems(visibility.visible)
             if (catalog.page > 0 && visibility.visible.isEmpty()) fullWidthItem {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val hidden = visibility.hiddenCount
@@ -1025,7 +1026,7 @@ internal fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
         if (leading != null) fullWidthItem {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { leading() }
         }
-        workGridItems(orderedWorks, onOpen)
+        individualWorkItems(orderedWorks, onOpen)
         if (works.isEmpty()) fullWidthItem { EmptyState(empty) }
     }
 }
