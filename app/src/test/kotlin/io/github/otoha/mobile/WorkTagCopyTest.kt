@@ -1,6 +1,7 @@
 package io.github.otoha.mobile
 
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -10,15 +11,19 @@ import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.AbstractComposeView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import io.github.otoha.core.AudioTrack
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.SourceId
@@ -33,6 +38,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
@@ -128,14 +134,97 @@ class WorkTagCopyTest {
     }
 
     @Test
-    fun playerTagLongPressCopiesTheLabelAndTapStillFilters() {
+    fun detailTrackLongPressOffersToCopyAndShortTapPlays() {
+        val track = AudioTrack("track", "01　雨の音.mp3", "https://media.test/rain.mp3")
+        var played: AudioTrack? = null
+        inspectTag(
+            content = { DetailScreen(WorkDetail(work, listOf(track)), false, true, {}, {}, { played = it }) },
+            shownLabel = track.title,
+        ) { node, clipboard, view, frames ->
+            assertDetailCopyAction(node, clipboard, view, frames, track.title)
+            assertNull(played)
+
+            touch(node, view, Duration.ZERO)
+            assertEquals(track, played)
+        }
+    }
+
+    @Test
+    fun detailTrackButtonOffersToCopyFromItsPlayIconAndDuration() {
+        val track = AudioTrack("track", "夜の音", "https://media.test/night.mp3", durationMs = 65_000)
+        val played = mutableListOf<AudioTrack>()
+        inspectTag(
+            content = { DetailScreen(WorkDetail(work, listOf(track)), false, true, {}, {}, { played += it }) },
+            shownLabel = track.title,
+        ) { _, clipboard, view, frames ->
+            val root = checkNotNull(view as? RootForTest)
+            for (label in listOf("▷", "1:05")) {
+                val target = root.labelNode(label, mergingEnabled = false)
+                assertDetailCopyAction(target, clipboard, view, frames, track.title)
+                assertTrue(played.isEmpty())
+                clipboard.clearPrimaryClip()
+            }
+
+            val icon = root.labelNode("▷", mergingEnabled = false)
+            touch(icon, view, Duration.ZERO)
+            assertEquals(listOf(track), played)
+        }
+    }
+
+    @Test
+    fun wholeStreamCopiesTheOriginalTrackNameWhilePlaybackIsUnavailable() {
+        val summary = work.copy(ref = WorkRef(SourceId.ASMR18, "RJ123456"))
+        val track = AudioTrack("track", "完整版", "https://media.test/full.m3u8")
+        var played: AudioTrack? = null
+
+        inspectTag(
+            content = { DetailScreen(WorkDetail(summary, listOf(track)), false, false, {}, {}, { played = it }) },
+            shownLabel = "整轨播放",
+        ) { node, clipboard, view, frames ->
+            assertNull(node.config.getOrNull(SemanticsActions.OnClick))
+            val root = checkNotNull(view as? RootForTest)
+            val icon = root.labelNode("▷", mergingEnabled = false)
+            assertDetailCopyAction(icon, clipboard, view, frames, track.title)
+            touch(icon, view, Duration.ZERO)
+            assertNull(played)
+        }
+    }
+
+    @Test
+    fun playerCurrentTrackTitleOffersToCopy() {
+        val track = AudioTrack("playing", "雨の音", "https://media.test/rain.mp3")
+        inspectPlayer(listOf(track), track.title) { node, clipboard, view, frames ->
+            assertDetailCopyAction(node, clipboard, view, frames, track.title)
+            assertNull(node.config.getOrNull(SemanticsActions.OnClick))
+        }
+    }
+
+    @Test
+    fun playbackQueueTrackLongPressOffersToCopyAndStillHasSelectionAction() {
+        val current = AudioTrack("playing", "雨の音", "https://media.test/rain.mp3")
+        val queued = AudioTrack("queued", "風の音", "https://media.test/wind.mp3")
+        inspectPlayer(listOf(current, queued), "播放队列") { header, clipboard, view, frames ->
+            assertTrue(checkNotNull(header.config[SemanticsActions.OnClick].action)())
+            frames.advance(24)
+
+            val root = checkNotNull(view as? RootForTest)
+            root.scrollPlayerToBottom(frames)
+            val queueItem = root.labelNode(queued.title)
+            assertDetailCopyAction(queueItem, clipboard, view, frames, queued.title)
+            assertTrue(checkNotNull(queueItem.config[SemanticsActions.OnClick].action)())
+        }
+    }
+
+    @Test
+    fun playerTagLongPressOffersToCopyAndShortTapFilters() {
         var selected: FacetValue? = null
         inspectTag({
             AudioInfoCard(work, PlaybackUi(), onFacet = { selected = it })
-        }) { node, clipboard, _, _ ->
-            assertCopied(node, clipboard)
+        }) { node, clipboard, view, frames ->
+            assertDetailCopyAction(node, clipboard, view, frames, tag.name)
             assertNull(selected)
-            assertTrue(checkNotNull(node.config[SemanticsActions.OnClick].action)())
+
+            touch(node, view, Duration.ZERO)
             assertEquals(tag, selected)
         }
     }
@@ -151,8 +240,8 @@ class WorkTagCopyTest {
         }
         inspectTag({
             AudioInfoCard(plainWork, PlaybackUi())
-        }) { node, clipboard, _, _ ->
-            assertCopied(node, clipboard)
+        }) { node, clipboard, view, frames ->
+            assertDetailCopyAction(node, clipboard, view, frames, tag.name)
             assertNull(node.config.getOrNull(SemanticsActions.OnClick))
         }
     }
@@ -171,6 +260,8 @@ class WorkTagCopyTest {
 
         val copy = checkNotNull(findCopyAction()) { "Long press must show the 复制 action" }
         assertTrue(checkNotNull(copy.config[SemanticsActions.OnClick].action)())
+        frames.advance(2)
+        assertNotNull("The copy menu stays mounted while fading out", findCopyAction())
         frames.advance(24)
 
         assertEquals(expected, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
@@ -189,11 +280,36 @@ class WorkTagCopyTest {
                 it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "复制" } == true
             }
 
-    private fun assertCopied(node: SemanticsNode, clipboard: ClipboardManager) {
-        val copy = node.config.getOrNull(SemanticsActions.OnLongClick)?.action
-        assertNotNull("The tag needs a long-press action", copy)
-        assertTrue(checkNotNull(copy)())
-        assertEquals(tag.name, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+    private fun inspectPlayer(
+        tracks: List<AudioTrack>,
+        shownLabel: String,
+        inspect: (SemanticsNode, ClipboardManager, View, ComposeTestFrames) -> Unit,
+    ) {
+        val application = RuntimeEnvironment.getApplication()
+        shadowOf(application).declareComponentUnbindable(ComponentName(application, PlaybackService::class.java))
+        inspectTag(
+            content = {
+                val context = LocalContext.current
+                val player = remember(context) { PlayerConnection(context, AppStore(context)) }
+                DisposableEffect(player) { onDispose(player::close) }
+                PlayerScreen(
+                    state = PlaybackUi(work = work, tracks = tracks),
+                    work = work,
+                    player = player,
+                    incognito = false,
+                    sleepTimer = SleepTimer.Off,
+                    onSleep = {},
+                    retrying = false,
+                    onRetry = {},
+                    favorite = false,
+                    onFavorite = {},
+                    onOpenDetail = {},
+                    onFacet = {},
+                )
+            },
+            shownLabel = shownLabel,
+            inspect = inspect,
+        )
     }
 
     private fun longPress(node: SemanticsNode, view: View) {
@@ -236,15 +352,26 @@ class WorkTagCopyTest {
             }.use { frames ->
                 frames.advance(24)
                 val root = checkNotNull(composeRoot)
-                val node = root.semanticsOwner
-                    .getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
-                    .single {
-                        it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == shownLabel } == true
-                    }
-                inspect(node, clipboard, checkNotNull(root as? View), frames)
+                inspect(root.labelNode(shownLabel), clipboard, checkNotNull(root as? View), frames)
             }
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    private fun RootForTest.scrollPlayerToBottom(frames: ComposeTestFrames) {
+        val scroller = semanticsOwner.getAllSemanticsNodes(mergingEnabled = true).single {
+            it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+        }
+        val scrollBy = checkNotNull(scroller.config[SemanticsActions.ScrollBy].action)
+        val scrollRange = scroller.config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue(scrollBy(0f, scrollRange.maxValue()))
+        frames.advance(24)
+    }
+
+    private fun RootForTest.labelNode(label: String, mergingEnabled: Boolean = true): SemanticsNode {
+        val matches = semanticsOwner.getAllSemanticsNodes(mergingEnabled = mergingEnabled, skipDeactivatedNodes = true)
+            .filter { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == label } == true }
+        return matches.singleOrNull() ?: matches.single { it.config.contains(SemanticsActions.OnClick) }
     }
 }

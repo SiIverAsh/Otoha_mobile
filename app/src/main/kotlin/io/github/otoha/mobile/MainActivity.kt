@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +82,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -336,7 +338,7 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
                                     val position = time(snapshot.positionMs)
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         if (trackTitle != null) {
-                                            ScrollingTitle(
+                                            CopyableTrackTitle(
                                                 trackTitle,
                                                 Modifier.weight(1f, fill = false),
                                                 style = MaterialTheme.typography.bodySmall,
@@ -812,9 +814,9 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
                 WorkRatingBadge(detail.summary.rating)
                 val circle = detail.summary.facets.firstOrNull { it.kind == FacetKind.CIRCLE }
                 if (circle != null) {
-                    WorkFacetChip(label = circle.name, useCopyMenu = true, onClick = { onFacet(circle) })
+                    WorkFacetChip(label = circle.name, onClick = { onFacet(circle) })
                 } else if (detail.summary.circle.isNotBlank()) {
-                    WorkFacetChip(label = detail.summary.circle, useCopyMenu = true)
+                    WorkFacetChip(label = detail.summary.circle)
                 }
                 OtohaOutlinedButton(onClick = onFavorite, label = if (favorite) "♥ 已收藏" else "♡ 收藏")
                 DlsiteProductButton(detail.summary)
@@ -850,38 +852,76 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
                     val style = MaterialTheme.typography.labelLarge
                     val color = MaterialTheme.colorScheme.primary
                     if (sourceTitle != null) {
-                        ScrollingTitle(sourceTitle, heading, style = style, color = color)
+                        CopyMenuAnchor(text = sourceTitle) { openCopyMenu ->
+                            ScrollingTitle(
+                                sourceTitle,
+                                modifier = heading.copyMenuOnLongPress(openCopyMenu),
+                                style = style,
+                                color = color,
+                            )
+                        }
                     } else {
                         Text(directory.joinToString(" / ").ifBlank { "作品音轨" }, heading, style = style, color = color)
                     }
                 }
             }
             items(tracks, key = { "track:${it.id}" }) { track ->
-                val press = rememberButtonPress()
-                Card(
-                    onClick = { onPlay(track) },
-                    modifier = press.modifier,
-                    enabled = connected,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    interactionSource = press.interactionSource,
-                ) {
-                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("▷", Modifier.width(28.dp), color = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val trackTitle = if (track.clipStartMs == null && track.title == sourceTitle) "整轨播放"
-                                else track.title
-                            ScrollingTitle(trackTitle, style = MaterialTheme.typography.bodyMedium)
-                            Text(listOfNotNull(track.durationMs.takeIf { it > 0 }?.let(::time),
-                                if (track.isHls) "HLS" else null,
-                                track.chapters.takeIf { it.isNotEmpty() }?.let { "${it.size} 个章节" })
-                                .joinToString(" · "), style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary)
-                        }
-                    }
+                val title = if (track.clipStartMs == null && track.title == sourceTitle) {
+                    "整轨播放"
+                } else {
+                    track.title
                 }
+                val playTrack = if (connected) ({ onPlay(track) }) else null
+                DetailTrackButton(track, title = title, onPlay = playTrack)
             }
         }
         if (detail.tracks.isEmpty()) item { EmptyState("此作品暂无可播放的音轨") }
+    }
+}
+
+@Composable
+private fun DetailTrackButton(track: AudioTrack, title: String, onPlay: (() -> Unit)?) {
+    val press = rememberButtonPress()
+    val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+    val cardColors = if (onPlay == null) {
+        colors.copy(containerColor = colors.disabledContainerColor, contentColor = colors.disabledContentColor)
+    } else {
+        colors
+    }
+    CopyMenuAnchor(text = track.title) { openCopyMenu ->
+        val actions = if (onPlay == null) {
+            Modifier.copyMenuOnLongPress(openCopyMenu)
+        } else {
+            Modifier.combinedClickable(
+                interactionSource = press.interactionSource,
+                indication = ripple(),
+                role = Role.Button,
+                onClick = onPlay,
+                onLongClick = openCopyMenu,
+                onLongClickLabel = OPEN_COPY_MENU_LABEL,
+            )
+        }
+        Card(modifier = press.modifier, colors = cardColors) {
+            Row(
+                modifier = Modifier.fillMaxWidth().then(actions).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("▷", Modifier.width(28.dp), color = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ScrollingTitle(title, style = MaterialTheme.typography.bodyMedium)
+                    val metadata = listOfNotNull(
+                        track.durationMs.takeIf { it > 0 }?.let(::time),
+                        "HLS".takeIf { track.isHls },
+                        track.chapters.takeIf { it.isNotEmpty() }?.let { "${it.size} 个章节" },
+                    )
+                    Text(
+                        metadata.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -895,12 +935,11 @@ private fun DetailFacetChips(facets: List<FacetValue>, labels: List<String>, onF
             WorkFacetChip(
                 label = facet.name,
                 modifier = modifier,
-                useCopyMenu = true,
                 onClick = { onFacet(facet) },
             )
         }
         labels.filterNot(facetNames::contains).forEach { label ->
-            WorkFacetChip(label = label, modifier = modifier, useCopyMenu = true)
+            WorkFacetChip(label = label, modifier = modifier)
         }
     }
 }
@@ -1062,10 +1101,12 @@ private fun MiniPlayer(state: PlaybackUi, onOpenDetail: () -> Unit, onOpenPlayer
                 val trackTitle = state.track?.title?.takeIf(String::isNotBlank)
                 val playbackStatus = state.recoveryStatus.message ?: "正在缓冲…".takeIf { state.buffering }
                 Column(Modifier.weight(1f)) {
-                    ScrollingTitle(
-                        trackTitle ?: state.work?.title.orEmpty(),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                    val titleStyle = MaterialTheme.typography.titleSmall
+                    if (trackTitle == null) {
+                        ScrollingTitle(state.work?.title.orEmpty(), style = titleStyle)
+                    } else {
+                        CopyableTrackTitle(trackTitle, style = titleStyle)
+                    }
                     val supportingText = playbackStatus ?: state.work?.circle.orEmpty()
                     if (supportingText.isNotBlank()) {
                         Text(
@@ -1136,11 +1177,12 @@ internal fun PlayerScreen(
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val trackTitle = state.track?.title?.takeIf(String::isNotBlank)
-            ScrollingTitle(
-                trackTitle ?: work.title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
+            val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+            if (trackTitle == null) {
+                ScrollingTitle(work.title, style = titleStyle)
+            } else {
+                CopyableTrackTitle(trackTitle, style = titleStyle)
+            }
             if (trackTitle != null && trackTitle != work.title) {
                 ScrollingTitle(
                     work.title,
@@ -1366,30 +1408,37 @@ internal fun PlayerScreen(
                 val isCurrent = index == state.index
                 val colors = MaterialTheme.colorScheme
                 val press = rememberButtonPress()
-                Row(
-                    Modifier.fillMaxWidth().then(press.modifier).clip(RoundedCornerShape(12.dp))
-                        .background(if (isCurrent) colors.surfaceContainer else Color.Transparent)
-                        .clickable(enabled = queueOpen, interactionSource = press.interactionSource) {
-                            player.select(index)
-                        }
-                        .semantics { selected = isCurrent }
-                        .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text("${index + 1}", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                    ScrollingTitle(
-                        track.title,
-                        Modifier.weight(1f),
-                        color = if (isCurrent) colors.primary else colors.onSurface,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (track.durationMs > 0) {
-                        Text(
-                            time(track.durationMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
+                CopyMenuAnchor(text = track.title, modifier = Modifier.fillMaxWidth()) { openCopyMenu ->
+                    Row(
+                        Modifier.fillMaxWidth().then(press.modifier).clip(RoundedCornerShape(12.dp))
+                            .background(if (isCurrent) colors.surfaceContainer else Color.Transparent)
+                            .combinedClickable(
+                                enabled = queueOpen,
+                                interactionSource = press.interactionSource,
+                                indication = ripple(),
+                                onClick = { player.select(index) },
+                                onLongClick = openCopyMenu,
+                                onLongClickLabel = OPEN_COPY_MENU_LABEL,
+                            )
+                            .semantics { selected = isCurrent }
+                            .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("${index + 1}", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        ScrollingTitle(
+                            track.title,
+                            Modifier.weight(1f),
+                            color = if (isCurrent) colors.primary else colors.onSurface,
+                            style = MaterialTheme.typography.bodyMedium,
                         )
+                        if (track.durationMs > 0) {
+                            Text(
+                                time(track.durationMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

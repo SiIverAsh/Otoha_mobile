@@ -32,6 +32,19 @@ private val TitleLineBreaks = Regex("\\R+")
 private val TitleScrollSpeed = 40.dp
 private const val TITLE_SCROLL_PAUSE_MS = 1_000L
 
+/** Displays a track title whose full text is available from its long-press menu. */
+@Composable
+internal fun CopyableTrackTitle(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+) {
+    CopyMenuAnchor(text = text, modifier = modifier) { openCopyMenu ->
+        ScrollingTitle(text, Modifier.copyMenuOnLongPress(openCopyMenu), style, color)
+    }
+}
+
 /** Displays a title on one line and scrolls between its ends when it overflows. */
 @Composable
 internal fun ScrollingTitle(
