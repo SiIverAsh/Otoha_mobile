@@ -123,7 +123,7 @@ class AsmrOneClient internal constructor(
 
         internal fun filterKeyword(filters: BrowseFilters): String {
             require(filters.values.all { it.source == SourceId.ASMR_ONE }) { "筛选条件不属于 ASMR.one" }
-            val keyword = FacetKind.entries.mapNotNull { kind -> filters.values.firstOrNull { it.kind == kind } }
+            val keyword = filters.values.sortedWith(compareBy<FacetValue> { it.kind }.thenBy { it.id })
                 .joinToString(" ") { value ->
                     val original = value.queryValue.trim()
                     require(value.id.isNotBlank() && original.isNotEmpty()) { "筛选条件缺少名称或标识" }

@@ -228,6 +228,22 @@ class MainViewModel internal constructor(
         closeDetail()
         switchCatalog(selection().withFacet(value), resetPage = true)
     }
+
+    /** Apply a tag selection only while its source's tag picker is active. */
+    internal fun selectTags(source: SourceId, tags: List<FacetValue>) {
+        val picker = state.value.facetPicker ?: return
+        if (picker.source != source || picker.kind != FacetKind.TAG) return
+        val current = selection()
+        val next = current.withTags(tags)
+        if (next.key == current.key) {
+            closeFacetPicker()
+            return
+        }
+        val previousKeys = current.filters.values.mapTo(mutableSetOf()) { it.key }
+        store.recordTagClicks(tags.filterNot { it.key in previousKeys })
+        closeDetail()
+        switchCatalog(next, resetPage = true)
+    }
     /** Browse a detail or player tag using the source that owns the displayed work. */
     internal fun selectDetailFacet(work: WorkSummary, value: FacetValue) {
         val source = work.ref.source
@@ -236,7 +252,11 @@ class MainViewModel internal constructor(
         closeDetail()
         switchCatalog(CatalogSelection(source).withFacet(value), resetPage = true)
     }
-    fun removeFacet(kind: FacetKind) = switchCatalog(selection().without(kind), resetPage = true)
+    fun removeFacet(value: FacetValue) {
+        val current = selection()
+        val next = current.without(value)
+        if (next != current) switchCatalog(next, resetPage = true)
+    }
     fun clearFacets() = switchCatalog(selection().cleared(), resetPage = true)
 
     /** Drop pagination and retry actions from a catalog that is no longer shown. */

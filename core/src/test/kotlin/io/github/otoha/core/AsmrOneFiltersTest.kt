@@ -61,13 +61,14 @@ class AsmrOneFiltersTest {
         val client = client { url -> requested = url; emptyPage(2) }
         val filters = BrowseFilters(listOf(
             value(FacetKind.CIRCLE, "42470", "Circle", "Circle (version A)"),
+            value(FacetKind.TAG, "588", "低语", "ささやき"),
             value(FacetKind.ACTOR, "voice-uuid", "声优", "Voice Name"),
             value(FacetKind.TAG, "493", "掏耳", "耳かき"),
         ))
         val page = client.filteredBrowse(2, "allages", filters)
         val uri = URI(requested)
         val keyword = URLDecoder.decode(uri.rawPath.substringAfter("/api/search/"), "UTF-8")
-        assertEquals("\$tag:耳かき\$ \$va:Voice Name\$ \$circle:Circle (version A)\$", keyword)
+        assertEquals("\$tag:耳かき\$ \$tag:ささやき\$ \$va:Voice Name\$ \$circle:Circle (version A)\$", keyword)
         assertFalse(keyword.contains("voice-uuid"))
         assertFalse(keyword.contains("493"))
         assertTrue(uri.rawQuery.contains("page=2"))

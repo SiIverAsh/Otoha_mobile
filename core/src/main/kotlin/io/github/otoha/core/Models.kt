@@ -31,14 +31,23 @@ data class FacetValue(
     val key: String get() = "${source.name}:${kind.name}:$id"
 }
 
+/** A single source's browse filters, with multiple tags and one value per other kind. */
 data class BrowseFilters(val values: List<FacetValue> = emptyList()) {
     init {
-        require(values.map { it.kind }.distinct().size == values.size) { "每种筛选条件只能选择一个值" }
         require(values.map { it.source }.distinct().size <= 1) { "不能混合不同音源的筛选条件" }
+        require(values.distinctBy { it.key }.size == values.size) { "筛选条件不能重复" }
+        val singleSelectionKinds = values.map { it.kind }.filterNot { it == FacetKind.TAG }
+        require(singleSelectionKinds.distinct().size == singleSelectionKinds.size) {
+            "声优、社团和系列各只能选择一个"
+        }
     }
     val isEmpty: Boolean get() = values.isEmpty()
+
+    /** Replace the selection for this facet kind with a single value. */
     fun with(value: FacetValue): BrowseFilters = BrowseFilters(values.filterNot { it.kind == value.kind } + value)
-    fun without(kind: FacetKind): BrowseFilters = BrowseFilters(values.filterNot { it.kind == kind })
+
+    /** Remove the selected value using its stable source, kind and ID. */
+    fun without(value: FacetValue): BrowseFilters = BrowseFilters(values.filterNot { it.key == value.key })
 }
 
 @Serializable

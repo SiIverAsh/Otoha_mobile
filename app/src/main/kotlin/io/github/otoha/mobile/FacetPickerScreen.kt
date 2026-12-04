@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -21,7 +23,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.otoha.core.BrowseFilters
@@ -35,18 +39,31 @@ internal fun FacetKind.title(): String = when (this) {
     FacetKind.CIRCLE -> "社团"
 }
 
+/** Displays source options and keeps tag edits local until the user applies them. */
 @Composable
-internal fun FacetPickerScreen(picker: FacetPickerUi, selected: BrowseFilters,
-    onSelect: (FacetValue) -> Unit, onReload: () -> Unit) {
+internal fun FacetPickerScreen(
+    picker: FacetPickerUi,
+    selected: BrowseFilters,
+    onSelect: (FacetValue) -> Unit,
+    onReload: () -> Unit,
+    onApplyTags: ((List<FacetValue>) -> Unit)? = null,
+) {
     var query by remember(picker.source, picker.kind) { mutableStateOf("") }
+    val appliedTags = remember(selected, picker.source) {
+        selected.values.filter { it.source == picker.source && it.kind == FacetKind.TAG }.associateBy(FacetValue::key)
+    }
+    var draftTags by remember(picker.source, picker.kind, appliedTags) { mutableStateOf(appliedTags) }
     val matches = remember(picker.options, query) {
         picker.options.filter { it.name.contains(query.trim(), ignoreCase = true) }
     }
+    val instructions = when {
+        onApplyTags != null -> "可多选，作品需同时匹配所选标签。"
+        picker.source == SourceId.ASMR18 -> "选择${picker.kind.title()}会替换当前筛选条件。"
+        else -> "声优和社团各可选一个，可与标签组合筛选。结果包含关联翻译版本。"
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("选择${picker.kind.title()}", style = MaterialTheme.typography.titleLarge)
-        Text(if (picker.source == SourceId.ASMR18) "ASMR18 每次使用一个站点分类；选择新条件会替换其他条件。"
-            else "每类选择一个条件，标签、声优与社团可组合筛选；结果包含关联翻译版本。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        Text(instructions, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
         OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("检索选项名称") },
             supportingText = { Text("只检索此选项列表，不是作品全站关键词搜索") },
             singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -60,26 +77,78 @@ internal fun FacetPickerScreen(picker: FacetPickerUi, selected: BrowseFilters,
             OtohaTextButton(onClick = onReload, label = "重试加载站点选项")
         }
         HorizontalDivider()
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 440.dp),
+            contentPadding = PaddingValues(bottom = if (onApplyTags != null) 4.dp else 28.dp),
+        ) {
             items(matches, key = { it.key }) { value ->
-                val press = rememberButtonPress()
-                Row(
-                    Modifier.fillMaxWidth().then(press.modifier).clickable(
-                        interactionSource = press.interactionSource,
-                        indication = ripple(),
-                        onClick = { onSelect(value) },
-                    ).padding(vertical = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(value.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyLarge)
-                    if (selected.values.any { it.key == value.key }) Text("已选", color = MaterialTheme.colorScheme.primary)
+                val onToggle: ((Boolean) -> Unit)? = if (onApplyTags == null) null else { checked ->
+                    draftTags = if (checked) draftTags + (value.key to value) else draftTags - value.key
                 }
+                FacetPickerOption(
+                    name = value.name,
+                    isSelected = if (onToggle != null) value.key in draftTags else selected.values.any { it.key == value.key },
+                    onSelect = { onSelect(value) },
+                    onToggle = onToggle,
+                )
             }
             if (matches.isEmpty() && !picker.loading) item {
                 Text(if (query.isBlank()) "暂未发现可选择的${picker.kind.title()}" else "没有匹配的选项",
                     Modifier.padding(vertical = 20.dp), style = MaterialTheme.typography.bodyMedium)
             }
+        }
+        if (onApplyTags != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("已选 ${draftTags.size} 个标签", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                OtohaButton(
+                    onClick = { onApplyTags(draftTags.values.toList()) },
+                    label = "应用",
+                    enabled = draftTags.keys != appliedTags.keys,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FacetPickerOption(
+    name: String,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onToggle: ((Boolean) -> Unit)?,
+) {
+    val press = rememberButtonPress()
+    val interaction = if (onToggle == null) {
+        Modifier.clickable(interactionSource = press.interactionSource, indication = ripple(), onClick = onSelect)
+    } else {
+        Modifier.toggleable(
+            value = isSelected,
+            interactionSource = press.interactionSource,
+            indication = ripple(),
+            role = Role.Checkbox,
+            onValueChange = onToggle,
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().then(press.modifier).then(interaction).padding(vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            name,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        if (onToggle != null) {
+            Checkbox(checked = isSelected, onCheckedChange = null)
+        } else if (isSelected) {
+            Text("已选", color = MaterialTheme.colorScheme.primary)
         }
     }
 }

@@ -403,27 +403,30 @@ private fun OtohaApp(vm: MainViewModel = viewModel()) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val scope = rememberCoroutineScope()
         var isClosing by remember { mutableStateOf(false) }
+        fun applyAfterClosing(apply: () -> Unit) {
+            if (isClosing) return
+            isClosing = true
+            scope.launch {
+                try {
+                    sheetState.hide()
+                    if (!sheetState.isVisible) {
+                        apply()
+                        tab = 0
+                    }
+                } finally {
+                    isClosing = false
+                }
+            }
+        }
         ModalBottomSheet(onDismissRequest = vm::closeFacetPicker, sheetState = sheetState) {
             FacetPickerScreen(
                 picker = picker,
                 selected = state.filters,
-                onSelect = { facet ->
-                    if (!isClosing) {
-                        isClosing = true
-                        scope.launch {
-                            try {
-                                sheetState.hide()
-                                if (!sheetState.isVisible) {
-                                    vm.selectFacet(facet)
-                                    tab = 0
-                                }
-                            } finally {
-                                isClosing = false
-                            }
-                        }
-                    }
-                },
+                onSelect = { facet -> applyAfterClosing { vm.selectFacet(facet) } },
                 onReload = { if (!isClosing) vm.openFacetPicker(picker.source, picker.kind, reload = true) },
+                onApplyTags = if (picker.kind == FacetKind.TAG) {
+                    { tags -> applyAfterClosing { vm.selectTags(picker.source, tags) } }
+                } else null,
             )
         }
     }
@@ -435,7 +438,7 @@ private fun CatalogScreen(
     onSource: (SourceId) -> Unit, onCategory: (String) -> Unit,
     onOpen: (WorkSummary) -> Unit,
     onPage: (Int) -> Unit,
-    onPickFacet: (FacetKind) -> Unit, onRemoveFacet: (FacetKind) -> Unit, onClearFacets: () -> Unit,
+    onPickFacet: (FacetKind) -> Unit, onRemoveFacet: (FacetValue) -> Unit, onClearFacets: () -> Unit,
     onDisplaySettings: () -> Unit,
     recommendations: List<WorkSummary>,
 ) {
@@ -488,7 +491,7 @@ private fun CatalogScreen(
                         val press = rememberButtonPress()
                         InputChip(
                             selected = true,
-                            onClick = { onRemoveFacet(value.kind) },
+                            onClick = { onRemoveFacet(value) },
                             modifier = Modifier.widthIn(max = 240.dp).then(press.modifier),
                             label = { ButtonLabel("${value.kind.title()}：${value.name}", maxLines = 1) },
                             trailingIcon = { Text("×") },
@@ -497,7 +500,7 @@ private fun CatalogScreen(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (state.source == SourceId.ASMR18) "站点分类结果 · 新条件将替换当前条件" else "远端筛选结果 · 条件同时匹配",
+                    Text("作品需同时符合所选条件",
                         Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
                     OtohaTextButton(onClick = onClearFacets, label = "清空筛选")
                 }

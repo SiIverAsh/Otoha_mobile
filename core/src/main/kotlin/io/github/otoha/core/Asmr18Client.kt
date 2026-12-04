@@ -27,7 +27,10 @@ class Asmr18Client(
 
     override suspend fun filteredBrowse(page: Int, category: String, filters: BrowseFilters): CatalogPage {
         if (filters.isEmpty) return browse(page, category)
-        require(filters.values.size == 1) { "ASMR18 暂支持一个标签、声优或社团筛选，不能组合多个条件" }
+        if (filters.values.size > 1) {
+            val url = Asmr18Parser.tagIntersectionUrl(filters.values, page)
+            return Asmr18Parser.parseTagIntersection(page, request(url, source), url)
+        }
         val facet = filters.values.single()
         val url = Asmr18Parser.facetArchiveUrl(facet, page)
         // Taxonomy archives can mix age categories. Preserve every work's source category;

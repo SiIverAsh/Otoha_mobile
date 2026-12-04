@@ -23,6 +23,7 @@ import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -62,6 +63,46 @@ class MainViewModelSourceTest {
         assertEquals(SourceId.ASMR_ONE, viewModel.state.value.source)
         assertEquals(listOf(one.work), viewModel.state.value.catalog.works)
         assertEquals(emptyList<BrowseFilters>(), eighteen.filteredRequests)
+    }
+
+    @Test
+    fun tagSelectionAppliesOnceAndRemainsInEffectAcrossPagesUntilRemoved() {
+        val secondTag = one.tag.copy(id = "2", name = "Second tag")
+        val tags = listOf(one.tag, secondTag)
+        one.tagOptions = tags
+        viewModel.openFacetPicker(one.source, FacetKind.TAG)
+        viewModel.selectTags(one.source, tags)
+        val combined = BrowseFilters(tags)
+        assertEquals(listOf(combined), one.filteredRequests)
+        assertEquals(tags.reversed(), viewModel.store.data.value.recentTagClicks.map { it.tag })
+
+        viewModel.loadCatalogPage(CatalogSelection(filters = combined).key, 2)
+        assertEquals(listOf(combined, combined), one.filteredRequests)
+        assertEquals(2, viewModel.state.value.catalog.page)
+
+        viewModel.removeFacet(one.tag)
+        val remaining = BrowseFilters(listOf(secondTag))
+        assertEquals(remaining, viewModel.state.value.filters)
+        assertEquals(listOf(combined, combined, remaining), one.filteredRequests)
+        assertEquals(1, viewModel.state.value.catalog.page)
+
+        viewModel.openFacetPicker(one.source, FacetKind.TAG)
+        viewModel.selectTags(one.source, emptyList())
+        assertTrue(viewModel.state.value.filters.isEmpty)
+        assertEquals(listOf(1, 1, 2, 1, 1), one.pagesRequested)
+    }
+
+    @Test
+    fun oldTagPickerCannotClearTheNewSourcesSelection() {
+        viewModel.openFacetPicker(one.source, FacetKind.TAG)
+        viewModel.selectSource(eighteen.source)
+        viewModel.selectDetailFacet(eighteen.work, eighteen.tag)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.TAG)
+
+        viewModel.selectTags(one.source, emptyList())
+
+        assertEquals(BrowseFilters(listOf(eighteen.tag)), viewModel.state.value.filters)
+        assertEquals(eighteen.source, viewModel.state.value.facetPicker?.source)
     }
 
     @Test

@@ -96,6 +96,41 @@ class Asmr18FacetTest {
         assertEquals(1, requests.size)
     }
 
+    @Test fun multipleTagsUseTheNativeIntersectionAndItsPagination() = runBlocking {
+        val expected = "https://asmr18.fans/page/2/?tag=%E3%81%95%E3%81%95%E3%82%84%E3%81%8D%2Basmr"
+        val requests = mutableListOf<String>()
+        val client = Asmr18Client(request = { url, source ->
+            assertEquals(SourceId.ASMR18, source)
+            requests += url
+            """<body class="archive paged tag">$archive</body>"""
+        })
+        val asmr = tag("asmr")
+        val whisper = tag("%e3%81%95%e3%81%95%e3%82%84%e3%81%8d")
+        val page = client.filteredBrowse(2, "allages", BrowseFilters(listOf(asmr, whisper)))
+        assertEquals(listOf(expected), requests)
+        assertEquals(expected, Asmr18Parser.tagIntersectionUrl(listOf(whisper, asmr), 2))
+        assertEquals(3, page.works.size)
+        assertEquals(2, page.page)
+        assertTrue(page.hasMore)
+    }
+
+    @Test fun intersectionCanBeEmptyAndDoesNotReadUnrelatedLinks() = runBlocking {
+        val html = """
+            <body class="archive tag"><div id="main">
+            <div class="post-list"><p>作品が見つかりませんでした。</p></div>
+            <a href="/allages/rj01752865/">Unrelated work</a></div></body>
+        """.trimIndent()
+        val client = Asmr18Client(request = { _, _ -> html })
+        assertEquals(CatalogPage(emptyList(), 1, false),
+            client.filteredBrowse(1, "allages", BrowseFilters(listOf(tag("asmr"), tag("comfort")))))
+    }
+
+    @Test fun combinedQueryRejectsOperatorsInIndividualSlugs() {
+        for (slug in listOf("name%2Bother", "name%2Cother", "name%20other")) {
+            expectFailure<IllegalArgumentException> { Asmr18Parser.tagIntersectionUrl(listOf(tag("asmr"), tag(slug)), 1) }
+        }
+    }
+
     @Test fun emptyFiltersKeepCategoryBrowseAndOptionsFetchTaxonomyIndex() = runBlocking {
         val requests = mutableListOf<String>()
         val client = Asmr18Client(request = { url, _ ->
@@ -118,4 +153,9 @@ class Asmr18FacetTest {
     }
 
     private suspend inline fun <reified T : Throwable> expectSuspendFailure(block: () -> Unit): T = expectFailure<T>(block)
+
+    private fun tag(slug: String): FacetValue {
+        val url = "https://asmr18.fans/genre/$slug/"
+        return FacetValue(SourceId.ASMR18, FacetKind.TAG, url, slug, url)
+    }
 }

@@ -46,14 +46,26 @@ internal data class CatalogSelection(
     val category: String = "allages",
     val filters: BrowseFilters = BrowseFilters(),
 ) {
-    val key: CatalogKey get() = CatalogKey(source, category, filters.values.sortedBy { it.kind.ordinal })
+    val key: CatalogKey get() = CatalogKey(source, category, filters.values.sortedBy { it.key })
 
     fun withFacet(value: FacetValue): CatalogSelection {
         require(value.source == source) { "筛选条件不属于当前音源" }
         val next = if (source == SourceId.ASMR18) BrowseFilters(listOf(value)) else filters.with(value)
         return copy(filters = next)
     }
-    fun without(kind: FacetKind): CatalogSelection = copy(filters = filters.without(kind))
+
+    /** Apply the whole tag selection in one catalog change. */
+    fun withTags(tags: List<FacetValue>): CatalogSelection {
+        require(tags.all { it.kind == FacetKind.TAG && it.source == source }) { "标签不属于当前音源" }
+        val retained = when {
+            tags.isEmpty() -> filters.values.filterNot { it.kind == FacetKind.TAG }
+            source == SourceId.ASMR_ONE -> filters.values.filter { it.kind == FacetKind.ACTOR || it.kind == FacetKind.CIRCLE }
+            else -> emptyList()
+        }
+        return copy(filters = BrowseFilters(retained + tags))
+    }
+
+    fun without(value: FacetValue): CatalogSelection = copy(filters = filters.without(value))
     fun cleared(): CatalogSelection = copy(filters = BrowseFilters())
 }
 

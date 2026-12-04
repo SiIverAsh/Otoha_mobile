@@ -28,11 +28,29 @@ class CatalogSelectionTest {
         assertFalse(selection.filters.values.contains(tag))
     }
 
+    @Test fun `applying ASMRone tags retains the voice actor and circle`() {
+        val firstTag = facet(FacetKind.TAG, "t1")
+        val secondTag = facet(FacetKind.TAG, "t2")
+        val actor = facet(FacetKind.ACTOR, "a")
+        val circle = facet(FacetKind.CIRCLE, "c")
+        val selection = CatalogSelection().withFacet(actor).withFacet(circle)
+        val tagged = selection.withTags(listOf(firstTag, secondTag))
+
+        assertEquals(setOf(firstTag, secondTag, actor, circle), tagged.filters.values.toSet())
+        assertEquals(selection, tagged.withTags(emptyList()))
+        assertEquals(tagged.key, selection.withTags(listOf(secondTag, firstTag)).key)
+    }
+
     @Test fun `ASMR18 selecting a new taxonomy replaces every prior condition`() {
         val tag = facet(FacetKind.TAG, "t", SourceId.ASMR18)
+        val secondTag = facet(FacetKind.TAG, "t2", SourceId.ASMR18)
         val actor = facet(FacetKind.ACTOR, "a", SourceId.ASMR18)
-        val selection = CatalogSelection(SourceId.ASMR18).withFacet(tag).withFacet(actor)
-        assertEquals(listOf(actor), selection.filters.values)
+        val selection = CatalogSelection(SourceId.ASMR18).withFacet(actor)
+        val tagged = selection.withTags(listOf(tag, secondTag))
+
+        assertEquals(listOf(tag, secondTag), tagged.filters.values)
+        assertEquals(selection, tagged.withFacet(actor))
+        assertEquals(selection, selection.withTags(emptyList()))
     }
 
     @Test fun `a facet cannot change the catalog source`() {
@@ -44,12 +62,20 @@ class CatalogSelectionTest {
     @Test fun `remove and clear retain source scope without retaining removed conditions`() {
         val tag = facet(FacetKind.TAG, "t")
         val actor = facet(FacetKind.ACTOR, "a")
-        val original = CatalogSelection().withFacet(tag).withFacet(actor)
-        val removed = original.without(FacetKind.TAG)
-        assertEquals(listOf(actor), removed.filters.values)
+        val secondTag = facet(FacetKind.TAG, "t2")
+        val original = CatalogSelection().withFacet(actor).withTags(listOf(tag, secondTag))
+        val removed = original.without(tag)
+        assertEquals(listOf(actor, secondTag), removed.filters.values)
         assertTrue(removed.cleared().filters.isEmpty)
         assertEquals(original.source, removed.cleared().source)
-        assertEquals(2, original.filters.values.size)
+        assertEquals(3, original.filters.values.size)
+    }
+
+    @Test fun `browse filters reject duplicate tags and multiple voice actors`() {
+        val tag = facet(FacetKind.TAG, "t")
+        val actor = facet(FacetKind.ACTOR, "a")
+        assertThrows(IllegalArgumentException::class.java) { BrowseFilters(listOf(tag, tag.copy(name = "Other"))) }
+        assertThrows(IllegalArgumentException::class.java) { BrowseFilters(listOf(actor, facet(FacetKind.ACTOR, "a2"))) }
     }
 
     @Test fun `catalog keys distinguish source category and upstream query but ignore selection order`() {

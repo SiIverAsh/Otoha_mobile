@@ -1,6 +1,7 @@
 package io.github.otoha.core
 
 import java.net.URI
+import java.net.URLEncoder
 import java.util.Locale
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -81,6 +82,19 @@ object Asmr18Parser {
         return url + if (page == 1) "" else "page/$page/"
     }
 
+    /** Builds the native AND query using validated archive slugs. */
+    internal fun tagIntersectionUrl(tags: List<FacetValue>, page: Int): String {
+        require(page >= 1) { "页码必须大于 0" }
+        require(tags.size >= 2 && tags.all { it.kind == FacetKind.TAG }) { "ASMR18 仅支持组合多个标签" }
+        val joined = tags.sortedBy { it.id }.joinToString("%2B") { tag ->
+            val slug = URI(facetArchiveUrl(tag)).path.removePrefix("/genre/").removeSuffix("/")
+            require(slug.none { it == '+' || it == ',' || it.isWhitespace() }) { "标签名称包含站点查询分隔符" }
+            URLEncoder.encode(slug, "UTF-8")
+        }
+        val path = if (page == 1) "/" else "/page/$page/"
+        return "$baseUrl$path?tag=$joined"
+    }
+
     fun parseFacetOptions(kind: FacetKind, html: String): List<FacetValue> {
         rejectChallenge(html)
         val document = Jsoup.parse(html, facetIndexUrl(kind))
@@ -112,20 +126,38 @@ object Asmr18Parser {
         parseCatalog(null, page, html, facetArchiveUrl(facet, page))
 
     internal fun parseSearch(page: Int, html: String, documentUrl: String): CatalogPage =
-        parseCatalog(null, page, html, documentUrl, search = true)
+        parseCatalog(null, page, html, documentUrl, CatalogKind.SEARCH)
+
+    /** Parses the site-provided tag intersection, including its own pagination and empty state. */
+    internal fun parseTagIntersection(page: Int, html: String, documentUrl: String): CatalogPage =
+        parseCatalog(null, page, html, documentUrl, CatalogKind.TAG_INTERSECTION)
+
+    private enum class CatalogKind { ARCHIVE, SEARCH, TAG_INTERSECTION }
 
     private fun parseCatalog(
-        category: String?, page: Int, html: String, documentUrl: String, search: Boolean = false,
+        category: String?, page: Int, html: String, documentUrl: String, kind: CatalogKind = CatalogKind.ARCHIVE,
     ): CatalogPage {
         rejectChallenge(html)
         val document = Jsoup.parse(html, documentUrl)
         val main = document.selectFirst("#main") ?: throw SourceException("ASMR18 分类页结构已变化，请稍后重试")
-        val results = if (search) {
-            if (document.body().hasClass("search-no-results")) return CatalogPage(emptyList(), page, false)
-            if (!document.body().hasClass("search-results"))
-                throw SourceException("ASMR18 未返回搜索结果页，请稍后重试")
-            main.selectFirst(".post-list") ?: throw SourceException("ASMR18 搜索结果页结构已变化，请稍后重试")
-        } else main
+        val results = when (kind) {
+            CatalogKind.ARCHIVE -> main
+            CatalogKind.SEARCH -> {
+                if (document.body().hasClass("search-no-results")) return CatalogPage(emptyList(), page, false)
+                if (!document.body().hasClass("search-results"))
+                    throw SourceException("ASMR18 未返回搜索结果页，请稍后重试")
+                main.selectFirst(".post-list") ?: throw SourceException("ASMR18 搜索结果页结构已变化，请稍后重试")
+            }
+            CatalogKind.TAG_INTERSECTION -> {
+                if (!document.body().`is`(".archive.tag"))
+                    throw SourceException("ASMR18 未返回标签筛选页，请稍后重试")
+                val list = main.selectFirst(".post-list") ?: throw SourceException("ASMR18 标签筛选页结构已变化")
+                if (list.children().any { it.tagName() == "p" && it.text() == "作品が見つかりませんでした。" }) {
+                    return CatalogPage(emptyList(), page, false)
+                }
+                list
+            }
+        }
         val works = linkedMapOf<String, WorkSummary>()
         for (anchor in results.select("a[href]")) {
             val url = runCatching { pageUrl(anchor.absUrl("href")) }.getOrNull() ?: continue
@@ -151,8 +183,8 @@ object Asmr18Parser {
                 rating = rating(workCategory),
             )
         }
-        if (works.isEmpty() && (search || main.select(".no-results, .not-found").isEmpty())) {
-            val pageName = if (search) "搜索结果页" else "分类页"
+        if (works.isEmpty() && (kind != CatalogKind.ARCHIVE || main.select(".no-results, .not-found").isEmpty())) {
+            val pageName = if (kind == CatalogKind.ARCHIVE) "分类页" else "筛选结果页"
             throw SourceException("ASMR18 ${pageName}没有可识别作品，页面结构可能已变化")
         }
         val next = document.select("link[rel=next], a.nextpostslink, a.next.page-numbers").isNotEmpty()

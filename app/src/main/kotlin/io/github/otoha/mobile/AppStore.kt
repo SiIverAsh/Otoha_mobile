@@ -78,18 +78,23 @@ class AppStore(
     }
 
     /** Keeps at most one recommendation signal per source tag within 24 hours. */
+    fun recordTagClick(tag: FacetValue) = recordTagClicks(listOf(tag))
+
+    /** Records tags applied together in one write. */
     @Synchronized
-    fun recordTagClick(tag: FacetValue) {
-        if (tag.kind != FacetKind.TAG || mutableIncognito.value) return
+    internal fun recordTagClicks(tags: List<FacetValue>) {
+        if (tags.isEmpty() || mutableIncognito.value) return
         val nowMs = currentTimeMillis()
-        val alreadyRecorded = mutableData.value.recentTagClicks.any { click ->
-            click.tag.key == tag.key && nowMs - click.clickedAtMs in 0L until TAG_CLICK_INTERVAL_MS
-        }
-        if (alreadyRecorded) return
+        val recentKeys = mutableData.value.recentTagClicks
+            .filter { nowMs - it.clickedAtMs in 0L until TAG_CLICK_INTERVAL_MS }
+            .mapTo(mutableSetOf()) { it.tag.key }
+        val newClicks = tags.filter { it.kind == FacetKind.TAG && recentKeys.add(it.key) }
+            .map { TagClick(it, nowMs) }
+        if (newClicks.isEmpty()) return
 
         try {
             update { data ->
-                val clicks = (listOf(TagClick(tag, nowMs)) + data.recentTagClicks).take(MAX_RECENT_TAG_CLICKS)
+                val clicks = (newClicks.asReversed() + data.recentTagClicks).take(MAX_RECENT_TAG_CLICKS)
                 data.copy(recentTagClicks = clicks)
             }
         } catch (error: IOException) {
