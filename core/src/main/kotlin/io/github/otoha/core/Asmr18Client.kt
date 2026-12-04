@@ -13,11 +13,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Public-page adapter; adapted from SiIverAsh/Otoha internal/asmr18 (GPL-3.0). */
 class Asmr18Client(
-    http: SourceHttp = SourceHttp(),
+    private val http: SourceHttp = SourceHttp(),
     private val request: suspend (String, SourceId) -> String = http::get,
 ) : SourceClient {
     override val source = SourceId.ASMR18
-    private val requestTrackPage = http::getDlsiteTrackPage
 
     override suspend fun browse(page: Int, category: String): CatalogPage {
         require(page >= 1) { "页码必须大于 0" }
@@ -54,17 +53,19 @@ class Asmr18Client(
         require(ref.source == source) { "作品音源不匹配" }
         val url = Asmr18Parser.pageUrl(ref.pageUrl.ifBlank { "${Asmr18Parser.baseUrl}/${ref.id}/" })
         val detail = Asmr18Parser.parseWork(url, request(url, source))
-        val candidates = detail.tracks.filter { it.clipStartMs == null && it.chapters.isEmpty() }
+        val candidates = detail.tracks.filter { it.clipStartMs == null }
         if (candidates.isEmpty()) return detail
 
-        val workNumber = detail.summary.workNumber
-        val entries = loadDlsiteTrackList(workNumber, requestTrackPage)
+        val work = detail.summary
+        val entries = loadDlsiteTrackList(work.workNumber) { number ->
+            http.getDlsiteTrackPage(number, work.rating)
+        }
         if (entries.isEmpty()) return detail
 
         val splitTracks = coroutineScope {
             candidates.map { track ->
                 async {
-                    val playlist = loadPlaylist(track.url, workNumber)
+                    val playlist = loadPlaylist(track.url, work.workNumber)
                     val replacements = playlist?.let {
                         withContext(Dispatchers.Default) { splitAsmr18FromPublishedTracks(track, entries, it) }
                     }

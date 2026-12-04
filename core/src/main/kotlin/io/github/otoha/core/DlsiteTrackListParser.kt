@@ -43,12 +43,18 @@ internal object DlsiteTrackListParser {
     private const val TRACK_TITLE_SELECTOR = ".c-productContent__trackItemTitle"
     private const val TRACK_TIME_SELECTOR = ".c-productContent__trackItemTime"
     private const val TRACK_DESCRIPTION_SELECTOR = ".c-productContent__text"
-    private const val TIME_FORMAT = "[0-9０-９]{1,4}[:：](?:[0-5０-５][0-9０-９][:：])?[0-5０-５][0-9０-９]"
+    private const val DIGIT = "[0-9０-９]"
+    private const val SEXAGESIMAL = "[0-5０-５]$DIGIT"
+    private const val COLON_TIME = "$DIGIT{1,4}[:：](?:$SEXAGESIMAL[:：])?$SEXAGESIMAL"
+    private const val JAPANESE_TIME = "(?:$DIGIT{1,4}時間[ \\t　]*)?$DIGIT{1,4}分[ \\t　]*[0-5０-５]?${DIGIT}秒"
+    private const val TIME_FORMAT = "(?:$COLON_TIME|$JAPANESE_TIME)"
     private const val TRACK_NUMBER = "[0-9０-９]{1,3}"
     private const val TRACK_PREFIX = "(?:トラック|(?i:track))[ \\t　]*"
 
     private val durationPattern = Regex("$TIME_FORMAT")
-    private val endingTime = Regex("(?:[(（](?:SE(?:あり|なし)[/／])?$TIME_FORMAT[)）]|$TIME_FORMAT)$")
+    private val endingTime = Regex(
+        "(?:[(（](?:SE(?:あり|なし)[/／])?$TIME_FORMAT[)）]|(?<![0-9０-９:：])$TIME_FORMAT)$",
+    )
     private val approximate = Regex("(?i)(?:約|およそ|\\babout|\\bapprox(?:\\.|imately)?)$")
     private val numberedRows = listOf(
         Regex("^($TRACK_NUMBER)[ .．、_　\\t]*([^0-9０-９].*|)$"),
@@ -102,7 +108,7 @@ internal object DlsiteTrackListParser {
     private fun parseNumberedTrack(label: String): DlsiteTrack? {
         val timing = endingTime.find(label) ?: return null
         val title = label.substring(0, timing.range.first).trim().trimEnd('・', '…').trimEnd()
-        if (title.isEmpty() || title.last() in "~～〜-–－:：") return null
+        if (title.isEmpty() || title.last() in "~～〜-–－+＋:：(（") return null
         if (approximate.containsMatchIn(title) || durationPattern.containsMatchIn(title)) return null
 
         val duration = timing.value.trim('(', ')', '（', '）').substringAfterLast('/').substringAfterLast('／')
@@ -111,9 +117,10 @@ internal object DlsiteTrackListParser {
     }
 
     private fun parseDuration(label: String): Long? {
-        if (!durationPattern.matches(label)) return null
-        val parts = Normalizer.normalize(label, Normalizer.Form.NFKC).split(':')
-        val seconds = parts.fold(0L) { total, part -> total * SECONDS_PER_MINUTE + part.toLong() }
+        val timing = Normalizer.normalize(label, Normalizer.Form.NFKC).removeSurrounding("(", ")").trim()
+        if (!durationPattern.matches(timing)) return null
+        val parts = timing.removeSuffix("秒").replace("時間", ":").replace('分', ':').split(':')
+        val seconds = parts.fold(0L) { total, part -> total * SECONDS_PER_MINUTE + part.trim().toLong() }
         return (seconds * MILLIS_PER_SECOND).takeIf { it > 0L }
     }
 }

@@ -61,6 +61,30 @@ class DlsiteTrackListParserTest {
         )
     }
 
+    @Test fun readsWholeSecondTimesInJapaneseMinutesAndSeconds() {
+        val html = description(
+            "【トラック1】冒頭…２分９秒",
+            "【トラック2】本編（6分47秒）",
+            "【トラック3】エンディング 1時間11分 58秒",
+        )
+        assertEquals(
+            listOf(
+                DlsiteTrack("冒頭", 129_000L),
+                DlsiteTrack("本編", 407_000L),
+                DlsiteTrack("エンディング", 4_318_000L),
+            ),
+            DlsiteTrackListParser.parse(html),
+        )
+    }
+
+    @Test fun readsParenthesizedTimesInStructuredTables() {
+        val html = table("Intro" to " ( 1:04 ) ", "Main" to "（２分８秒）")
+        assertEquals(
+            listOf(DlsiteTrack("Intro", 64_000L), DlsiteTrack("Main", 128_000L)),
+            DlsiteTrackListParser.parse(html),
+        )
+    }
+
     @Test fun rejectsMissingAndAmbiguousTrackDurationsOrLists() {
         val validTable = table("Intro" to "1:04", "Main" to "2:08")
         val htmlByCase = mapOf(
@@ -75,6 +99,10 @@ class DlsiteTrackListParserTest {
             "approximate duration" to description("1. Intro 1:04", "2. Main およそ2:08"),
             "English approximate duration" to description("Track 1 Intro 1:04", "Track 2 Main approx. 2:08"),
             "duration range" to description("1. Intro 1:04", "2. Main 2:08～2:10"),
+            "approximate Japanese duration" to description("1. Intro 1分4秒", "2. Main 約2分8秒"),
+            "mixed duration range" to description("1. Intro 1分4秒", "2. Main 2分8秒 to 2:10"),
+            "invalid Japanese duration" to description("1. Intro 1分4秒", "2. Main 2分68秒"),
+            "missing closing parenthesis" to description("1. Intro 1分4秒", "2. Main (2分8秒"),
             "different tracks for each effect" to description(
                 "Track 1 Intro (1:04)", "Track 2 Main (SEあり/2:08) / (SEなし/2:10)",
             ),

@@ -72,19 +72,61 @@ class Asmr18ChapterDetailsTest {
         assertEquals(listOf(WORK_URL, DLSITE_URL), requests.toList())
     }
 
+    @Test
+    fun generalWorkLooksUpItsTimedTrackListInDlsiteHome() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val workUrl = "https://asmr18.fans/allages/rj01175528/"
+        val trackPage = "https://www.dlsite.com/home/work/=/product_id/RJ01175528.html"
+
+        val detail = client(requests, workUrl = workUrl, trackPage = trackPage)
+            .detail(Asmr18Parser.ref(workUrl))
+
+        assertEquals(12, detail.tracks.count { it.clipStartMs != null })
+        assertEquals(setOf(workUrl, trackPage, BGM_URL, NO_BGM_URL), requests.toSet())
+    }
+
+    @Test
+    fun incompleteSourceChaptersAllowADurationVerifiedDlsiteSplit() = runBlocking {
+        val incompleteChapters = """
+            <div id="chapter"><a data-value="12">One jump point</a></div>
+        """.trimIndent()
+        val workPage = WORK_PAGE.replaceFirst("</script></div>", "</script>$incompleteChapters</div>")
+
+        val detail = client(workPage = workPage).detail(Asmr18Parser.ref(WORK_URL))
+
+        assertEquals(6, detail.tracks.count { it.url == BGM_URL && it.clipStartMs != null })
+        assertEquals(6, detail.tracks.count { it.url == NO_BGM_URL && it.clipStartMs != null })
+    }
+
+    @Test
+    fun incompleteSourceChaptersStayNavigableIfDlsiteCannotSplitTheStream() = runBlocking {
+        val incompleteChapters = """
+            <div id="chapter"><a data-value="12">One jump point</a></div>
+        """.trimIndent()
+        val workPage = WORK_PAGE.replaceFirst("</script></div>", "</script>$incompleteChapters</div>")
+        val detail = client(workPage = workPage, trackList = "<h1>Example album</h1>")
+            .detail(Asmr18Parser.ref(WORK_URL))
+
+        val wholeTrack = detail.tracks.single { it.url == BGM_URL }
+        assertNull(wholeTrack.clipStartMs)
+        assertEquals(listOf(Chapter("One jump point", 12_000)), wholeTrack.chapters)
+    }
+
     private fun client(
         requests: ConcurrentLinkedQueue<String> = ConcurrentLinkedQueue(),
         noBgmPlaylist: String? = "5164.440",
         workPage: String = WORK_PAGE,
         trackList: String = TRACK_LIST,
+        workUrl: String = WORK_URL,
+        trackPage: String = DLSITE_URL,
     ): Asmr18Client {
         val transport = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val url = request.url.toString()
             requests += url
             val body = when (url) {
-                WORK_URL -> workPage
-                DLSITE_URL -> trackList
+                workUrl -> workPage
+                trackPage -> trackList
                 BGM_URL -> playlist("5164.440")
                 NO_BGM_URL -> noBgmPlaylist?.let(::playlist)
                 else -> error("Unexpected request $url")

@@ -53,8 +53,12 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
     suspend fun get(url: String, source: SourceId): String = fetch(url, source).decodeText()
 
     /** Reads the original Japanese description so track labels match the published list. */
-    internal suspend fun getDlsiteTrackPage(workNumber: String): String {
-        val url = dlsiteWorkBase.newBuilder().addPathSegment("$workNumber.html").build()
+    internal suspend fun getDlsiteTrackPage(
+        workNumber: String,
+        rating: ContentRating = ContentRating.UNKNOWN,
+    ): String {
+        val baseUrl = if (rating == ContentRating.GENERAL) dlsiteHomeWorkBase else dlsiteManiaxWorkBase
+        val url = baseUrl.newBuilder().addPathSegment("$workNumber.html").build()
         val request = Request.Builder().url(url)
             .header("User-Agent", SOURCE_USER_AGENT)
             .header("Cookie", "locale=ja-jp")
@@ -137,7 +141,8 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
 
     companion object {
         internal const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-        private val dlsiteWorkBase = "https://www.dlsite.com/maniax/work/=/product_id/".toHttpUrl()
+        private val dlsiteHomeWorkBase = "https://www.dlsite.com/home/work/=/product_id/".toHttpUrl()
+        private val dlsiteManiaxWorkBase = "https://www.dlsite.com/maniax/work/=/product_id/".toHttpUrl()
 
         // Adapted from Otoha internal/subtitle/parse.go (GPL-3.0). Legacy encodings are
         // necessarily heuristic; BOM and valid UTF-8 always take precedence.
