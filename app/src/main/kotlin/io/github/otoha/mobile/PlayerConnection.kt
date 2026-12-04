@@ -87,13 +87,30 @@ internal class ManualPlaybackRetry private constructor(
     }
 }
 
-class PlayerConnection(context: Context, private val store: AppStore) {
+/** Low-frequency playback metadata observed by the root navigation shell. */
+internal data class PlaybackShellUi(
+    val connected: Boolean = false,
+    val work: WorkSummary? = null,
+    val error: String? = null,
+)
+
+class PlayerConnection(
+    context: Context,
+    private val store: AppStore,
+    deferInitialConnect: Boolean = false,
+) {
     private val appContext = context.applicationContext
     val audioLevel = appContext.otohaApplication.audioMeter.level
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(PlaybackUi())
     val state = mutableState.asStateFlow()
+    private val mutableShellState = MutableStateFlow(PlaybackShellUi())
+    internal val shellState = mutableShellState.asStateFlow()
+    private val mutablePositionMs = MutableStateFlow(0L)
+    internal val positionMs = mutablePositionMs.asStateFlow()
     private var player: MediaController? = null
+    private var pendingPlayAction: ((MediaController) -> Unit)? = null
+    private var connectStarted = false
     private var subtitleCues: List<SubtitleCue> = emptyList()
     private var subtitleIdentity: Triple<WorkRef?, String?, Subtitle?>? = null
     private var queueDirty = true
@@ -112,10 +129,25 @@ class PlayerConnection(context: Context, private val store: AppStore) {
     }
 
     init {
-        connect()
-        scope.launch { while (isActive) { delay(500); refresh() } }
+        if (deferInitialConnect) {
+            scope.launch {
+                // Yield past the first Compose frame so MediaSessionService + ExoPlayer initialization
+                // does not compete with cold-start layout and first-page rendering.
+                kotlinx.coroutines.yield()
+                delay(120)
+                ensureConnected()
+            }
+        } else {
+            ensureConnected()
+        }
         scope.launch {
-            val http = SourceHttp()
+            while (isActive) {
+                delay(500)
+                if (player != null) refresh()
+            }
+        }
+        scope.launch {
+            val http = (appContext as? OtohaApplication)?.http ?: SourceHttp()
             state.map { Triple(it.work?.ref, it.track?.id, it.track?.subtitle) }.distinctUntilChanged()
                 .collectLatest { identity ->
                     val (workRef, _, subtitle) = identity
@@ -138,8 +170,15 @@ class PlayerConnection(context: Context, private val store: AppStore) {
         }
     }
 
+    internal fun ensureConnected() {
+        if (closed || connectStarted) return
+        connectStarted = true
+        connect()
+    }
+
     private fun connect() {
         if (closed) return
+        connectStarted = true
         retryRevision++
         val generation = ++connectionGeneration
         val pending = MediaController.Builder(appContext,
@@ -148,8 +187,10 @@ class PlayerConnection(context: Context, private val store: AppStore) {
                 override fun onDisconnected(controller: MediaController) {
                     if (!closed && generation == connectionGeneration && player === controller) {
                         player = null
-                        mutableState.value = mutableState.value.copy(connected = false, isPlaying = false,
-                            error = "播放器连接已断开，请重试")
+                        pendingPlayAction = null
+                        val message = "播放器连接已断开，请重试"
+                        mutableState.value = mutableState.value.copy(connected = false, isPlaying = false, error = message)
+                        mutableShellState.value = mutableShellState.value.copy(connected = false, error = message)
                     }
                 }
             }).buildAsync()
@@ -157,13 +198,21 @@ class PlayerConnection(context: Context, private val store: AppStore) {
         pending.addListener(callback@{
             if (closed || generation != connectionGeneration) return@callback
             runCatching {
-                player = pending.get().also { it.addListener(listener) }
+                val controller = pending.get().also { it.addListener(listener) }
+                player = controller
                 queueDirty = true
+                pendingPlayAction?.let { action ->
+                    pendingPlayAction = null
+                    action(controller)
+                }
                 refresh()
             }.onFailure {
-                if (!closed && generation == connectionGeneration)
-                    mutableState.value = mutableState.value.copy(connected = false, isPlaying = false,
-                        error = "无法连接播放器：${it.message ?: "请重试"}")
+                pendingPlayAction = null
+                if (!closed && generation == connectionGeneration) {
+                    val message = "无法连接播放器：${it.message ?: "请重试"}"
+                    mutableState.value = mutableState.value.copy(connected = false, isPlaying = false, error = message)
+                    mutableShellState.value = mutableShellState.value.copy(connected = false, error = message)
+                }
             }
         }, ContextCompat.getMainExecutor(appContext))
     }
@@ -171,11 +220,13 @@ class PlayerConnection(context: Context, private val store: AppStore) {
     fun retryConnection() {
         if (closed) return
         connectionGeneration++
+        pendingPlayAction = null
         player?.removeListener(listener)
         player = null
         future?.let { MediaController.releaseFuture(it) }
         future = null
         mutableState.value = mutableState.value.copy(connected = false, isPlaying = false, error = null)
+        mutableShellState.value = mutableShellState.value.copy(connected = false, error = null)
         connect()
     }
 
@@ -193,30 +244,55 @@ class PlayerConnection(context: Context, private val store: AppStore) {
         }
         val work = cachedWork
         val tracks = cachedTracks
+        val currentIndex = p.currentMediaItemIndex.coerceAtLeast(0)
         val track = tracks.getOrNull(p.currentMediaItemIndex)
         val matchingSubtitle = subtitleIdentity == Triple(work?.ref, track?.id, track?.subtitle)
         val recoveryName = p.sessionExtras.getString(MediaExtras.RECOVERY)
         val recoveryStatus = RecoveryStatus.entries.firstOrNull { it.name == recoveryName } ?: RecoveryStatus.NONE
+        val currentPositionMs = p.currentPosition.coerceAtLeast(0)
+        val playerError = p.playerError?.let { "播放失败：${it.errorCodeName}。可刷新地址后重试。" }
+        mutablePositionMs.value = currentPositionMs
+        mutableShellState.value = PlaybackShellUi(connected = true, work = work, error = playerError)
         mutableState.value = mutableState.value.copy(connected = true, work = work, tracks = tracks,
-            index = p.currentMediaItemIndex.coerceAtLeast(0),
+            index = currentIndex,
             showPause = p.playWhenReady && p.playbackState != Player.STATE_ENDED,
             isPlaying = p.isPlaying,
             buffering = p.playbackState == Player.STATE_BUFFERING,
             recoveryStatus = recoveryStatus,
-            positionMs = p.currentPosition.coerceAtLeast(0),
+            positionMs = currentPositionMs,
             durationMs = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: tracks.getOrNull(p.currentMediaItemIndex)?.durationMs ?: 0,
             canSeek = p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
             speed = p.playbackParameters.speed,
             subtitleText = if (matchingSubtitle) SubtitleDisplay.textFor(subtitleCues, p.currentPosition) else "",
             subtitleError = if (matchingSubtitle) mutableState.value.subtitleError else null,
             subtitleLoading = track?.subtitle != null && (!matchingSubtitle || mutableState.value.subtitleLoading),
-            error = p.playerError?.let { "播放失败：${it.errorCodeName}。可刷新地址后重试。" })
+            error = playerError)
     }
 
     fun play(work: WorkSummary, tracks: List<AudioTrack>, index: Int, positionMs: Long = 0, speed: Float = 1f,
         continuationToken: String? = null, isContinuation: Boolean = false) {
-        val p = player ?: return
         if (tracks.isEmpty() || index !in tracks.indices) return
+        val p = player
+        if (p == null) {
+            ensureConnected()
+            pendingPlayAction = { controller ->
+                startPlayback(controller, work, tracks, index, positionMs, speed, continuationToken, isContinuation)
+            }
+            return
+        }
+        startPlayback(p, work, tracks, index, positionMs, speed, continuationToken, isContinuation)
+    }
+
+    private fun startPlayback(
+        p: MediaController,
+        work: WorkSummary,
+        tracks: List<AudioTrack>,
+        index: Int,
+        positionMs: Long,
+        speed: Float,
+        continuationToken: String?,
+        isContinuation: Boolean,
+    ) {
         val recordingToken = if (isContinuation) store.continuePlayback(continuationToken) ?: return else store.beginPlayback()
         val items = playbackMediaItems(work, tracks, recordingToken)
         p.setMediaItems(items, index, positionMs.coerceAtLeast(0))
@@ -276,6 +352,7 @@ class PlayerConnection(context: Context, private val store: AppStore) {
         if (closed) return
         closed = true
         connectionGeneration++
+        pendingPlayAction = null
         scope.cancel()
         player?.removeListener(listener)
         player = null

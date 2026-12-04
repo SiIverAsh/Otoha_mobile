@@ -11,7 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clipToBounds
@@ -24,7 +23,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 
@@ -59,20 +57,25 @@ internal fun ScrollingTitle(
     var overflow by remember { mutableIntStateOf(0) }
     val pixelsPerSecond = with(LocalDensity.current) { TitleScrollSpeed.toPx() }
 
-    LaunchedEffect(offset, pixelsPerSecond) {
+    LaunchedEffect(offset, pixelsPerSecond, overflow) {
+        if (overflow == 0) {
+            if (offset.value != 0f) offset.snapTo(0f)
+            return@LaunchedEffect
+        }
         val motionScale = coroutineContext[MotionDurationScale]
-        snapshotFlow { if (motionScale?.scaleFactor == 0f) 0 else overflow }.collectLatest { distance ->
-            offset.snapTo(0f)
-            if (distance == 0) return@collectLatest
+        if (motionScale?.scaleFactor == 0f) {
+            if (offset.value != 0f) offset.snapTo(0f)
+            return@LaunchedEffect
+        }
 
-            val durationMillis = (distance * 1_000f / pixelsPerSecond).roundToInt().coerceAtLeast(1)
-            val animation = tween<Float>(durationMillis, easing = LinearEasing)
-            while (isActive) {
-                delay(TITLE_SCROLL_PAUSE_MS)
-                offset.animateTo(distance.toFloat(), animation)
-                delay(TITLE_SCROLL_PAUSE_MS)
-                offset.animateTo(0f, animation)
-            }
+        offset.snapTo(0f)
+        val durationMillis = (overflow * 1_000f / pixelsPerSecond).roundToInt().coerceAtLeast(1)
+        val animation = tween<Float>(durationMillis, easing = LinearEasing)
+        while (isActive) {
+            delay(TITLE_SCROLL_PAUSE_MS)
+            offset.animateTo(overflow.toFloat(), animation)
+            delay(TITLE_SCROLL_PAUSE_MS)
+            offset.animateTo(0f, animation)
         }
     }
 

@@ -14,6 +14,9 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
@@ -23,6 +26,15 @@ import kotlinx.serialization.json.Json
 internal val appJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 private const val TAG_CLICK_INTERVAL_MS = 24 * 60 * 60 * 1_000L
 private const val MAX_RECENT_TAG_CLICKS = 100
+internal const val MAX_PLAYLIST_NAME_LENGTH = 40
+
+/** A user-curated group of works, such as a themed folder or a listen-later list. */
+@Serializable
+data class WorkPlaylist(
+    val id: String,
+    val name: String,
+    val works: List<WorkSummary> = emptyList(),
+)
 
 /** A tag explicitly selected by the listener and its wall-clock timestamp. */
 @Serializable
@@ -89,6 +101,7 @@ private class PendingListening {
 data class PersonalData(
     val version: Int = 1,
     val favorites: List<WorkSummary> = emptyList(),
+    val playlists: List<WorkPlaylist> = emptyList(),
     val recent: List<WorkSummary> = emptyList(),
     val snapshot: PlaybackSnapshot? = null,
     val showRestricted: Boolean = false,
@@ -106,7 +119,15 @@ class AppStore(
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
     private val currentTimeMillis: () -> Long = System::currentTimeMillis,
     private val zoneId: () -> ZoneId = ZoneId::systemDefault,
+    private val checkpointExecutor: Executor = checkpointWriter,
 ) {
+    private data class Checkpoint(
+        val snapshot: PlaybackSnapshot?,
+        val isPlaying: Boolean,
+        val elapsedMs: Long,
+        val localTime: ZonedDateTime,
+    )
+
     private val file = AtomicFile(File(context.filesDir, "personal-data.json"))
     private val mutableData = MutableStateFlow(read())
     val data = mutableData.asStateFlow()
@@ -115,21 +136,28 @@ class AppStore(
     private val mutableSleepTimer = MutableStateFlow<SleepTimer>(SleepTimer.Off)
     internal val sleepTimer = mutableSleepTimer.asStateFlow()
     private val recording = RecordingPolicy()
+    private val pendingCheckpoints = ArrayDeque<Checkpoint>()
     private var listeningStart: ListeningStart? = null
     private var pendingListening = PendingListening()
 
     private fun read(): PersonalData = runCatching {
+        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return PersonalData()
         file.openRead().bufferedReader().use { appJson.decodeFromString<PersonalData>(it.readText()) }
     }.getOrDefault(PersonalData())
 
     @Synchronized
     private fun update(transform: (PersonalData) -> PersonalData) {
         val updated = transform(mutableData.value)
+        if (updated == mutableData.value) return
+        writeFile(updated)
+        mutableData.value = updated
+    }
+
+    private fun writeFile(updated: PersonalData) {
         val stream = file.startWrite()
         try {
             stream.write(appJson.encodeToString(updated).toByteArray(Charsets.UTF_8))
             file.finishWrite(stream)
-            mutableData.value = updated
         } catch (error: Exception) {
             file.failWrite(stream)
             throw error
@@ -139,6 +167,103 @@ class AppStore(
     fun toggleFavorite(work: WorkSummary) = update { data ->
         data.copy(favorites = if (data.favorites.any { it.ref.key == work.ref.key })
             data.favorites.filterNot { it.ref.key == work.ref.key } else listOf(work) + data.favorites)
+    }
+
+    /** Creates a named playlist, optionally adding the first work immediately. */
+    @Synchronized
+    fun createPlaylist(rawName: String, initialWork: WorkSummary? = null): WorkPlaylist {
+        val name = normalizePlaylistName(rawName)
+        var created: WorkPlaylist? = null
+        update { data ->
+            require(data.playlists.none { it.name.equals(name, ignoreCase = true) }) { "已存在同名播放列表" }
+            val playlist = WorkPlaylist(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                works = listOfNotNull(initialWork),
+            )
+            created = playlist
+            data.copy(playlists = listOf(playlist) + data.playlists)
+        }
+        return checkNotNull(created)
+    }
+
+    @Synchronized
+    fun renamePlaylist(playlistId: String, rawName: String) {
+        val name = normalizePlaylistName(rawName)
+        update { data ->
+            require(data.playlists.none { it.id != playlistId && it.name.equals(name, ignoreCase = true) }) {
+                "已存在同名播放列表"
+            }
+            data.copy(
+                playlists = data.playlists.map { playlist ->
+                    if (playlist.id == playlistId) playlist.copy(name = name) else playlist
+                },
+            )
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) = update { data ->
+        data.copy(playlists = data.playlists.filterNot { it.id == playlistId })
+    }
+
+    fun toggleWorkInPlaylist(playlistId: String, work: WorkSummary) = update { data ->
+        data.copy(
+            playlists = data.playlists.map { playlist ->
+                if (playlist.id != playlistId) playlist
+                else {
+                    val exists = playlist.works.any { it.ref.key == work.ref.key }
+                    val updatedWorks = if (exists) {
+                        playlist.works.filterNot { it.ref.key == work.ref.key }
+                    } else {
+                        listOf(work) + playlist.works
+                    }
+                    playlist.copy(works = updatedWorks)
+                }
+            },
+        )
+    }
+
+    fun removeWorkFromPlaylist(playlistId: String, workKey: String) = update { data ->
+        data.copy(
+            playlists = data.playlists.map { playlist ->
+                if (playlist.id == playlistId) {
+                    playlist.copy(works = playlist.works.filterNot { it.ref.key == workKey })
+                } else playlist
+            },
+        )
+    }
+
+    fun moveWorkInPlaylist(playlistId: String, workKey: String, delta: Int) = update { data ->
+        if (delta == 0) return@update data
+        data.copy(
+            playlists = data.playlists.map { playlist ->
+                if (playlist.id != playlistId) return@map playlist
+                val from = playlist.works.indexOfFirst { it.ref.key == workKey }
+                if (from < 0) return@map playlist
+                val to = (from + delta).coerceIn(0, playlist.works.lastIndex)
+                if (from == to) return@map playlist
+                val reordered = playlist.works.toMutableList()
+                val moved = reordered.removeAt(from)
+                reordered.add(to, moved)
+                playlist.copy(works = reordered)
+            },
+        )
+    }
+
+    /** Fills missing dates on existing library entries without changing their order. */
+    internal fun rememberReleaseDate(work: WorkSummary) = update { data ->
+        fun dated(saved: WorkSummary): WorkSummary =
+            if (saved.ref.key == work.ref.key && saved.releaseDate.isEmpty()) saved.copy(releaseDate = work.releaseDate)
+            else saved
+        data.copy(
+            favorites = data.favorites.map(::dated),
+            playlists = data.playlists.map { playlist -> playlist.copy(works = playlist.works.map(::dated)) },
+            recent = data.recent.map(::dated),
+            snapshot = data.snapshot?.let { it.copy(work = dated(it.work)) },
+            listeningWorkIndex = data.listeningWorkIndex.copy(
+                works = data.listeningWorkIndex.works.mapValues { (_, saved) -> dated(saved) },
+            ),
+        )
     }
 
     /** Keeps at most one recommendation signal per source tag within 24 hours. */
@@ -195,28 +320,59 @@ class AppStore(
 
     /** Records elapsed playback time and the resume position in the same checkpoint. */
     @Synchronized
-    fun savePlayback(snapshot: PlaybackSnapshot?, queueToken: String?, isPlaying: Boolean) {
+    fun savePlayback(snapshot: PlaybackSnapshot?, queueToken: String?, isPlaying: Boolean, async: Boolean = false) {
         val canRecord = recording.canRecord(queueToken)
-        writeCheckpoint(snapshot.takeIf { canRecord }, isPlaying = isPlaying && canRecord)
+        enqueueCheckpoint(snapshot.takeIf { canRecord }, isPlaying = isPlaying && canRecord, async = async)
     }
 
-    private fun finishListening() = writeCheckpoint(snapshot = null, isPlaying = false)
+    private fun finishListening() = enqueueCheckpoint(snapshot = null, isPlaying = false, async = false)
 
-    private fun writeCheckpoint(snapshot: PlaybackSnapshot?, isPlaying: Boolean) {
-        val nowMs = elapsedRealtime()
+    private fun enqueueCheckpoint(snapshot: PlaybackSnapshot?, isPlaying: Boolean, async: Boolean) {
+        // Disk latency must not move the start or end of a listening interval.
+        val localTime = Instant.ofEpochMilli(currentTimeMillis()).atZone(zoneId())
+        pendingCheckpoints.addLast(Checkpoint(snapshot, isPlaying, elapsedRealtime(), localTime))
+        if (!async) {
+            flushCheckpoints()
+        } else if (pendingCheckpoints.size == 1) {
+            checkpointExecutor.execute(::flushCheckpoints)
+        }
+    }
+
+    @Synchronized
+    private fun flushCheckpoints() {
+        while (pendingCheckpoints.isNotEmpty()) {
+            val (snapshot, isPlaying, elapsedMs, localTime) = pendingCheckpoints.removeFirst()
+            writeCheckpoint(snapshot, isPlaying = isPlaying, nowMs = elapsedMs, localTime = localTime)
+        }
+    }
+
+    private fun writeCheckpoint(
+        snapshot: PlaybackSnapshot?,
+        isPlaying: Boolean,
+        nowMs: Long,
+        localTime: ZonedDateTime,
+    ) {
         listeningStart?.addUntil(nowMs, pendingListening)
         listeningStart = if (isPlaying) {
-            ListeningStart(nowMs, Instant.ofEpochMilli(currentTimeMillis()).atZone(zoneId()), snapshot?.work)
+            ListeningStart(nowMs, localTime, snapshot?.work)
         } else null
         if (pendingListening.isEmpty && snapshot == null) return
 
         try {
             update { data ->
                 val timed = pendingListening.applyTo(data)
-                if (snapshot == null) timed else timed.copy(
-                    snapshot = snapshot,
-                    recent = (listOf(snapshot.work) + data.recent.filterNot { it.ref.key == snapshot.work.ref.key }).take(100),
-                )
+                if (snapshot == null) timed
+                else {
+                    val work = snapshot.work
+                    val knownDate = if (work.releaseDate.isEmpty()) {
+                        data.recent.firstOrNull { it.ref.key == work.ref.key }?.releaseDate.orEmpty()
+                    } else work.releaseDate
+                    val saved = if (work.releaseDate == knownDate) snapshot else snapshot.copy(work = work.copy(releaseDate = knownDate))
+                    timed.copy(
+                        snapshot = saved,
+                        recent = (listOf(saved.work) + data.recent.filterNot { it.ref.key == work.ref.key }).take(100),
+                    )
+                }
             }
             pendingListening = PendingListening()
         } catch (error: IOException) {
@@ -227,11 +383,31 @@ class AppStore(
     @Synchronized
     fun clearHistory() {
         recording.revoke()
+        pendingCheckpoints.clear()
         listeningStart = null
         pendingListening = PendingListening()
         update {
-            it.copy(snapshot = null, recent = emptyList(), listeningTimeMs = 0L,
-                dailyListeningMs = emptyMap(), listeningWorkIndex = ListeningWorkIndex(), recentTagClicks = emptyList())
+            it.copy(
+                snapshot = null,
+                recent = emptyList(),
+                listeningTimeMs = 0L,
+                dailyListeningMs = emptyMap(),
+                listeningWorkIndex = ListeningWorkIndex(),
+                recentTagClicks = emptyList(),
+            )
         }
     }
+
+    private companion object {
+        val checkpointWriter = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "otoha-checkpoint-io").apply { isDaemon = true }
+        }
+    }
+}
+
+internal fun normalizePlaylistName(rawName: String): String {
+    val trimmed = rawName.trim()
+    require(trimmed.isNotEmpty()) { "请输入播放列表名称" }
+    require(trimmed.length <= MAX_PLAYLIST_NAME_LENGTH) { "名称最多 $MAX_PLAYLIST_NAME_LENGTH 个字符" }
+    return trimmed
 }

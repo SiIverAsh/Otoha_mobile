@@ -75,7 +75,11 @@ internal fun parseDlsiteSeriesPage(html: String, page: Int): DlsiteSeriesPage {
     val document = Jsoup.parse(html)
     val results = document.selectFirst("#search_result_img_box")
         ?: throw SourceException("DLsite 系列目录暂不可读，请重试")
-    val numbers = results.select("li[data-component=search-result-item][data-list_item_product_id]").map { card ->
+    val cards = results.select("li[data-component=search-result-item][data-list_item_product_id]")
+    if (page > 1 && cards.isEmpty()) {
+        throw SourceException("DLsite 系列目录第 $page 页没有作品，请确认页码后重试")
+    }
+    val numbers = cards.map { card ->
         AsmrOneParser.canonicalWorkNumber(card.attr("data-list_item_product_id"))
     }.filter(String::isNotEmpty).distinct()
     val hasMore = document.select(".global_pagination .page_no a[data-value]").any { link ->

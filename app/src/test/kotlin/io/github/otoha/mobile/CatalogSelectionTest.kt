@@ -43,17 +43,19 @@ class CatalogSelectionTest {
         assertFalse(selection.filters.values.contains(tag))
     }
 
-    @Test fun `applying ASMRone tags retains the voice actor and circle`() {
+    @Test fun `ASMRone series and tag filters can be applied in either order`() {
         val firstTag = facet(FacetKind.TAG, "t1")
         val secondTag = facet(FacetKind.TAG, "t2")
         val actor = facet(FacetKind.ACTOR, "a")
         val circle = facet(FacetKind.CIRCLE, "c")
+        val series = facet(FacetKind.SERIES, "s")
         val selection = CatalogSelection().withFacet(actor).withFacet(circle)
-        val tagged = selection.withTags(listOf(firstTag, secondTag))
+        val album = selection.withFacet(series)
+        val tagged = album.withTags(listOf(firstTag, secondTag))
 
-        assertEquals(setOf(firstTag, secondTag, actor, circle), tagged.filters.values.toSet())
-        assertEquals(selection, tagged.withTags(emptyList()))
-        assertEquals(tagged.key, selection.withTags(listOf(secondTag, firstTag)).key)
+        assertEquals(setOf(firstTag, secondTag, actor, circle, series), tagged.filters.values.toSet())
+        assertEquals(album, tagged.withTags(emptyList()))
+        assertEquals(tagged.key, selection.withTags(listOf(secondTag, firstTag)).withFacet(series).key)
     }
 
     @Test fun `ASMR18 selecting a new taxonomy replaces every prior condition`() {

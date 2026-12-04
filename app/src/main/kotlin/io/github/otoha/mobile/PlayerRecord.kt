@@ -123,7 +123,7 @@ private fun CoverPreview(work: WorkSummary, onDismiss: () -> Unit) {
                 OtohaTextButton(onClick = onDismiss, label = "关闭")
             }
             SubcomposeAsyncImage(
-                model = rememberCoverRequest(work),
+                model = rememberCoverRequest(work, exactSize = true),
                 contentDescription = null,
                 modifier = Modifier.fillMaxWidth().weight(1f).semantics { contentDescription = "完整作品封面" },
                 contentScale = ContentScale.Fit,

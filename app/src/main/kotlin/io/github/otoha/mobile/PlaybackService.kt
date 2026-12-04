@@ -38,8 +38,13 @@ private const val RECORDING_TOKEN_EXTRA = "otoha.recording-token"
 
 /** Every source owns a data-source factory, including HLS playlists, segments and keys. */
 private class SourceMediaFactory(service: PlaybackService) : MediaSource.Factory {
-    private val http = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS).build()
+    private val http = (service.applicationContext as? OtohaApplication)?.httpClient?.newBuilder()
+        ?.connectTimeout(20, TimeUnit.SECONDS)
+        ?.readTimeout(30, TimeUnit.SECONDS)
+        ?.callTimeout(0, TimeUnit.MILLISECONDS)
+        ?.build()
+        ?: OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS).build()
     private val delegates = SourceId.entries.associateWith { source ->
         DefaultMediaSourceFactory(DefaultDataSource.Factory(service,
             OkHttpDataSource.Factory(http).setDefaultRequestProperties(source.requestHeaders())))
@@ -70,7 +75,7 @@ class PlaybackService : MediaSessionService() {
         override fun run() {
             sleepController.checkCountdown(SystemClock.elapsedRealtime())
             val player = session?.player
-            if (player?.isPlaying == true) saveCheckpoint(player)
+            if (player?.isPlaying == true) saveCheckpoint(player, async = true)
             handler.postDelayed(this, 5_000)
         }
     }
@@ -95,7 +100,7 @@ class PlaybackService : MediaSessionService() {
                         Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
                         Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
                     )
-                    if (checkpointChanged) saveCheckpoint(player)
+                    if (checkpointChanged) saveCheckpoint(player, async = true)
                 }
             })
         }
@@ -135,7 +140,7 @@ class PlaybackService : MediaSessionService() {
         return detail
     }
 
-    private fun saveCheckpoint(player: Player, isPlaying: Boolean = player.isPlaying) {
+    private fun saveCheckpoint(player: Player, isPlaying: Boolean = player.isPlaying, async: Boolean = false) {
         val snapshot = try {
             player.playbackSnapshot()
         } catch (_: SerializationException) {
@@ -143,7 +148,7 @@ class PlaybackService : MediaSessionService() {
             null
         }
         val token = player.currentMediaItem?.mediaMetadata?.extras?.getString(RECORDING_TOKEN_EXTRA)
-        store.savePlayback(snapshot, token, isPlaying = isPlaying)
+        store.savePlayback(snapshot, token, isPlaying = isPlaying, async = async)
     }
 
     override fun onDestroy() {

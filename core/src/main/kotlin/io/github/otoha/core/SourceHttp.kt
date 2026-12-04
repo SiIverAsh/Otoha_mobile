@@ -57,7 +57,23 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
     /** Reads credits without requesting the track list, playlists, or other playback data. */
     suspend fun getWorkMetadata(work: WorkSummary): WorkMetadata? = when (work.ref.source) {
         SourceId.ASMR18 -> getAsmr18Metadata(work.ref)
-        SourceId.ASMR_ONE -> getDlsiteProduct(work, ::parseDlsiteMetadata)
+        SourceId.ASMR_ONE -> getDlsiteProduct(work, parse = ::parseDlsiteMetadata)
+    }
+
+    /**
+     * Reads the ASMR18 edition's official release date without fetching audio.
+     * A missing product or date returns null. Source failures are retryable.
+     */
+    suspend fun getAsmr18ReleaseDate(work: WorkSummary): String? {
+        if (work.ref.source != SourceId.ASMR18) return null
+        val number = AsmrOneParser.canonicalWorkNumber(work.ref.id.substringAfterLast('/'))
+        if (!number.startsWith("RJ")) return null
+        if (work.workNumber.isNotBlank() && AsmrOneParser.canonicalWorkNumber(work.workNumber) != number) {
+            return null
+        }
+        return getDlsiteProduct(work, number) { body, edition, _ ->
+            parseDlsiteProductReleaseDate(body, edition)
+        }
     }
 
     private suspend fun getAsmr18Metadata(ref: WorkRef): WorkMetadata? {
@@ -71,13 +87,14 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
     }
 
     /** Reads only the published series of the requested DLsite edition. */
-    internal suspend fun getDlsiteSeries(work: WorkSummary): FacetValue? = getDlsiteProduct(work, ::parseDlsiteSeries)
+    internal suspend fun getDlsiteSeries(work: WorkSummary): FacetValue? =
+        getDlsiteProduct(work, parse = ::parseDlsiteSeries)
 
     private suspend fun <T> getDlsiteProduct(
         work: WorkSummary,
+        number: String = AsmrOneParser.canonicalWorkNumber(work.workNumber.ifBlank { work.ref.id }),
         parse: (String, String, String) -> T?,
     ): T? {
-        val number = AsmrOneParser.canonicalWorkNumber(work.workNumber.ifBlank { work.ref.id })
         if (number.isEmpty()) return null
         val section = dlsiteStorefront(number, work.rating)
         val url = "https://www.dlsite.com/$section/api/=/product.json".toHttpUrl().newBuilder()

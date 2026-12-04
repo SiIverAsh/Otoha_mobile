@@ -75,4 +75,10 @@ class DlsiteSeriesTest {
         assertEquals(DlsiteSeriesPage(numbers, false), parseDlsiteSeriesPage(html, 2))
         assertFailsWith<SourceException> { parseDlsiteSeriesPage("<html>Unavailable</html>", 1) }
     }
+
+    @Test fun emptyArchiveIsValidOnlyOnItsFirstPage() {
+        val empty = """<ul id="search_result_img_box"></ul>"""
+        assertEquals(DlsiteSeriesPage(emptyList(), false), parseDlsiteSeriesPage(empty, 1))
+        assertFailsWith<SourceException> { parseDlsiteSeriesPage(empty, 999) }
+    }
 }

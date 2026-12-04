@@ -38,8 +38,10 @@ class WorkDetailTrackListTest {
 
         inspectTrackList(tracks) { nodes ->
             assertEquals(setOf(withBgm.title, withoutBgm.title), nodes.versionHeadings())
-            assertTrue("选择版本与曲目" in nodes.texts())
-            assertEquals(2, nodes.texts().count { it == "Opening" })
+            val displayedText = nodes.texts()
+            assertFalse("选择版本与曲目" in displayedText)
+            assertFalse("每次只播放所选版本中的曲目" in displayedText)
+            assertEquals(2, displayedText.count { it == "Opening" })
         }
     }
 
@@ -55,6 +57,7 @@ class WorkDetailTrackListTest {
     fun aSingleChapterQueueKeepsTheCompactChapterHeading() {
         inspectTrackList(chapters(withBgm)) { nodes ->
             assertTrue("章节曲目" in nodes.texts())
+            assertTrue("从所选章节开始顺序播放" in nodes.texts())
             assertFalse(withBgm.title in nodes.texts())
             assertTrue(nodes.versionHeadings().isEmpty())
         }

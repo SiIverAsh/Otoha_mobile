@@ -26,6 +26,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,12 +37,22 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val RECOMMENDATION_LIMIT = 8
 private const val RECOMMENDATION_REFERENCE_LIMIT = 200
+private const val MAX_KNOWN_WORKS = 600
+private const val SERIES_LOOKUP_CONCURRENCY = 3
 
 private const val METADATA_CACHE_SIZE = 64
+private const val RELEASE_DATE_CACHE_SIZE = 256
+private const val RELEASE_DATE_TIMEOUT_MS = 6_000L
+private data class CachedReleaseDate(val value: String?)
 
 /** The outcome of a card lookup, independent of playback and detail navigation. */
 internal sealed interface WorkMetadataResult {
@@ -118,18 +131,30 @@ class MainViewModel internal constructor(
     private val sourceFor: (SourceId) -> SourceClient,
     private val recommendationDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val fetchWorkMetadata: suspend (WorkSummary) -> WorkMetadata? = app::fetchWorkMetadata,
+    deferPlayerConnect: Boolean = false,
+    private val fetchWorkReleaseDate: suspend (WorkSummary) -> String? = { null },
 ) : AndroidViewModel(app) {
-    constructor(application: Application) : this(application as OtohaApplication, application::source)
+    constructor(application: Application) : this(
+        application as OtohaApplication,
+        application::source,
+        deferPlayerConnect = true,
+        fetchWorkReleaseDate = application::fetchWorkReleaseDate,
+    )
 
     val store = app.store
-    val player = PlayerConnection(app, store)
+    val player = PlayerConnection(app, store, deferInitialConnect = deferPlayerConnect)
     private val mutableState = MutableStateFlow(MainUi())
     val state = mutableState.asStateFlow()
     private val catalogs = CatalogPageCache<CatalogKey>(capacity = 12)
     private val searchPages = CatalogPageCache<SourceId>(capacity = 8)
-    private val knownWorks = mutableMapOf<String, WorkSummary>()
+    private val knownWorks = object : LinkedHashMap<String, WorkSummary>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WorkSummary>?): Boolean =
+            size > MAX_KNOWN_WORKS
+    }
     private val worksWithoutSeries = mutableSetOf<String>()
     private val metadataCache = LruCache<String, WorkMetadata>(METADATA_CACHE_SIZE)
+    private val releaseDates = LruCache<String, CachedReleaseDate>(RELEASE_DATE_CACHE_SIZE)
+    private val releaseDateLookup = Mutex()
     private val facetCache = mutableMapOf<Pair<SourceId, FacetKind>, List<FacetValue>>()
     private val recommendationsVisible = MutableStateFlow(false)
     private val recommendationCatalog = RecommendationCatalog(sourceFor, ::revision)
@@ -148,14 +173,23 @@ class MainViewModel internal constructor(
     private fun revision(source: SourceId): Int = if (source == SourceId.ASMR_ONE) asmrOneRevision else 0
 
     init {
-        rememberWorks(store.data.value.favorites + store.data.value.recent)
         loadCatalogPage(1)
+        viewModelScope.launch {
+            if (deferPlayerConnect) kotlinx.coroutines.yield()
+            val saved = store.data.value
+            rememberWorks(saved.favorites + saved.playlists.flatMap { it.works } + saved.recent)
+        }
         viewModelScope.launch {
             combine(recommendationsVisible, store.incognito, store.data) { visible, incognito, data ->
                 if (visible && !incognito) RecommendationPreferences.from(data) else null
             }.distinctUntilChanged().collectLatest { preferences ->
-                mutableState.value = state.value.copy(recommendations = emptyList())
-                if (preferences != null) loadRecommendations(preferences)
+                if (state.value.recommendations.isNotEmpty()) {
+                    mutableState.value = state.value.copy(recommendations = emptyList())
+                }
+                if (preferences != null) {
+                    if (deferPlayerConnect) kotlinx.coroutines.yield()
+                    loadRecommendations(preferences)
+                }
             }
         }
     }
@@ -406,7 +440,12 @@ class MainViewModel internal constructor(
     private fun rememberWorks(works: List<WorkSummary>) {
         val learnedSeries = works.any { it.series != null && it.series != knownWorks[it.ref.key]?.series }
         works.forEach { incoming ->
-            knownWorks[incoming.ref.key] = FacetDiscovery.merge(knownWorks[incoming.ref.key], incoming)
+            val previous = knownWorks[incoming.ref.key]
+            val merged = FacetDiscovery.merge(previous, incoming)
+            val date = previous?.releaseDate.orEmpty()
+            knownWorks[incoming.ref.key] = if (merged.releaseDate.isEmpty() && date.isNotEmpty()) {
+                merged.copy(releaseDate = date)
+            } else merged
         }
         if (learnedSeries) {
             val current = state.value
@@ -424,17 +463,27 @@ class MainViewModel internal constructor(
 
     private fun CatalogUi.withKnownSeries(): CatalogUi = copy(works = works.map(::withKnownSeries))
 
-    /** Restores a series learned from an archive or detail to sparse list and saved cards. */
+    /** Restores known series and release dates to sparse list and saved cards. */
     internal fun withKnownSeries(work: WorkSummary): WorkSummary {
-        val series = knownWorks[work.ref.key]?.series ?: return work
-        return if (work.series == series) work else work.copy(
-            facets = work.facets.filterNot { it.kind == FacetKind.SERIES } + series,
-        )
+        val key = work.ref.key
+        val known = knownWorks[key]
+        val releaseDate = work.releaseDate.ifEmpty { releaseDates.get(key)?.value ?: known?.releaseDate.orEmpty() }
+        val series = known?.series ?: work.series
+        val facets = if (series == null || work.series == series) work.facets
+            else work.facets.filterNot { it.kind == FacetKind.SERIES } + series
+        if (facets === work.facets && releaseDate == work.releaseDate) return work
+        return work.copy(facets = facets, releaseDate = releaseDate)
     }
 
-    private fun discovered(source: SourceId, kind: FacetKind): List<FacetValue> =
-        knownWorks.values.filter { it.ref.source == source && visible(it) }.flatMap { it.facets }
-            .filter { it.source == source && it.kind == kind && it.queryValue.isNotBlank() }.distinctBy { it.key }
+    private fun discovered(source: SourceId, kind: FacetKind): List<FacetValue> {
+        val uncachedPageWorks = state.value.catalog.works.asSequence().filterNot { it.ref.key in knownWorks }
+        return (knownWorks.values.asSequence() + uncachedPageWorks)
+            .filter { it.ref.source == source && visible(it) }
+            .flatMap { it.facets }
+            .filter { it.source == source && it.kind == kind && it.queryValue.isNotBlank() }
+            .distinctBy { it.key }
+            .toList()
+    }
 
     private fun pickerState(source: SourceId, kind: FacetKind, loading: Boolean, error: String? = null): FacetPickerUi {
         val found = discovered(source, kind)
@@ -485,11 +534,15 @@ class MainViewModel internal constructor(
 
     /** DLsite publishes the series on each product page for this source. */
     private suspend fun discoverPageSeries(client: SourceClient, reload: Boolean): String? {
-        var failed = false
-        for (work in state.value.catalog.works) {
-            if (visible(work) && !discoverSeries(client, work, reload)) failed = true
+        val targets = state.value.catalog.works.filter(::visible)
+        if (targets.isEmpty()) return null
+        val permits = Semaphore(SERIES_LOOKUP_CONCURRENCY)
+        val outcomes = coroutineScope {
+            targets.map { work ->
+                async { permits.withPermit { discoverSeries(client, work, reload) } }
+            }.awaitAll()
         }
-        return if (failed) "部分 DLsite 作品资料读取失败" else null
+        return if (outcomes.any { !it }) "部分 DLsite 作品资料读取失败" else null
     }
 
     /** Records a series or a confirmed absence. A failed request can be retried. */
@@ -534,6 +587,51 @@ class MainViewModel internal constructor(
         }
     }
 
+    /** Looks up a visible ASMR18 card once per session, unless its request fails. */
+    internal suspend fun loadWorkReleaseDate(work: WorkSummary): String? {
+        if (work.releaseDate.isNotEmpty()) return work.releaseDate
+        if (work.ref.source != SourceId.ASMR18) return null
+        val key = work.ref.key
+        knownWorks[key]?.releaseDate?.takeIf(String::isNotEmpty)?.let { return it }
+        releaseDates.get(key)?.let { return it.value }
+        return releaseDateLookup.withLock {
+            releaseDates.get(key)?.let { return@withLock it.value }
+            val loaded = try {
+                withTimeoutOrNull(RELEASE_DATE_TIMEOUT_MS) { CachedReleaseDate(fetchWorkReleaseDate(work)) }
+            } catch (error: IOException) {
+                Log.w("MainViewModel", "DLsite release date lookup failed (${error.javaClass.simpleName})")
+                return@withLock null
+            }
+            currentCoroutineContext().ensureActive()
+            // The detail response can supply the date while the product request is in flight.
+            releaseDates.get(key)?.let { return@withLock it.value }
+            if (loaded == null) {
+                Log.w("MainViewModel", "DLsite release date lookup timed out")
+                return@withLock null
+            }
+            releaseDates.put(key, loaded)
+            loaded.value?.let { date ->
+                val dated = work.copy(releaseDate = date)
+                persistReleaseDate(dated)
+                val current = state.value
+                mutableState.value = current.copy(
+                    catalog = current.catalog.withKnownSeries(),
+                    search = current.search.copy(pages = current.search.pages.mapValues { it.value.withKnownSeries() }),
+                    detail = current.detail?.let { it.copy(summary = withKnownSeries(it.summary)) },
+                )
+            }
+            loaded.value
+        }
+    }
+
+    private fun persistReleaseDate(work: WorkSummary) {
+        try {
+            store.rememberReleaseDate(work)
+        } catch (error: IOException) {
+            Log.w("MainViewModel", "Could not save the published release date", error)
+        }
+    }
+
     /** Remember the series learned from the card's metadata after its popup closes. */
     internal fun applyCachedSeries(work: WorkSummary) {
         val series = metadataCache.get(work.ref.key)?.series ?: return
@@ -549,6 +647,7 @@ class MainViewModel internal constructor(
     }
     private fun open(ref: WorkRef, knownWork: WorkSummary? = null) {
         if (detailRef?.key == ref.key && (state.value.detailLoading || state.value.detail != null)) return
+        player.ensureConnected()
         detailJob?.cancel()
         detailRef = ref
         val requestRevision = revision(ref.source)
@@ -560,13 +659,17 @@ class MainViewModel internal constructor(
                 currentCoroutineContext().ensureActive()
                 if (revision(ref.source) != requestRevision) return@launch
                 check(received.summary.ref.source == ref.source) { "作品音源不匹配" }
-                val withCardMetadata = received.withKnownCardMetadata(knownWork)
+                val withCardMetadata = received.withKnownCardMetadata(withKnownSeries(knownWork ?: received.summary))
                 val summary = withCardMetadata.summary
                 val selected = knownWork?.takeIf { it.ref.key == summary.ref.key }
                 val series = knownWorks[summary.ref.key]?.series ?: selected?.series
                 val result = if (series != null && summary.series == null) {
                     withCardMetadata.copy(summary = summary.copy(facets = summary.facets + series))
                 } else withCardMetadata
+                if (result.summary.ref.source == SourceId.ASMR18 && result.summary.releaseDate.isNotEmpty()) {
+                    releaseDates.put(result.summary.ref.key, CachedReleaseDate(result.summary.releaseDate))
+                    persistReleaseDate(result.summary)
+                }
                 rememberWorks(listOf(result.summary))
                 if (!visible(result.summary)) {
                     mutableState.value = state.value.copy(detailLoading = false)
@@ -621,7 +724,8 @@ class MainViewModel internal constructor(
     fun restore(snapshot: PlaybackSnapshot) = restore(snapshot, null)
 
     private fun restore(snapshot: PlaybackSnapshot, retry: ManualPlaybackRetry?) {
-        if (!visible(snapshot.work) || state.value.restoring || !player.state.value.connected) return
+        if (!visible(snapshot.work) || state.value.restoring) return
+        player.ensureConnected()
         mutableState.value = state.value.copy(restoring = true)
         val requestRevision = revision(snapshot.work.ref.source)
         val client = sourceFor(snapshot.work.ref.source)

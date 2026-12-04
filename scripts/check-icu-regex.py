@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the repository's actual Kotlin Regex literals with the host ICU library.
+"""Compile the project's constant Kotlin Regex patterns with host ICU.
 
 Android uses ICU rather than the desktop JDK regex implementation. This check is
 offline and complements Android runtime tests; a missing ICU is an error, not a pass.
@@ -138,7 +138,7 @@ def tokens(source: str) -> list[Token]:
             if end < 0:
                 raise CheckError("unterminated Kotlin raw string")
             i = end + 3
-            result.append(Token("raw-string", source[start:i], start))
+            result.append(Token("string", source[start:i], start))
         elif source[i] in ('"', "'"):
             start = i
             quote = source[i]
@@ -167,6 +167,10 @@ def tokens(source: str) -> list[Token]:
 
 
 def decode_literal(raw: str) -> str:
+    """Decode a Kotlin string template, preserving raw-string backslashes."""
+    if raw.startswith('"""'):
+        return raw[3:-3]
+
     # Ordinary Kotlin string escapes match JSON except for escaped $ and '.
     # Preserve escaped dollars until interpolation has been expanded.
     converted = ['"']
@@ -194,11 +198,14 @@ def decode_literal(raw: str) -> str:
 def patterns(path: Path) -> list[tuple[int, str, int]]:
     source = path.read_text(encoding="utf-8")
     lexed = tokens(source)
-    constants = {}
+    constants: dict[str, str] = {}
     for i in range(len(lexed) - 4):
         if [token.value for token in lexed[i:i + 2]] == ["const", "val"]:
             name, equals, value = lexed[i + 2:i + 5]
             if equals.value == "=" and value.kind == "string":
+                # Do not compile just the literal prefix of an expression.
+                if i + 5 < len(lexed) and lexed[i + 5].value in ("+", ".", "["):
+                    continue
                 if name.value in constants:
                     raise CheckError(f"ambiguous same-file string constant {name.value}")
                 constants[name.value] = decode_literal(value.value)
@@ -239,8 +246,16 @@ def patterns(path: Path) -> list[tuple[int, str, int]]:
         if depth or not arguments:
             raise CheckError(f"line {line}: incomplete Regex constructor")
         first = 2 if len(arguments) >= 3 and arguments[0].value == "pattern" and arguments[1].value == "=" else 0
-        if arguments[first].kind != "string":
-            raise CheckError(f"line {line}: Regex pattern must be an ordinary quoted literal for this checker")
+        argument = arguments[first]
+        if argument.kind == "string":
+            template = decode_literal(argument.value)
+        elif argument.kind == "identifier" and argument.value in constants:
+            template = constants[argument.value]
+        else:
+            raise CheckError(
+                f"line {line}: Regex pattern must be a string literal "
+                "or a same-file const val initialized with one"
+            )
         following = arguments[first + 1:]
         if following and following[0].value != ",":
             raise CheckError(f"line {line}: unsupported Regex pattern concatenation")
@@ -253,7 +268,7 @@ def patterns(path: Path) -> list[tuple[int, str, int]]:
                 if name not in OPTIONS:
                     raise CheckError(f"line {line}: unknown RegexOption {name}")
                 flags |= OPTIONS[name]
-        pattern = expand(decode_literal(arguments[first].value)).replace(ESCAPED_DOLLAR, "$")
+        pattern = expand(template).replace(ESCAPED_DOLLAR, "$")
         result.append((line, pattern, flags))
     return result
 
@@ -291,8 +306,8 @@ def main() -> int:
                     failures += 1
                     print(f"{relative}:{line}: FAIL status={status} name={name} offset={offset}")
         if not total:
-            raise CheckError("no Kotlin Regex literals were checked")
-        print(f"Checked {total} Kotlin Regex literals; failures={failures}")
+            raise CheckError("no Kotlin Regex patterns were checked")
+        print(f"Checked {total} Kotlin Regex patterns; failures={failures}")
         return 1 if failures else 0
     except (CheckError, OSError, UnicodeError) as error:
         print(f"ERROR: {error}", file=sys.stderr)

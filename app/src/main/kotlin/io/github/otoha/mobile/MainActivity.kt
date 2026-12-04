@@ -141,6 +141,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import io.github.otoha.core.AudioTrack
 import io.github.otoha.core.AsmrOneClient
 import io.github.otoha.core.ContentRating
@@ -209,6 +210,7 @@ class MainActivity : ComponentActivity() {
 internal fun OtohaApp(vm: MainViewModel = viewModel()) {
     CompositionLocalProvider(
         LocalWorkMetadataLoader provides vm::loadWorkMetadata,
+        LocalWorkReleaseDateLoader provides vm::loadWorkReleaseDate,
         LocalWorkMetadataClosed provides vm::applyCachedSeries,
     ) {
         OtohaAppContent(vm)
@@ -221,8 +223,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val personal by vm.store.data.collectAsStateWithLifecycle()
     val incognito by vm.store.incognito.collectAsStateWithLifecycle()
-    val playback by vm.player.state.collectAsStateWithLifecycle()
-    val sleepTimer by vm.store.sleepTimer.collectAsStateWithLifecycle()
+    val playbackShell by vm.player.shellState.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     var linkOpen by rememberSaveable { mutableStateOf(false) }
@@ -238,8 +239,14 @@ private fun OtohaAppContent(vm: MainViewModel) {
         key(source, state.search.keyword, order, state.search.pages[source]?.page) { rememberLazyGridState() }
     }
     var favoriteOrder by rememberSaveable { mutableStateOf<ReleaseOrder?>(null) }
+    var playlistOrder by rememberSaveable { mutableStateOf<ReleaseOrder?>(null) }
     var recentOrder by rememberSaveable { mutableStateOf<ReleaseOrder?>(null) }
+    var librarySection by rememberSaveable { mutableStateOf(LibrarySection.FAVORITES) }
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var playlistTarget by remember { mutableStateOf<WorkSummary?>(null) }
+    val selectedPlaylist = personal.playlists.firstOrNull { it.id == selectedPlaylistId }
     val favoritesGridState = key(favoriteOrder) { rememberLazyGridState() }
+    val playlistGridState = key(selectedPlaylistId, playlistOrder) { rememberLazyGridState() }
     val recentGridState = key(recentOrder) { rememberLazyGridState() }
     val snackbar = remember { SnackbarHostState() }
     val detail = state.detail
@@ -248,30 +255,48 @@ private fun OtohaAppContent(vm: MainViewModel) {
     val listKey = when {
         inDetail -> "detail"
         searchOpen -> "search"
+        tab == 1 && librarySection == LibrarySection.PLAYLISTS -> "tab-1-playlists-${selectedPlaylist?.id.orEmpty()}"
         else -> "tab-$tab"
     }
     var closingDetail by remember { mutableStateOf<WorkDetail?>(null) }
     val isDetailDismissing = !inDetail && closingDetail != null
+    val inPlaylistDetail = tab == 1 && !inDetail && !searchOpen &&
+        librarySection == LibrarySection.PLAYLISTS && selectedPlaylist != null
     val navigateBack: () -> Unit = {
         if (inDetail) {
             closingDetail = detail
             vm.closeDetail()
         } else if (!isDetailDismissing) {
-            searchOpen = false
+            if (searchOpen) searchOpen = false
+            else if (inPlaylistDetail) selectedPlaylistId = null
         }
     }
     val isDiscoveryVisible = tab == 0 && !inDetail && !searchOpen
     val showRecommendations = isDiscoveryVisible && !incognito &&
         state.filters.isEmpty && state.category == "allages"
-    val active = playback.work?.takeIf(vm::visible)
-    val pageMotion = remember(inDetail, searchOpen, tab) { Animatable(0f) }
+    val active = playbackShell.work?.takeIf(vm::visible)
+    var hasRenderedInitialPage by remember { mutableStateOf(false) }
+    val pageMotion = remember(inDetail, searchOpen, tab) {
+        Animatable(if (hasRenderedInitialPage) 0f else 1f)
+    }
 
     LaunchedEffect(state.message) {
         state.message?.let { snackbar.showSnackbar(it); vm.message(null) }
     }
-    LaunchedEffect(pageMotion) { pageMotion.animateTo(1f, PageEntranceSpec) }
+    LaunchedEffect(pageMotion) {
+        if (hasRenderedInitialPage) {
+            pageMotion.animateTo(1f, PageEntranceSpec)
+        } else {
+            hasRenderedInitialPage = true
+        }
+    }
     LaunchedEffect(inDetail) {
         if (inDetail) closingDetail = null
+    }
+    LaunchedEffect(selectedPlaylistId, personal.playlists) {
+        if (selectedPlaylistId != null && personal.playlists.none { it.id == selectedPlaylistId }) {
+            selectedPlaylistId = null
+        }
     }
     if (showRecommendations) {
         DisposableEffect(vm) {
@@ -279,7 +304,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
             onDispose { vm.setRecommendationsVisible(false) }
         }
     }
-    BackHandler(inDetail || searchOpen || isDetailDismissing, onBack = navigateBack)
+    BackHandler(inDetail || searchOpen || isDetailDismissing || inPlaylistDetail, onBack = navigateBack)
 
     Scaffold(
         topBar = {
@@ -291,8 +316,10 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         searchOpen -> "全局搜索"
                         else -> "Otoha"
                     }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (!inDetail && !searchOpen) Text(if (incognito) "无痕聆听中" else "为安静的片刻", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!inDetail && !searchOpen && incognito) {
+                        Text("无痕聆听中", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }, navigationIcon = {
                 if (inDetail || searchOpen) {
@@ -305,7 +332,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                 }
             },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background))
-            if (!playback.connected && playback.error != null) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            if (!playbackShell.connected && playbackShell.error != null) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("播放器连接失败", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error)
@@ -323,8 +350,9 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     exit = ExitTransition.None,
                 ) {
                     if (active != null) {
+                        val miniPlayback by vm.player.state.collectAsStateWithLifecycle()
                         MiniPlayer(
-                            playback,
+                            miniPlayback,
                             onOpenDetail = { vm.open(active) },
                             onOpenPlayer = { playerOpen = true },
                             onToggle = vm.player::toggle,
@@ -368,8 +396,85 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
                                 recommendations = recommendations, onReleaseOrder = vm::selectReleaseOrder)
                         }
-                        tab == 1 -> LocalWorks("收藏", personal.favorites.filter(vm::visible).map(vm::withKnownSeries), "把喜欢的作品留在这里",
-                            favoritesGridState, vm::open, favoriteOrder, { favoriteOrder = it })
+                        tab == 1 -> {
+                            when {
+                                librarySection == LibrarySection.FAVORITES -> LocalWorks(
+                                    title = "收藏",
+                                    works = personal.favorites.filter(vm::visible).map(vm::withKnownSeries),
+                                    empty = "把喜欢的作品留在这里",
+                                    gridState = favoritesGridState,
+                                    onOpen = vm::open,
+                                    order = favoriteOrder,
+                                    onReleaseOrder = { favoriteOrder = it },
+                                    topBar = {
+                                        LibrarySectionHeader(
+                                            selected = LibrarySection.FAVORITES,
+                                            playlistCount = personal.playlists.size,
+                                            onSelect = {
+                                                librarySection = it
+                                                if (it == LibrarySection.FAVORITES) selectedPlaylistId = null
+                                            },
+                                        )
+                                    },
+                                )
+                                selectedPlaylist != null -> {
+                                    val visibleWorks = selectedPlaylist.works.filter(vm::visible).map(vm::withKnownSeries)
+                                    PlaylistDetailScreen(
+                                        playlist = selectedPlaylist,
+                                        visibleWorks = visibleWorks,
+                                        hiddenCount = selectedPlaylist.works.size - visibleWorks.size,
+                                        gridState = playlistGridState,
+                                        order = playlistOrder,
+                                        onReleaseOrder = { playlistOrder = it },
+                                        onBack = { selectedPlaylistId = null },
+                                        onOpenWork = vm::open,
+                                        onMoveWork = { workKey, delta ->
+                                            vm.store.moveWorkInPlaylist(selectedPlaylist.id, workKey, delta)
+                                        },
+                                        onRemoveWork = { workKey ->
+                                            vm.store.removeWorkFromPlaylist(selectedPlaylist.id, workKey)
+                                        },
+                                        onRenamePlaylist = { name ->
+                                            runCatching { vm.store.renamePlaylist(selectedPlaylist.id, name) }
+                                                .onFailure { vm.message(it.message ?: "重命名失败") }
+                                        },
+                                        onDeletePlaylist = {
+                                            vm.store.deletePlaylist(selectedPlaylist.id)
+                                            selectedPlaylistId = null
+                                            vm.message("已删除播放列表“${selectedPlaylist.name}”")
+                                        },
+                                        onDisplaySettings = { tab = 3 },
+                                        existingPlaylistNames = personal.playlists
+                                            .filterNot { it.id == selectedPlaylist.id }
+                                            .map { it.name },
+                                    )
+                                }
+                                else -> PlaylistsOverviewScreen(
+                                    playlists = personal.playlists,
+                                    showRestricted = personal.showRestricted,
+                                    visible = vm::visible,
+                                    withKnownSeries = vm::withKnownSeries,
+                                    onSelectPlaylist = { id ->
+                                        if (id.isEmpty()) librarySection = LibrarySection.FAVORITES
+                                        else selectedPlaylistId = id
+                                    },
+                                    onCreatePlaylist = { name ->
+                                        runCatching { vm.store.createPlaylist(name) }
+                                            .onSuccess { created -> selectedPlaylistId = created.id }
+                                            .onFailure { vm.message(it.message ?: "创建失败") }
+                                    },
+                                    onRenamePlaylist = { playlist, name ->
+                                        runCatching { vm.store.renamePlaylist(playlist.id, name) }
+                                            .onFailure { vm.message(it.message ?: "重命名失败") }
+                                    },
+                                    onDeletePlaylist = { playlist ->
+                                        vm.store.deletePlaylist(playlist.id)
+                                        vm.message("已删除播放列表“${playlist.name}”")
+                                    },
+                                    onDisplaySettings = { tab = 3 },
+                                )
+                            }
+                        }
                         tab == 2 -> LocalWorks("最近收听", personal.recent.filter(vm::visible).map(vm::withKnownSeries), "开始播放后会在这里留下记录",
                             recentGridState, vm::open, recentOrder, { recentOrder = it },
                             leading = {
@@ -399,7 +504,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                                 )
                                             }
                                             OtohaButton(
-                                                enabled = playback.connected && !state.restoring,
+                                                enabled = (playbackShell.connected || playbackShell.error == null) && !state.restoring,
                                                 onClick = { vm.restore(snapshot); playerOpen = true },
                                                 label = if (state.restoring) "正在刷新播放地址…" else "恢复播放",
                                             )
@@ -436,7 +541,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         DetailScreen(
                             displayedDetail,
                             favorite = personal.favorites.any { it.ref.key == displayedDetail.summary.ref.key },
-                            connected = playback.connected,
+                            connected = playbackShell.connected || playbackShell.error == null,
                             onFavorite = { vm.store.toggleFavorite(displayedDetail.summary) },
                             onFacet = {
                                 vm.selectDetailFacet(displayedDetail.summary, it)
@@ -444,6 +549,10 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 tab = 0
                             },
                             onPlay = { vm.play(displayedDetail, it); playerOpen = true },
+                            playlistCount = personal.playlists.count { playlist ->
+                                playlist.works.any { it.ref.key == displayedDetail.summary.ref.key }
+                            },
+                            onAddToPlaylist = { playlistTarget = displayedDetail.summary },
                         )
                     }
                 }
@@ -451,6 +560,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
         }
     }
     if (playerOpen && active != null) {
+        val sheetPlayback by vm.player.state.collectAsStateWithLifecycle()
+        val sleepTimer by vm.store.sleepTimer.collectAsStateWithLifecycle()
         ModalBottomSheet(
             onDismissRequest = { playerOpen = false },
             // Keep the sheet anchor stable as the queue and chapters expand.
@@ -458,7 +569,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             PlayerScreen(
-                state = playback,
+                state = sheetPlayback,
                 work = active,
                 player = vm.player,
                 incognito = incognito,
@@ -478,11 +589,28 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     searchOpen = false
                     tab = 0
                 },
+                playlistCount = personal.playlists.count { playlist ->
+                    playlist.works.any { it.ref.key == active.ref.key }
+                },
+                onAddToPlaylist = { playlistTarget = active },
                 modifier = Modifier.padding(horizontal = 24.dp),
             )
         }
     }
     if (linkOpen) LinkDialog(onDismiss = { linkOpen = false }, onOpen = { vm.openLink(it); linkOpen = false })
+    playlistTarget?.let { target ->
+        AddToPlaylistSheet(
+            work = target,
+            playlists = personal.playlists,
+            onTogglePlaylist = { playlistId -> vm.store.toggleWorkInPlaylist(playlistId, target) },
+            onCreatePlaylistWithWork = { name ->
+                runCatching { vm.store.createPlaylist(name, initialWork = target) }
+                    .onSuccess { created -> vm.message("已加入新列表“${created.name}”") }
+                    .onFailure { vm.message(it.message ?: "创建失败") }
+            },
+            onDismiss = { playlistTarget = null },
+        )
+    }
     state.facetPicker?.let { picker ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val scope = rememberCoroutineScope()
@@ -555,7 +683,7 @@ internal fun WorkDetailTransition(
 }
 
 @Composable
-private fun CatalogScreen(
+internal fun CatalogScreen(
     state: MainUi, gridState: LazyGridState, restricted: Boolean,
     onSource: (SourceId) -> Unit, onCategory: (String) -> Unit,
     onOpen: (WorkSummary) -> Unit,
@@ -564,17 +692,10 @@ private fun CatalogScreen(
     onDisplaySettings: () -> Unit,
     recommendations: List<WorkSummary>, onReleaseOrder: (ReleaseOrder?) -> Unit,
 ) {
-    val selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES && state.releaseOrder == null }
+    val selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }
     PagedWorkList(state.catalog, gridState, restricted, onPage, onDisplaySettings,
         if (state.filters.isEmpty) "音源暂未返回作品" else "音源没有返回符合当前条件的作品",
         state.source.other(), onSource, workItems = { workGridItems(it, onOpen, selectedSeries) }) {
-        fullWidthItem {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("发现好声音", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-                Text("按需浏览，选择喜欢的版本开始聆听。", style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.secondary)
-            }
-        }
         fullWidthItem {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -657,29 +778,32 @@ private fun CatalogScreen(
 @Composable
 internal fun RecommendationStrip(works: List<WorkSummary>, onOpen: (WorkSummary) -> Unit) {
     val typography = MaterialTheme.typography
+    val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     // A sample spanning the usual scripts accounts for fallback font metrics.
-    val titleHeight = textMeasurer.measure(
-        WORK_CARD_MEASUREMENT_TEXT,
-        style = typography.titleSmall,
-        maxLines = 1,
-    ).size.height
-    val metaHeight = textMeasurer.measure(
-        WORK_CARD_MEASUREMENT_TEXT,
-        style = typography.labelSmall,
-        maxLines = 1,
-    ).size.height
-    val actorHeight = textMeasurer.measure(
-        WORK_CARD_MEASUREMENT_TEXT,
-        style = typography.bodySmall,
-        maxLines = 1,
-    ).size.height
-    val textHeight = with(LocalDensity.current) {
-        (titleHeight + metaHeight * 2 + actorHeight).toDp()
+    val cardHeight = remember(typography.titleSmall, typography.labelSmall, typography.bodySmall, density) {
+        val titleHeight = textMeasurer.measure(
+            WORK_CARD_MEASUREMENT_TEXT,
+            style = typography.titleSmall,
+            maxLines = 1,
+        ).size.height
+        val metaHeight = textMeasurer.measure(
+            WORK_CARD_MEASUREMENT_TEXT,
+            style = typography.labelSmall,
+            maxLines = 1,
+        ).size.height
+        val actorHeight = textMeasurer.measure(
+            WORK_CARD_MEASUREMENT_TEXT,
+            style = typography.bodySmall,
+            maxLines = 1,
+        ).size.height
+        val textHeight = with(density) {
+            (titleHeight + metaHeight * 2 + actorHeight).toDp()
+        }
+        // Reserve space for the title, rating, credits, and cast on every card.
+        RecommendationCardWidth / WORK_COVER_ASPECT_RATIO +
+            textHeight + (WorkCardPadding + BadgeVerticalPadding) * 2 + WorkCardRowSpacing * 3
     }
-    // Reserve space for the title, rating, credits, and cast on every card.
-    val cardHeight = RecommendationCardWidth / WORK_COVER_ASPECT_RATIO +
-        textHeight + (WorkCardPadding + BadgeVerticalPadding) * 2 + WorkCardRowSpacing * 3
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             "猜你喜欢",
@@ -769,7 +893,7 @@ private fun PagedWorkList(
     otherSource: SourceId, onSource: (SourceId) -> Unit,
     workItems: LazyGridScope.(List<WorkSummary>) -> Unit, header: LazyGridScope.() -> Unit = {},
 ) {
-    val visibility = CatalogVisibility.from(catalog.works, restricted)
+    val visibility = remember(catalog.works, restricted) { CatalogVisibility.from(catalog.works, restricted) }
     var pageJumpOpen by remember(gridState) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         WorkGrid(gridState, Modifier.weight(1f)) {
@@ -911,6 +1035,7 @@ internal fun WorkCard(
     onClick: () -> Unit,
 ) {
     var showMetadata by remember(work.ref) { mutableStateOf(false) }
+    val releaseDate = rememberWorkReleaseDate(work)
     val press = rememberButtonPress()
     val shape = RoundedCornerShape(18.dp)
     Box(modifier.fillMaxWidth(), propagateMinConstraints = true) {
@@ -927,19 +1052,19 @@ internal fun WorkCard(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             shape = shape,
         ) {
-            WorkCardContent(work, showSource)
+            WorkCardContent(work, showSource, releaseDate)
         }
-        if (showMetadata) WorkMetadataBubble(work, onDismiss = { showMetadata = false })
+        if (showMetadata) WorkMetadataBubble(work, releaseDate, onDismiss = { showMetadata = false })
     }
 }
 
 @Composable
-private fun WorkCardContent(work: WorkSummary, showSource: Boolean) {
+private fun WorkCardContent(work: WorkSummary, showSource: Boolean, releaseDate: String) {
     Box(Modifier.fillMaxWidth().aspectRatio(WORK_COVER_ASPECT_RATIO)) {
         Cover(work, Modifier.fillMaxSize())
-        if (work.releaseDate.isNotBlank()) {
+        if (releaseDate.isNotBlank()) {
             PlayerBadge(
-                text = work.releaseDate,
+                text = releaseDate,
                 containerColor = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
                 contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                 modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
@@ -976,11 +1101,12 @@ private fun WorkCardContent(work: WorkSummary, showSource: Boolean) {
 
 /** Builds the artwork request with the headers required by the work's source. */
 @Composable
-internal fun rememberCoverRequest(work: WorkSummary): ImageRequest {
+internal fun rememberCoverRequest(work: WorkSummary, exactSize: Boolean = false): ImageRequest {
     val context = LocalContext.current
-    return remember(context, work.ref.source, work.coverUrl) {
+    return remember(context, work.ref.source, work.coverUrl, exactSize) {
         ImageRequest.Builder(context)
             .data(work.coverUrl)
+            .precision(if (exactSize) Precision.EXACT else Precision.INEXACT)
             .apply { work.ref.source.requestHeaders().forEach { (name, value) -> addHeader(name, value) } }
             .build()
     }
@@ -1034,10 +1160,20 @@ internal fun WorkCoverHeader(work: WorkSummary, content: @Composable ColumnScope
 }
 
 @Composable
-internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Boolean,
-    onFavorite: () -> Unit, onFacet: (FacetValue) -> Unit, onPlay: (AudioTrack) -> Unit) {
-    val tracksByDirectory = detail.tracks.groupBy { it.directory }
-    val hasSingleChapterQueue = tracksByDirectory.size == 1 && detail.tracks.all { it.clipStartMs != null }
+internal fun DetailScreen(
+    detail: WorkDetail,
+    favorite: Boolean,
+    connected: Boolean,
+    onFavorite: () -> Unit,
+    onFacet: (FacetValue) -> Unit,
+    onPlay: (AudioTrack) -> Unit,
+    playlistCount: Int = 0,
+    onAddToPlaylist: (() -> Unit)? = null,
+) {
+    val tracksByDirectory = remember(detail.tracks) { detail.tracks.groupBy { it.directory } }
+    val hasSingleChapterQueue = remember(tracksByDirectory, detail.tracks) {
+        tracksByDirectory.size == 1 && detail.tracks.all { it.clipStartMs != null }
+    }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             WorkCoverHeader(detail.summary) {
@@ -1049,13 +1185,27 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
                     fontWeight = FontWeight.SemiBold,
                 )
                 WorkRatingBadge(detail.summary.rating)
+                val releaseDate = rememberWorkReleaseDate(detail.summary)
+                if (releaseDate.isNotBlank()) {
+                    Text("发售日 $releaseDate", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary)
+                }
                 val circle = detail.summary.facets.firstOrNull { it.kind == FacetKind.CIRCLE }
                 if (circle != null) {
                     WorkFacetChip(label = circle.name, onClick = { onFacet(circle) })
                 } else if (detail.summary.circle.isNotBlank()) {
                     WorkFacetChip(label = detail.summary.circle)
                 }
-                OtohaOutlinedButton(onClick = onFavorite, label = if (favorite) "♥ 已收藏" else "♡ 收藏")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OtohaOutlinedButton(onClick = onFavorite, label = if (favorite) "♥ 已收藏" else "♡ 收藏")
+                    if (onAddToPlaylist != null) {
+                        val playlistLabel = if (playlistCount > 0) "☷ 已入 $playlistCount 个列表" else "+ 加入列表"
+                        OtohaOutlinedButton(onClick = onAddToPlaylist, label = playlistLabel)
+                    }
+                }
                 DlsiteProductButton(detail.summary)
             }
         }
@@ -1074,10 +1224,11 @@ internal fun DetailScreen(detail: WorkDetail, favorite: Boolean, connected: Bool
         }
         item {
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Text(if (hasSingleChapterQueue) "章节曲目" else "选择版本与曲目", style = MaterialTheme.typography.titleMedium)
-            Text(if (hasSingleChapterQueue) "从所选章节开始顺序播放" else "每次只播放所选版本中的曲目",
-                Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary)
+            if (hasSingleChapterQueue) {
+                Text("章节曲目", style = MaterialTheme.typography.titleMedium)
+                Text("从所选章节开始顺序播放", Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+            }
         }
         tracksByDirectory.forEach { (directory, tracks) ->
             val firstTrack = tracks.first()
@@ -1221,9 +1372,11 @@ private fun rememberLocalDate(): LocalDate {
 internal fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
     gridState: LazyGridState, onOpen: (WorkSummary) -> Unit,
     order: ReleaseOrder?, onReleaseOrder: (ReleaseOrder?) -> Unit,
+    topBar: (@Composable () -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null) {
     val orderedWorks = remember(works, order) { works.sortedByReleaseDate(order) }
     WorkGrid(gridState) {
+        if (topBar != null) fullWidthItem { topBar() }
         fullWidthItem {
             WorkListHeading(title, order, onReleaseOrder,
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold))
@@ -1238,7 +1391,7 @@ internal fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
 
 /** Shows the active order alongside the list it controls. */
 @Composable
-private fun WorkListHeading(
+internal fun WorkListHeading(
     title: String, order: ReleaseOrder?, onReleaseOrder: ((ReleaseOrder?) -> Unit)?,
     modifier: Modifier = Modifier, style: TextStyle = MaterialTheme.typography.titleMedium,
 ) {
@@ -1304,7 +1457,7 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
             }
         }
         HorizontalDivider()
-        SettingSwitch("显示受限和未分级作品", "同时作用于浏览、推荐、收藏、最近收听与恢复入口", restricted, onRestricted)
+        SettingSwitch("显示受限和未分级作品", "同时作用于浏览、推荐、收藏、播放列表、最近收听与恢复入口", restricted, onRestricted)
         HorizontalDivider()
         SettingSwitch(
             "无痕聆听",
@@ -1343,7 +1496,7 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("个人数据", style = MaterialTheme.typography.titleMedium)
             Text(
-                "收藏、最近收听、累计收听时长、续播位置和点过的标签仅保存在本机。推荐时会向音源查询匹配的标签。",
+                "收藏、播放列表、最近收听、累计收听时长、续播位置和点过的标签仅保存在本机。推荐时会向音源查询匹配的标签。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.secondary,
             )
@@ -1375,7 +1528,7 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
             color = MaterialTheme.colorScheme.secondary)
     }
     if (clearOpen) AlertDialog(onDismissRequest = { clearOpen = false }, title = { Text("清除收听记录？") },
-        text = { Text("最近收听、续播位置、每日作品明细和点过的标签会被清除，每日和累计时长也会归零。收藏会保留。") },
+        text = { Text("最近收听、续播位置、每日作品明细和点过的标签会被清除，每日和累计时长也会归零。收藏与播放列表会保留。") },
         confirmButton = { OtohaTextButton(onClick = { onClear(); clearOpen = false }, label = "清除") },
         dismissButton = { OtohaTextButton(onClick = { clearOpen = false }, label = "取消") })
 }
@@ -1444,6 +1597,8 @@ internal fun PlayerScreen(
     onOpenDetail: () -> Unit,
     onFacet: (FacetValue) -> Unit,
     modifier: Modifier = Modifier,
+    playlistCount: Int = 0,
+    onAddToPlaylist: (() -> Unit)? = null,
 ) {
     var dragging by remember(work.ref, state.track?.id) { mutableStateOf(false) }
     var slider by remember(work.ref, state.track?.id) { mutableFloatStateOf(0f) }
@@ -1464,6 +1619,12 @@ internal fun PlayerScreen(
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             OtohaTextButton(onClick = onFavorite, label = if (favorite) "♥ 已收藏" else "♡ 收藏")
+            if (onAddToPlaylist != null) {
+                OtohaTextButton(
+                    onClick = onAddToPlaylist,
+                    label = if (playlistCount > 0) "☷ 列表($playlistCount)" else "+ 列表",
+                )
+            }
             OtohaTextButton(onClick = onOpenDetail, label = "作品详情 ›")
         }
         Column(
@@ -1979,7 +2140,7 @@ private fun Loading(label: String) {
 }
 
 @Composable
-private fun EmptyState(text: String) {
+internal fun EmptyState(text: String) {
     Text(text, Modifier.fillMaxWidth().padding(vertical = 36.dp), style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.secondary)
 }

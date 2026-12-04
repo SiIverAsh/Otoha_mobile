@@ -10,6 +10,7 @@ import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.Executor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -28,6 +29,7 @@ class AppStoreListeningTimeTest {
     private var nowMs = 0L
     private var wallStartMs = Instant.parse("2026-03-31T15:59:59Z").toEpochMilli()
     private var zone = ZoneId.of("Asia/Shanghai")
+    private val writes = ArrayDeque<Runnable>()
     private val snapshot = PlaybackSnapshot(
         WorkSummary(WorkRef(SourceId.ASMR_ONE, "123"), "Album"),
         listOf(AudioTrack("track", "Track", "https://example.org/track.mp3")),
@@ -39,7 +41,71 @@ class AppStoreListeningTimeTest {
         val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
             override fun getFilesDir(): File = temporary.root
         }
-        return AppStore(context, elapsedRealtime = { nowMs }, currentTimeMillis = { wallStartMs + nowMs }, zoneId = { zone })
+        return AppStore(
+            context,
+            elapsedRealtime = { nowMs },
+            currentTimeMillis = { wallStartMs + nowMs },
+            zoneId = { zone },
+            checkpointExecutor = Executor { writes.addLast(it) },
+        )
+    }
+
+    private fun runPendingWrites() {
+        while (writes.isNotEmpty()) writes.removeFirst().run()
+    }
+
+    @Test fun `queued writes cannot restore playback after history was cleared`() {
+        val store = openStore()
+        val token = store.beginPlayback()
+        store.savePlayback(snapshot, token, isPlaying = true, async = true)
+        store.clearHistory()
+        nowMs = 5_000L
+        runPendingWrites()
+        store.savePlayback(snapshot, token, isPlaying = false)
+        val saved = openStore().data.value
+        assertNull(saved.snapshot)
+        assertTrue(saved.recent.isEmpty())
+        assertEquals(0L, saved.listeningTimeMs)
+    }
+
+    @Test fun `queued playback stops accruing time at the incognito boundary`() {
+        val store = openStore()
+        val token = store.beginPlayback()
+        store.savePlayback(snapshot, token, isPlaying = true, async = true)
+        nowMs = 300L
+        store.setIncognito(true)
+        nowMs = 2_000L
+        runPendingWrites()
+        nowMs = 5_000L
+        store.savePlayback(snapshot.copy(positionMs = 5_000L), token, isPlaying = false)
+        val saved = openStore().data.value
+        assertEquals(300L, saved.listeningTimeMs)
+        assertEquals(snapshot, saved.snapshot)
+    }
+
+    @Test fun `a newer synchronous checkpoint retains its position and event time`() {
+        val store = openStore()
+        val token = store.beginPlayback()
+        val last = snapshot.copy(positionMs = 375L)
+        store.savePlayback(snapshot, token, isPlaying = true, async = true)
+        nowMs = 375L
+        store.savePlayback(last, token, isPlaying = false)
+        nowMs = 3_000L
+        runPendingWrites()
+        val saved = openStore().data.value
+        assertEquals(last, saved.snapshot)
+        assertEquals(375L, saved.listeningTimeMs)
+    }
+
+    @Test fun `delayed asynchronous checkpoints count only time between player events`() {
+        val store = openStore()
+        val token = store.beginPlayback()
+        store.savePlayback(snapshot, token, isPlaying = true, async = true)
+        nowMs = 750L
+        store.savePlayback(snapshot.copy(positionMs = 750L), token, isPlaying = false, async = true)
+        nowMs = 8_000L
+        runPendingWrites()
+        assertEquals(750L, openStore().data.value.listeningTimeMs)
     }
 
     @Test fun `seeks speed changes and repeated checkpoints count only real playing time`() {

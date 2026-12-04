@@ -12,6 +12,7 @@ import io.github.otoha.core.CatalogPage
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceId
@@ -24,7 +25,10 @@ import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -46,13 +50,89 @@ class MainViewModelSourceTest {
     private val eighteen = TestSource(SourceId.ASMR18, "allages/rj123456", "https://eighteen.test/audio.m3u8")
     private val modelStore = ViewModelStore()
     private var fetchMetadata: suspend (WorkSummary) -> WorkMetadata? = { error("Unexpected card lookup") }
+    private var fetchReleaseDate: suspend (WorkSummary) -> String? = { error("Unexpected release date lookup") }
     private val viewModel by lazy {
         val application = checkNotNull(RuntimeEnvironment.getApplication() as? OtohaApplication)
         val sources = listOf(one, eighteen).associateBy { it.source }
         val factory = viewModelFactory {
-            initializer { MainViewModel(application, sources::getValue, Dispatchers.Unconfined, fetchMetadata) }
+            initializer {
+                MainViewModel(application, sources::getValue, Dispatchers.Unconfined, fetchMetadata,
+                    fetchWorkReleaseDate = fetchReleaseDate)
+            }
         }
         ViewModelProvider.create(modelStore, factory)[MainViewModel::class]
+    }
+
+    @Test
+    fun releaseDateLookupIsOnDemandAndReusesOneRequestForTwoCards() = runBlocking {
+        val requested = mutableListOf<WorkRef>()
+        val date = CompletableDeferred<String>()
+        fetchReleaseDate = { work ->
+            requested += work.ref
+            date.await()
+        }
+        viewModel.selectSource(SourceId.ASMR18)
+        assertTrue(requested.isEmpty())
+        assertNull(viewModel.loadWorkReleaseDate(one.work))
+        assertEquals("2025-12-01", viewModel.loadWorkReleaseDate(eighteen.work.copy(releaseDate = "2025-12-01")))
+        assertTrue(requested.isEmpty())
+
+        val first = async(start = CoroutineStart.UNDISPATCHED) { viewModel.loadWorkReleaseDate(eighteen.work) }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { viewModel.loadWorkReleaseDate(eighteen.work) }
+        assertEquals(listOf(eighteen.work.ref), requested)
+        date.complete("2025-12-02")
+
+        assertEquals("2025-12-02", first.await())
+        assertEquals("2025-12-02", second.await())
+        assertEquals(listOf(eighteen.work.ref), requested)
+        assertTrue(eighteen.detailRequests.isEmpty())
+    }
+
+    @Test
+    fun releaseDateRetriesTransportFailuresAndCachesAPublishedRecordWithoutADate() = runBlocking {
+        var attempts = 0
+        fetchReleaseDate = {
+            if (++attempts == 1) throw IOException("offline")
+            null
+        }
+
+        repeat(3) { assertNull(viewModel.loadWorkReleaseDate(eighteen.work)) }
+
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun releaseDateFromDetailCanBeUsedWhenReturningToTheCard() = runBlocking {
+        eighteen.loadDetail = { eighteen.detail.copy(summary = eighteen.work.copy(releaseDate = "2025-12-03")) }
+
+        viewModel.open(eighteen.work)
+
+        assertEquals("2025-12-03", viewModel.loadWorkReleaseDate(eighteen.work))
+    }
+
+    @Test
+    fun publishedDateUpdatesSavedAndOpenWorksWithoutChangingLibraryOrder() = runBlocking {
+        val published = "2024-02-29"
+        fetchReleaseDate = { published }
+        val store = viewModel.store
+        val member = eighteen.work.copy(facets = listOf(eighteen.tag))
+        val other = one.work.copy(releaseDate = "2025-01-01")
+        store.toggleFavorite(member)
+        store.toggleFavorite(other)
+        val snapshot = PlaybackSnapshot(member, eighteen.detail.tracks, 0, 0L)
+        val token = store.beginPlayback()
+        store.savePlayback(snapshot, token, isPlaying = false)
+        viewModel.open(member)
+
+        assertEquals(published, viewModel.loadWorkReleaseDate(member))
+        val saved = store.data.value
+        assertEquals(listOf(other, member.copy(releaseDate = published)), saved.favorites)
+        assertEquals(member.ref, saved.favorites.sortedByReleaseDate(ReleaseOrder.ASCENDING).first().ref)
+        assertEquals(published, saved.recent.single().releaseDate)
+        assertEquals(published, saved.snapshot?.work?.releaseDate)
+        assertEquals(published, viewModel.state.value.detail?.summary?.releaseDate)
+        store.savePlayback(snapshot, token, isPlaying = false)
+        assertEquals(published, store.data.value.recent.single().releaseDate)
     }
 
     @After
@@ -132,6 +212,22 @@ class MainViewModelSourceTest {
         viewModel.closeFacetPicker()
         viewModel.openFacetPicker(one.source, FacetKind.SERIES)
         assertEquals(listOf(one.work.ref, standalone.ref), requests)
+    }
+
+    @Test
+    fun seriesPickerIncludesTheCurrentPageAfterOtherWorksEvictItFromTheCache() {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        val member = one.work.copy(facets = listOf(series))
+        one.pageWorks = listOf(member)
+        assertEquals(listOf(member), viewModel.state.value.catalog.works)
+
+        one.pageWorks = List(601) { index ->
+            one.work.copy(ref = one.work.ref.copy(id = "search-$index"))
+        }
+        viewModel.search("other works")
+        viewModel.openFacetPicker(one.source, FacetKind.SERIES)
+
+        assertEquals(listOf(series), viewModel.state.value.facetPicker?.options)
     }
 
     @Test

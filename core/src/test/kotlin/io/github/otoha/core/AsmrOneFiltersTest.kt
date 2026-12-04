@@ -160,6 +160,20 @@ class AsmrOneFiltersTest {
         assertTrue(page.hasMore)
     }
 
+    @Test fun aPublishedFinalSeriesPageCanHaveNoMatchingAudioWorks() = runBlocking {
+        val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
+        val tag = value(FacetKind.TAG, "5", "Selected")
+        val client = seriesClient(
+            { _, _, _ -> DlsiteSeriesPage(listOf("RJ000001", "RJ000002"), false) },
+            { number ->
+                if (number == "RJ000001") throw SourceException("missing", 404)
+                """{"id":2,"title":"Different tag"}"""
+            },
+        )
+        val result = client.filteredBrowse(2, filters = BrowseFilters(listOf(series, tag)))
+        assertEquals(CatalogPage(emptyList(), 2, false), result)
+    }
+
     @Test fun failedOrMismatchedMemberResponsesAreNotReportedAsAnEmptyAlbum() = runBlocking {
         val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
         val members = DlsiteSeriesPage(listOf("RJ000001"), false)

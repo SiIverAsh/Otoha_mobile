@@ -37,7 +37,7 @@ internal val LocalWorkMetadataClosed = staticCompositionLocalOf<(WorkSummary) ->
 
 /** Shows known catalog fields immediately and loads the pressed edition's credits on demand. */
 @Composable
-internal fun WorkMetadataBubble(work: WorkSummary, onDismiss: () -> Unit) {
+internal fun WorkMetadataBubble(work: WorkSummary, releaseDate: String, onDismiss: () -> Unit) {
     val loadMetadata = LocalWorkMetadataLoader.current
     val onClosed = LocalWorkMetadataClosed.current
     DisposableEffect(work.ref) { onDispose { onClosed(work) } }
@@ -82,7 +82,7 @@ internal fun WorkMetadataBubble(work: WorkSummary, onDismiss: () -> Unit) {
             MetadataField("社团", metadata?.circle.orEmpty().ifBlank { work.circle })
             MetadataField("系列", (work.series ?: metadata?.series)?.name.orEmpty())
             MetadataField("声优", actors.joinToString(" / "))
-            MetadataField("发售日", metadata?.releaseDate.orEmpty().ifBlank { work.releaseDate })
+            MetadataField("发售日", metadata?.releaseDate.orEmpty().ifBlank { releaseDate })
             MetadataField("内容分级", PlayerInfo.ratingLabel(work.rating).orEmpty())
             MetadataField("标签", tags.joinToString(" · "))
             OtohaTextButton(onClick = onDismiss, label = "关闭", modifier = Modifier.align(Alignment.End))

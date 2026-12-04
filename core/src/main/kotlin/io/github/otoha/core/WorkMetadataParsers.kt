@@ -39,6 +39,25 @@ private data class DlsiteProduct(
     val genres: List<NamedCredit> = emptyList(),
 )
 
+@Serializable
+private data class DlsiteReleaseDate(
+    val workno: String,
+    @SerialName("regist_date") val value: String? = null,
+)
+
+/** Reads an edition's release date independently of its optional credits. */
+internal fun parseDlsiteProductReleaseDate(body: String, workNumber: String): String? {
+    val products = try {
+        productJson.decodeFromString<List<DlsiteReleaseDate>>(body)
+    } catch (error: SerializationException) {
+        throw SourceException("无法解析 DLsite 发售日，请稍后重试").apply { initCause(error) }
+    }
+    if (products.isEmpty()) return null
+    val product = products.firstOrNull { it.workno.equals(workNumber, ignoreCase = true) }
+        ?: throw SourceException("DLsite 返回的作品编号与 $workNumber 不一致")
+    return product.value?.substringBefore(' ')?.let(::parseReleaseDate)?.takeIf(String::isNotEmpty)
+}
+
 private fun List<NamedCredit>.names(): List<String> =
     map { it.name.trim() }.filter(String::isNotEmpty).distinct()
 

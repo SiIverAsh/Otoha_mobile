@@ -27,9 +27,28 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 internal fun AppUpdateSettings() {
     val context = LocalContext.current
     val application = context.applicationContext
-    val installer = remember(application) { UpdateInstaller(application) }
+    val sharedHttp = (application as? OtohaApplication)?.httpClient
+    val installer = remember(application, sharedHttp) {
+        if (sharedHttp != null) {
+            UpdateInstaller(
+                application,
+                sharedHttp.newBuilder()
+                    .followSslRedirects(false)
+                    .callTimeout(10, java.util.concurrent.TimeUnit.MINUTES)
+                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .build(),
+            )
+        } else {
+            UpdateInstaller(application)
+        }
+    }
     val model = viewModel {
-        AppUpdateViewModel(BuildConfig.VERSION_NAME, UpdateReleaseClient()::check, installer::download)
+        val releaseClient = if (sharedHttp != null) {
+            UpdateReleaseClient(sharedHttp.newBuilder().callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build())
+        } else {
+            UpdateReleaseClient()
+        }
+        AppUpdateViewModel(BuildConfig.VERSION_NAME, releaseClient::check, installer::download)
     }
     val state by model.state.collectAsStateWithLifecycle()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()

@@ -15,8 +15,10 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import io.github.otoha.core.BrowseFilters
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
@@ -38,6 +40,54 @@ class WorkSeriesAlbumTest {
     private val first = WorkSummary(WorkRef(series.source, "1"), "雨音", facets = listOf(series))
     private val second = first.copy(ref = WorkRef(series.source, "2"), title = "雨上がり")
     private val single = WorkSummary(WorkRef(series.source, "3"), "朝の散歩")
+
+    @Test
+    @Config(qualifiers = "w360dp-h1400dp")
+    fun discoveryKeepsTheSelectedAlbumAndItsMemberOrderWhenSortingByReleaseDate() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val older = first.copy(releaseDate = "2024-01-01")
+        val newer = second.copy(releaseDate = "2025-01-01")
+        var catalog by mutableStateOf(MainUi(
+            filters = BrowseFilters(listOf(series)),
+            catalog = CatalogUi(works = listOf(older, newer), page = 1),
+            asmrOneReleaseOrder = ReleaseOrder.ASCENDING,
+        ))
+        var root: RootForTest? = null
+        try {
+            ComposeTestFrames(controller.get()) {
+                val view = LocalView.current
+                SideEffect { root = view as? RootForTest }
+                MaterialTheme {
+                    CatalogScreen(
+                        state = catalog, gridState = rememberLazyGridState(), restricted = true,
+                        onSource = {}, onCategory = {}, onOpen = {}, onPage = {}, onPickFacet = {},
+                        onRemoveFacet = {}, onClearFacets = {}, onDisplaySettings = {},
+                        recommendations = emptyList(), onReleaseOrder = {},
+                    )
+                }
+            }.use { frames ->
+                frames.advance(24)
+                val grid = checkNotNull(root)
+                fun assertAlbumOrder(left: WorkSummary, right: WorkSummary) {
+                    assertTrue(grid.node(series.name).hasText("本页 2 部 · ASMR.one"))
+                    assertTrue(grid.node(left.title).boundsInRoot.left < grid.node(right.title).boundsInRoot.left)
+                }
+                assertAlbumOrder(older, newer)
+                catalog = catalog.copy(
+                    catalog = catalog.catalog.copy(works = listOf(newer, older)),
+                    asmrOneReleaseOrder = ReleaseOrder.DESCENDING,
+                )
+                frames.advance(24)
+                assertAlbumOrder(newer, older)
+                catalog = catalog.copy(filters = BrowseFilters())
+                frames.advance(24)
+                assertFalse(grid.nodes().any { it.hasText(series.name) })
+                assertTrue(grid.node(newer.title).boundsInRoot.left < grid.node(older.title).boundsInRoot.left)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
 
     @Test
     fun selectedAlbumSpansBothColumnsAndKeepsItsExpansionWhenReturningFromDetail() {

@@ -104,6 +104,8 @@ class WorkMetadataBubbleTest {
     fun failedLookupCanRetryAndChangingWorkDismissesTheOldBubble() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val firstWork = WorkSummary(WorkRef(SourceId.ASMR_ONE, "123456"), "雨音")
+        val releaseDate = "2024-12-10"
+        val loadDate: suspend (WorkSummary) -> String? = { releaseDate }
         var work by mutableStateOf(firstWork)
         var requests = 0
         val load: suspend (WorkSummary) -> WorkMetadataResult = {
@@ -119,7 +121,7 @@ class WorkMetadataBubbleTest {
             ComposeTestFrames(controller.get()) {
                 val view = LocalView.current
                 SideEffect { composeRoot = view as? RootForTest }
-                CompositionLocalProvider(LocalWorkMetadataLoader provides load) {
+                CompositionLocalProvider(LocalWorkMetadataLoader provides load, LocalWorkReleaseDateLoader provides loadDate) {
                     MaterialTheme { WorkCard(work) {} }
                 }
             }.use { frames ->
@@ -136,12 +138,13 @@ class WorkMetadataBubbleTest {
                 assertEquals(2, requests)
                 assertTrue(popupHas("未标注"))
 
-                work = WorkSummary(WorkRef(SourceId.ASMR18, "other"), "波音")
+                work = WorkSummary(WorkRef(SourceId.ASMR18, "allages/rj234567"), "波音")
                 frames.advance(24)
                 assertTrue(popupNodes().isEmpty())
                 assertEquals(2, requests)
                 longClick()
                 assertTrue(popupHas("暂无商品资料"))
+                assertTrue(popupHas(releaseDate))
                 assertFalse(popupHas("未标注"))
                 assertFalse(popupHas("重试"))
             }

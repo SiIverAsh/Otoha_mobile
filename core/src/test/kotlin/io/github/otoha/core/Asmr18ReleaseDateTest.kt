@@ -1,15 +1,66 @@
 package io.github.otoha.core
 
 import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class Asmr18ReleaseDateTest {
+    private val oldFavorite = WorkSummary(
+        ref = WorkRef(SourceId.ASMR18, "allages/rj01752865"),
+        title = "Work",
+        rating = ContentRating.GENERAL,
+    )
+
+    @Test
+    fun oldFavoriteGetsItsOwnEditionDateWithoutRequiringCredits() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val http = respondWith(requests) {
+            """[
+                {"workno":"RJ123456","regist_date":"2024-01-30 00:00:00"},
+                {"workno":"RJ01752865","regist_date":"2024-02-29 00:00:00","creaters":[],"genres":{}}
+            ]"""
+        }
+
+        assertEquals("2024-02-29", http.getAsmr18ReleaseDate(oldFavorite))
+        assertEquals(
+            listOf("https://www.dlsite.com/home/api/=/product.json?workno=RJ01752865&locale=ja_JP"),
+            requests.toList(),
+        )
+    }
+
+    @Test
+    fun foreignSourcesAndMismatchedOrInvalidNumbersNeverRequestDlsite() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val http = respondWith(requests) { error("Unexpected product request") }
+
+        assertNull(http.getAsmr18ReleaseDate(oldFavorite.copy(ref = WorkRef(SourceId.ASMR_ONE, "RJ01752865"))))
+        assertNull(http.getAsmr18ReleaseDate(oldFavorite.copy(ref = WorkRef(SourceId.ASMR18, "allages/rj1234"))))
+        assertNull(http.getAsmr18ReleaseDate(oldFavorite.copy(workNumber = "RJ123456")))
+        assertEquals(emptyList(), requests.toList())
+    }
+
+    @Test
+    fun missingDatesAreDifferentFromLookupFailures() = runBlocking {
+        assertNull(respondWith { "[]" }.getAsmr18ReleaseDate(oldFavorite))
+        assertNull(respondWith { """[{"workno":"RJ01752865","regist_date":null}]""" }
+            .getAsmr18ReleaseDate(oldFavorite))
+        assertNull(respondWith { """[{"workno":"RJ01752865","regist_date":"2025-02-29"}]""" }
+            .getAsmr18ReleaseDate(oldFavorite))
+        assertNull(respondWith(code = 404) { "Missing" }.getAsmr18ReleaseDate(oldFavorite))
+        assertNull(respondWith(code = 410) { "Removed" }.getAsmr18ReleaseDate(oldFavorite))
+        val wrongEdition = respondWith { """[{"workno":"RJ123456","regist_date":"2024-02-29"}]""" }
+        assertFailsWith<SourceException> { wrongEdition.getAsmr18ReleaseDate(oldFavorite) }
+        val unavailable = respondWith(code = 503) { "Unavailable" }
+        assertEquals(503, assertFailsWith<SourceException> { unavailable.getAsmr18ReleaseDate(oldFavorite) }.status)
+    }
+
     @Test
     fun existingDlsiteLookupProvidesTheReleaseDateWithoutTimedTracks() = runBlocking {
         val requests = ConcurrentLinkedQueue<String>()
@@ -52,7 +103,17 @@ class Asmr18ReleaseDateTest {
             <table><tr><th>販売日</th><td>2024-02-29</td></tr></table>
         """.trimIndent()
 
-        assertEquals("", DlsiteTrackListParser.parseWorkPage(html).releaseDate)
+        assertEquals("", DlsiteTrackListParser.parseWorkPage(html, "RJ01175528").releaseDate)
+    }
+
+    @Test
+    fun productPageForAnotherEditionDoesNotSupplyTheReleaseDate() {
+        val html = """
+            <link rel="canonical" href="https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html">
+            <table id="work_outline"><tr><th>販売日</th><td>2024年2月29日</td></tr></table>
+        """.trimIndent()
+
+        assertEquals("", DlsiteTrackListParser.parseWorkPage(html, "RJ01175528").releaseDate)
     }
 
     @Test
@@ -71,6 +132,21 @@ class Asmr18ReleaseDateTest {
 
         assertEquals("", archive.works.single().releaseDate)
         assertEquals("", search.works.single().releaseDate)
+    }
+
+    private fun respondWith(
+        requests: ConcurrentLinkedQueue<String> = ConcurrentLinkedQueue(),
+        code: Int = 200,
+        body: (String) -> String,
+    ): SourceHttp {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url.toString()
+            requests += url
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code)
+                .message("Test response").body(body(url).toResponseBody()).build()
+        }.build()
+        return SourceHttp(client)
     }
 
     private companion object {

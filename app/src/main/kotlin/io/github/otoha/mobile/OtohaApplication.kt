@@ -2,6 +2,10 @@ package io.github.otoha.mobile
 
 import android.app.Application
 import android.content.Context
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import io.github.otoha.core.Asmr18Client
 import io.github.otoha.core.AsmrOneClient
 import io.github.otoha.core.SourceClient
@@ -9,6 +13,12 @@ import io.github.otoha.core.SourceHttp
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkMetadata
 import io.github.otoha.core.WorkSummary
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 /** Gets the process owner shared by the playback service and its UI connection. */
 internal val Context.otohaApplication: OtohaApplication
@@ -16,21 +26,57 @@ internal val Context.otohaApplication: OtohaApplication
         "Playback requires OtohaApplication as the application context"
     }
 
-class OtohaApplication : Application() {
+class OtohaApplication : Application(), ImageLoaderFactory {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val httpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
+            .build()
+    }
     val store by lazy { AppStore(this) }
     internal val audioMeter = PlaybackAudioMeter()
     internal val crashReports by lazy { CrashReports(this) }
-    private val http by lazy { SourceHttp() }
+    internal val http by lazy { SourceHttp(httpClient) }
     private val defaultAsmrOne by lazy { AsmrOneClient(http) }
     private val asmr18 by lazy { Asmr18Client(http) }
 
     override fun onCreate() {
         super.onCreate()
         crashReports.install()
+        // Prewarm persisted preferences and crash state off the main thread before MainActivity.onCreate.
+        appScope.launch {
+            crashReports.prewarm()
+            store.data.value
+        }
     }
+
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient {
+            httpClient.newBuilder()
+                .callTimeout(25, TimeUnit.SECONDS)
+                .build()
+        }
+        .memoryCache {
+            MemoryCache.Builder(this)
+                .maxSizePercent(0.20)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("image_cache"))
+                .maxSizeBytes(128L * 1024 * 1024)
+                .build()
+        }
+        .crossfade(120)
+        .allowRgb565(true)
+        .build()
 
     /** Uses the shared transport and rate limits for card metadata lookups. */
     internal suspend fun fetchWorkMetadata(work: WorkSummary): WorkMetadata? = http.getWorkMetadata(work)
+
+    internal suspend fun fetchWorkReleaseDate(work: WorkSummary): String? = http.getAsmr18ReleaseDate(work)
 
     /** Each request captures an immutable mirror configuration, while sharing transport/rate limits. */
     fun source(id: SourceId): SourceClient = when (id) {

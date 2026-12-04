@@ -9,6 +9,7 @@ import java.util.logging.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -35,7 +36,7 @@ internal suspend fun loadDlsiteWorkPage(
 ): DlsiteWorkPage? = try {
     val workPage = withTimeoutOrNull(TRACK_LIST_TIMEOUT_MS) {
         val page = requestTrackPage(workNumber)
-        withContext(Dispatchers.Default) { DlsiteTrackListParser.parseWorkPage(page) }
+        withContext(Dispatchers.Default) { DlsiteTrackListParser.parseWorkPage(page, workNumber) }
     }
     if (workPage == null) logger.log(Level.WARNING, "DLsite work page lookup timed out for {0}", workNumber)
     workPage
@@ -80,13 +81,18 @@ internal object DlsiteTrackListParser {
         Regex("""([0-9]{4})-([0-9]{2})-([0-9]{2})"""),
     )
 
+    private val productPath = Regex(
+        """/[^/]+/work/=/product_id/(RJ[0-9]{6}(?:[0-9]{2})?)(?:\.html)?/?""",
+        RegexOption.IGNORE_CASE,
+    )
+
     /** Returns the one complete timed list, or an empty list for ambiguous pages. */
     fun parse(html: String): List<DlsiteTrack> = parseTracks(Jsoup.parse(html))
 
     /** Reads product metadata using the same DOM as the timed track list. */
-    fun parseWorkPage(html: String): DlsiteWorkPage {
-        val document = Jsoup.parse(html)
-        return DlsiteWorkPage(tracks = parseTracks(document), releaseDate = parseReleaseDate(document))
+    fun parseWorkPage(html: String, workNumber: String): DlsiteWorkPage {
+        val document = Jsoup.parse(html, "https://www.dlsite.com/")
+        return DlsiteWorkPage(tracks = parseTracks(document), releaseDate = parseReleaseDate(document, workNumber))
     }
 
     private fun parseTracks(document: Document): List<DlsiteTrack> {
@@ -99,16 +105,21 @@ internal object DlsiteTrackListParser {
         return descriptions.singleOrNull().orEmpty()
     }
 
-    private fun parseReleaseDate(document: Document): String = document.select("#work_outline tr")
-        .mapNotNull { row ->
+    private fun parseReleaseDate(document: Document, workNumber: String): String {
+        val canonicalLink = document.selectFirst("link[rel=canonical][href]")
+        if (canonicalLink != null) {
+            val url = canonicalLink.absUrl("href").toHttpUrlOrNull() ?: return ""
+            if (!url.isHttps || url.host !in setOf("www.dlsite.com", "dlsite.com")) return ""
+            val edition = productPath.matchEntire(url.encodedPath)?.groupValues?.get(1)
+            if (!workNumber.equals(edition, ignoreCase = true)) return ""
+        }
+        return document.select("#work_outline tr").mapNotNull { row ->
             val label = row.selectFirst("th")?.text() ?: return@mapNotNull null
             if (label !in releaseDateLabels) return@mapNotNull null
             val value = row.selectFirst("td")?.text() ?: return@mapNotNull null
             parseReleaseDate(value)
-        }
-        .distinct()
-        .singleOrNull()
-        .orEmpty()
+        }.distinct().singleOrNull().orEmpty()
+    }
 
     private fun parseReleaseDate(value: String): String? {
         val normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).trim()

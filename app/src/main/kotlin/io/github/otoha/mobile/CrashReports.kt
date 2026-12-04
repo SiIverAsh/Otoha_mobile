@@ -95,11 +95,21 @@ internal class LocalCrashHandler(
 
 internal class CrashReports(private val context: Context) {
     private val file by lazy { AtomicFile(File(context.noBackupFilesDir, "last-crash-report.txt")) }
+    private var cachedLatest: String? = null
+    private var latestLoaded = false
 
     fun install() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         if (previous is LocalCrashHandler) return
         Thread.setDefaultUncaughtExceptionHandler(LocalCrashHandler(::record, previous))
+    }
+
+    @Synchronized
+    fun prewarm() {
+        if (!latestLoaded) {
+            cachedLatest = readFromDisk()
+            latestLoaded = true
+        }
     }
 
     @Synchronized
@@ -109,6 +119,8 @@ internal class CrashReports(private val context: Context) {
         try {
             stream.write(report.toByteArray(Charsets.UTF_8))
             file.finishWrite(stream)
+            cachedLatest = report
+            latestLoaded = true
         } catch (failure: Throwable) {
             file.failWrite(stream)
             throw failure
@@ -116,7 +128,16 @@ internal class CrashReports(private val context: Context) {
     }
 
     @Synchronized
-    fun readLatest(): String? = runCatching {
+    fun readLatest(): String? {
+        if (!latestLoaded) {
+            cachedLatest = readFromDisk()
+            latestLoaded = true
+        }
+        return cachedLatest
+    }
+
+    private fun readFromDisk(): String? = runCatching {
+        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
         file.openRead().use { input ->
             val bytes = ByteArray(CrashReportFormatter.MAX_BYTES)
             var size = 0
@@ -133,7 +154,12 @@ internal class CrashReports(private val context: Context) {
     fun clear(): Boolean = runCatching {
         file.delete()
         val base = file.baseFile
-        !base.exists() && !File(base.path + ".bak").exists() && !File(base.path + ".new").exists()
+        val cleared = !base.exists() && !File(base.path + ".bak").exists() && !File(base.path + ".new").exists()
+        if (cleared) {
+            cachedLatest = null
+            latestLoaded = true
+        }
+        cleared
     }.getOrDefault(false)
 
     fun diagnosticText(): String = readLatest() ?: CrashReportFormatter.deviceInfo(device()) +
