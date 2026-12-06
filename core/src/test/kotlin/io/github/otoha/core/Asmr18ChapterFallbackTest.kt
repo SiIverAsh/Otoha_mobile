@@ -98,6 +98,67 @@ class Asmr18ChapterFallbackTest {
         assertEquals(listOf(existingClip), splitAsmr18FromPublishedTracks(existingClip, entries, playlist))
     }
 
+    @Test fun scalesToleranceModestlyForMultiHourAlbumsWithoutLooseningShortStreams() {
+        val longAlbum = List(25) { index -> DlsiteTrack("Track ${index + 1}", 360_000L) } // 150 min = 9,000,000 ms
+        val withinScaledTolerance = mediaPlaylist("9020.000") // +20s across 25 tracks (0.22%)
+        val beyondScaledTolerance = mediaPlaylist("9026.000") // +26s > 25.5s track rounding cap
+
+        assertEquals(25, splitAsmr18FromPublishedTracks(track, longAlbum, withinScaledTolerance).size)
+        assertEquals(listOf(track), splitAsmr18FromPublishedTracks(track, longAlbum, beyondScaledTolerance))
+    }
+
+    @Test fun selectsMatchingCandidateListByStreamDurationOrVariantHintAndRejectsAmbiguousCollisions() {
+        val withSe = CandidateTrackList(
+            listOf(DlsiteTrack("Intro", 60_000L), DlsiteTrack("Main", 180_000L)),
+            TrackVariantHint.WITH_EFFECTS,
+        )
+        val withoutSeSameTotal = CandidateTrackList(
+            listOf(DlsiteTrack("Intro", 90_000L), DlsiteTrack("Main", 150_000L)),
+            TrackVariantHint.WITHOUT_EFFECTS,
+        )
+        val playlist240 = mediaPlaylist("240.000")
+
+        val splitByHint = splitAsmr18FromCandidateTrackLists(track, listOf(withSe, withoutSeSameTotal), playlist240)
+        assertEquals(listOf(0L, 90_000L), splitByHint.map { it.clipStartMs })
+
+        val unlabeledTrack = track.copy(title = "Full Stream")
+        val ambiguousA = CandidateTrackList(listOf(DlsiteTrack("A1", 60_000L), DlsiteTrack("A2", 180_000L)))
+        val ambiguousB = CandidateTrackList(listOf(DlsiteTrack("B1", 90_000L), DlsiteTrack("B2", 150_500L)))
+        assertEquals(
+            listOf(unlabeledTrack),
+            splitAsmr18FromCandidateTrackLists(unlabeledTrack, listOf(ambiguousA, ambiguousB), playlist240),
+        )
+
+        val summaryList = CandidateTrackList(listOf(DlsiteTrack("T1", 60_000L), DlsiteTrack("T2", 180_000L)))
+        val detailListRounded = CandidateTrackList(listOf(DlsiteTrack("T1", 61_000L), DlsiteTrack("T2", 180_000L)))
+        assertEquals(
+            listOf(0L, 60_000L),
+            splitAsmr18FromCandidateTrackLists(unlabeledTrack, listOf(summaryList, detailListRounded), playlist240)
+                .map { it.clipStartMs },
+        )
+    }
+
+    @Test fun resolvesAllowedMasterPlaylistVariantUrlsOnly() {
+        val masterUrl = "https://cdn3.cloudintech.net/file/RJ01175528/master.m3u8"
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=256000
+            audio/index.m3u8
+        """.trimIndent()
+        val untrustedMaster = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=256000
+            https://evil.example/file/RJ01175528/audio.m3u8
+        """.trimIndent()
+
+        assertEquals(
+            "https://cdn3.cloudintech.net/file/RJ01175528/audio/index.m3u8",
+            resolveAsmr18VariantPlaylistUrl(masterUrl, master),
+        )
+        assertEquals(null, resolveAsmr18VariantPlaylistUrl(masterUrl, untrustedMaster))
+        assertEquals(null, resolveAsmr18VariantPlaylistUrl(masterUrl, mediaPlaylist("10.000")))
+    }
+
     private fun mediaPlaylist(vararg segmentSeconds: String): String = buildString {
         appendLine("#EXTM3U")
         appendLine("#EXT-X-VERSION:3")

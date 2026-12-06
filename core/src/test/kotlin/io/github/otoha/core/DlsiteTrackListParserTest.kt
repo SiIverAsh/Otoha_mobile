@@ -78,11 +78,159 @@ class DlsiteTrackListParserTest {
     }
 
     @Test fun readsParenthesizedTimesInStructuredTables() {
-        val html = table("Intro" to " ( 1:04 ) ", "Main" to "（２分８秒）")
+        val html = table(
+            "Intro" to " ( 1:04 ) ",
+            "Middle" to "（２分８秒）",
+            "Main (2:08)" to "",
+            "本編合計:5分20秒(特典音声は含んでおりません)" to "",
+        ) + description("●収録後キャストトーク(08:30)")
+        val page = DlsiteTrackListParser.parseWorkPage(html, "RJ01723613")
         assertEquals(
-            listOf(DlsiteTrack("Intro", 64_000L), DlsiteTrack("Main", 128_000L)),
-            DlsiteTrackListParser.parse(html),
+            listOf(
+                DlsiteTrack("Intro", 64_000L),
+                DlsiteTrack("Middle", 128_000L),
+                DlsiteTrack("Main", 128_000L),
+            ),
+            page.tracks,
         )
+        assertEquals(2, page.candidateTrackLists.size)
+        assertEquals(4, page.candidateTrackLists.last().entries.size)
+    }
+
+    @Test fun readsSquareBracketsOrnamentsAbbreviatedPrefixesAndBlockParagraphs() {
+        val squareHtml = description("01 えっち [41:33]", "02 添い寝 【11:16】")
+        assertEquals(
+            listOf(DlsiteTrack("えっち", 2_493_000L), DlsiteTrack("添い寝", 676_000L)),
+            DlsiteTrackListParser.parse(squareHtml),
+        )
+
+        val ornamentedHtml = """
+            <div class="c-productContent__text">
+                <p>♦tr01_狂ったお願い♦ 07：48</p>
+                <p>♦tr02_『偶然』♦　02：19</p>
+                <p>♦tr03_♦理性崩壊、♦ 16：19</p>
+            </div>
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                DlsiteTrack("狂ったお願い", 468_000L),
+                DlsiteTrack("『偶然』", 139_000L),
+                DlsiteTrack("理性崩壊、", 979_000L),
+            ),
+            DlsiteTrackListParser.parse(ornamentedHtml),
+        )
+
+        val circledHtml = description("① はじめに (1:04)", "② 本編 (BGMあり/12:30)", "③ 余韻 [3:05]")
+        assertEquals(
+            listOf(
+                DlsiteTrack("はじめに", 64_000L),
+                DlsiteTrack("本編", 750_000L),
+                DlsiteTrack("余韻", 185_000L),
+            ),
+            DlsiteTrackListParser.parse(circledHtml),
+        )
+    }
+
+    @Test fun stitchesConsecutiveBlocksAndDeduplicatesSummaryAndCommentaryLists() {
+        val splitAcrossBlocks = description(
+            "◤1話◢　(06:50)",
+            "✨休日のお昼前",
+            "◤2話◢　(29:10)",
+        ) + description(
+            "◤3話◢　(12:45)",
+            "◤4話◢　(22:40)",
+            "◤EX◢(特典)",
+        )
+        assertEquals(
+            listOf(
+                DlsiteTrack("1話", 410_000L),
+                DlsiteTrack("2話", 1_750_000L),
+                DlsiteTrack("3話", 765_000L),
+                DlsiteTrack("4話", 1_360_000L),
+            ),
+            DlsiteTrackListParser.parse(splitAcrossBlocks),
+        )
+
+        val summaryAndDetail = description(
+            "01.朝のご挨拶(10:25)",
+            "02.一緒にお出かけ(17:09)",
+            "総再生時間 27:34",
+        ) + description(
+            "01.朝のご挨拶(10:25)",
+            "3人で楽しくおしゃべりする導入パート。",
+            "02.一緒にお出かけ(17:10)",
+            "100DL特典あり",
+            "1.本作品を購入",
+            "2.レビューを投稿",
+        )
+        assertEquals(
+            listOf(
+                DlsiteTrack("朝のご挨拶", 625_000L),
+                DlsiteTrack("一緒にお出かけ", 1_029_000L),
+            ),
+            DlsiteTrackListParser.parse(summaryAndDetail),
+        )
+    }
+
+    @Test fun buildsCandidatesForLeadingTimesSpecialTracksAndDualEffectTimings() {
+        val withSpecials = description(
+            "■プロローグ(5:00)初めての再会",
+            "■Track1(6:00)日常",
+            "■Track2(26:00)ビジネスホテル",
+            "■エピローグ(2:00)チェックアウト",
+            "■EX_Track(11:00)怒ってないよ",
+        ) + description(
+            "●恋津田蓮也様 収録後キャストトーク(5:58)",
+            "・作品の感想",
+        )
+        val page = DlsiteTrackListParser.parseWorkPage(withSpecials, "RJ01514637")
+        assertEquals(
+            listOf(DlsiteTrack("日常", 360_000L), DlsiteTrack("ビジネスホテル", 1_560_000L)),
+            page.tracks,
+        )
+        val candidateSizes = page.candidateTrackLists.map { it.entries.size }.toSet()
+        assertEquals(setOf(2, 3, 4, 5, 6), candidateSizes)
+        val fullEdition = page.candidateTrackLists.first { it.entries.size == 6 }.entries
+        assertEquals(
+            listOf(
+                DlsiteTrack("プロローグ 初めての再会", 300_000L),
+                DlsiteTrack("日常", 360_000L),
+                DlsiteTrack("ビジネスホテル", 1_560_000L),
+                DlsiteTrack("エピローグ チェックアウト", 120_000L),
+                DlsiteTrack("EX_Track 怒ってないよ", 660_000L),
+                DlsiteTrack("恋津田蓮也様 収録後キャストトーク", 358_000L),
+            ),
+            fullEdition,
+        )
+
+        val dualEffectHtml = description(
+            "Track 1 Intro (1:04)",
+            "Track 2 Main (SEあり/2:08) / (SEなし/2:30)",
+        )
+        assertTrue(DlsiteTrackListParser.parse(dualEffectHtml).isEmpty())
+        val dualPage = DlsiteTrackListParser.parseWorkPage(dualEffectHtml, "RJ01175528")
+        assertEquals(
+            listOf(
+                CandidateTrackList(
+                    listOf(DlsiteTrack("Intro", 64_000L), DlsiteTrack("Main", 128_000L)),
+                    TrackVariantHint.WITH_EFFECTS,
+                ),
+                CandidateTrackList(
+                    listOf(DlsiteTrack("Intro", 64_000L), DlsiteTrack("Main", 150_000L)),
+                    TrackVariantHint.WITHOUT_EFFECTS,
+                ),
+            ),
+            dualPage.candidateTrackLists,
+        )
+    }
+
+    @Test fun rejectsCalendarDeadlinesAsTrackDurations() {
+        val campaignSchedule = description(
+            "1. 応募締切 2026年2月11日 23:59",
+            "2. 結果発表 2026/05/06 18:00",
+        )
+        assertTrue(DlsiteTrackListParser.parse(campaignSchedule).isEmpty())
+        assertTrue(DlsiteTrackListParser.parseWorkPage(campaignSchedule, "RJ01175528").candidateTrackLists.isEmpty())
     }
 
     @Test fun rejectsMissingAndAmbiguousTrackDurationsOrLists() {

@@ -71,15 +71,15 @@ class Asmr18Client(
         val detailWithReleaseDate = if (workPage.releaseDate.isBlank()) detail else {
             detail.copy(summary = work.copy(releaseDate = workPage.releaseDate))
         }
-        if (workPage.tracks.isEmpty()) return detailWithReleaseDate
+        if (workPage.candidateTrackLists.isEmpty()) return detailWithReleaseDate
 
         val splitTracks = coroutineScope {
             candidates.map { track ->
                 async {
-                    val playlist = loadPlaylist(track.url, work.workNumber)
+                    val playlist = loadMediaPlaylist(track.url, work.workNumber)
                     val replacements = playlist?.let {
                         withContext(Dispatchers.Default) {
-                            splitAsmr18FromPublishedTracks(track, workPage.tracks, it)
+                            splitAsmr18FromCandidateTrackLists(track, workPage.candidateTrackLists, it)
                         }
                     }
                     track.id to replacements
@@ -89,8 +89,12 @@ class Asmr18Client(
         return detailWithReleaseDate.copy(tracks = detail.tracks.flatMap { splitTracks[it.id] ?: listOf(it) })
     }
 
-    private suspend fun loadPlaylist(url: String, workNumber: String): String? = try {
-        val playlist = withTimeoutOrNull(PLAYLIST_TIMEOUT_MS) { request(url, source) }
+    private suspend fun loadMediaPlaylist(url: String, workNumber: String): String? = try {
+        val playlist = withTimeoutOrNull(PLAYLIST_TIMEOUT_MS) {
+            val initial = request(url, source)
+            val variantUrl = resolveAsmr18VariantPlaylistUrl(url, initial)
+            if (variantUrl != null) request(variantUrl, source) else initial
+        }
         if (playlist == null) {
             logger.log(Level.WARNING, "ASMR18 playlist timing request timed out for {0}", workNumber)
         }

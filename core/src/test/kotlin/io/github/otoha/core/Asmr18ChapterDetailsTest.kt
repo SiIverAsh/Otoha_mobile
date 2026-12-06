@@ -112,6 +112,41 @@ class Asmr18ChapterDetailsTest {
         assertEquals(listOf(Chapter("One jump point", 12_000)), wholeTrack.chapters)
     }
 
+    @Test
+    fun dualEffectCandidatesAndMasterPlaylistsSplitEachMatchingStream() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val variantUrl = "https://cdn3.cloudintech.net/file/RJ01175528/bgm/media.m3u8"
+        val dualTrackPage = """
+            <div class="c-productContent__text">
+            ♦tr01_プロローグ♦ (10:00)<br>
+            ♦tr02_本編♦ (BGM有/20:00) / (BGM無/18:00)
+            </div>
+        """.trimIndent()
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url.toString()
+            requests += url
+            val body = when (url) {
+                WORK_URL -> WORK_PAGE
+                DLSITE_URL -> dualTrackPage
+                BGM_URL -> "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=256000\nbgm/media.m3u8"
+                variantUrl -> playlist("1800.200")
+                NO_BGM_URL -> playlist("1680.100")
+                else -> error("Unexpected request $url")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                .message("Test response").body(body.toResponseBody()).build()
+        }.build()
+
+        val detail = Asmr18Client(SourceHttp(transport)).detail(Asmr18Parser.ref(WORK_URL))
+        val versions = detail.tracks.groupBy(AudioTrack::directory).values.toList()
+
+        assertEquals(2, versions.size)
+        assertEquals(listOf(600_000L, 1_200_200L), versions[0].map(AudioTrack::durationMs))
+        assertEquals(listOf(600_000L, 1_080_100L), versions[1].map(AudioTrack::durationMs))
+        assertEquals(setOf(WORK_URL, DLSITE_URL, BGM_URL, variantUrl, NO_BGM_URL), requests.toSet())
+    }
+
     private fun client(
         requests: ConcurrentLinkedQueue<String> = ConcurrentLinkedQueue(),
         noBgmPlaylist: String? = "5164.440",
