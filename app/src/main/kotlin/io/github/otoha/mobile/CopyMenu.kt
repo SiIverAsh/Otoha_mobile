@@ -82,7 +82,7 @@ internal fun CopyMenuAnchor(
                                 clipboard.setPrimaryClip(ClipData.newPlainText("作品信息", text))
                                 // Android 13 and later show system clipboard feedback.
                                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                                    Toast.makeText(context, "已复制名称", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             label = "复制",

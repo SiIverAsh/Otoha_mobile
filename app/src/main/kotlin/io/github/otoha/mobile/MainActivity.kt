@@ -1278,8 +1278,17 @@ internal fun DetailScreen(
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             WorkCoverHeader(detail.summary) {
-                Text(detail.summary.workNumber, style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary)
+                val workNumber = detail.summary.workNumber
+                if (workNumber.isNotBlank()) {
+                    CopyMenuAnchor(text = workNumber) { openCopyMenu ->
+                        Text(
+                            workNumber,
+                            modifier = Modifier.copyMenuOnLongPress(openCopyMenu),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 ScrollingTitle(
                     detail.summary.title,
                     style = MaterialTheme.typography.titleLarge,

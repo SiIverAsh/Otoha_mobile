@@ -61,6 +61,21 @@ class WorkTagCopyTest {
     private val creditedWork = work.copy(actors = listOf(voiceActor.name), circle = circle.name)
 
     @Test
+    fun detailWorkNumberOffersToCopyOnlyOnLongPress() {
+        val number = "RJ01234567"
+        val detail = WorkDetail(work.copy(workNumber = number), emptyList())
+        inspectTag(
+            content = { DetailScreen(detail, false, true, {}, {}, {}) },
+            shownLabel = number,
+        ) { node, clipboard, view, frames ->
+            touch(node, view, Duration.ZERO)
+            frames.advance(24)
+            assertNull(clipboard.primaryClip)
+            assertDetailCopyAction(node, clipboard, view, frames, number)
+        }
+    }
+
+    @Test
     fun detailVoiceActorLongPressOffersToCopyAndShortTapFilters() {
         assertDetailFacetCopiesAndFilters(voiceActor)
     }
