@@ -147,6 +147,99 @@ class Asmr18ChapterDetailsTest {
         assertEquals(setOf(WORK_URL, DLSITE_URL, BGM_URL, variantUrl, NO_BGM_URL), requests.toSet())
     }
 
+    @Test
+    fun translatedEditionFallsBackToJapaneseTimingsAndLocalizesUntimedTrackTitles() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val enWorkUrl = "https://asmr18.fans/boys/rj01772599/"
+        val enDlsiteUrl = "https://www.dlsite.com/maniax/work/=/product_id/RJ01772599.html"
+        val jpDlsiteUrl = "https://www.dlsite.com/maniax/work/=/product_id/RJ01772586.html"
+        val streamUrl = "https://cdn3.cloudintech.net/file/RJ01772599/RJ01772599.m3u8"
+        val enDlsiteHtml = """
+            <div class="c-workEdition__list">
+                <a href="/maniax/work/=/product_id/RJ01772586.html" data-component="work-language-link" data-work-no="RJ01772586">
+                    <span class="c-workEdition__itemLabel">日本語</span>
+                </a>
+            </div>
+            <div class="c-productContent__text">
+                Track00 Title call<br>
+                Track01 Main story<br>
+                TrackSP Bonus story
+            </div>
+        """.trimIndent()
+        val jpDlsiteHtml = """
+            <div class="c-productContent__text">
+                Track00_タイトルコール(08:19)<br>
+                Track01_本編(23:54)→フィニッシュ1回目[13:23]<br>
+                TrackSP_特典(07:35)
+            </div>
+        """.trimIndent()
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url.toString()
+            requests += url
+            val body = when (url) {
+                enWorkUrl -> "<h1>English Edition</h1><script>const src='$streamUrl';</script>"
+                enDlsiteUrl -> enDlsiteHtml
+                jpDlsiteUrl -> jpDlsiteHtml
+                streamUrl -> playlist("2388.500")
+                else -> error("Unexpected request $url")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body(body.toResponseBody()).build()
+        }.build()
+
+        val detail = Asmr18Client(SourceHttp(transport)).detail(Asmr18Parser.ref(enWorkUrl))
+        assertEquals(
+            listOf("Title call", "Main story", "TrackSP Bonus story"),
+            detail.tracks.map(AudioTrack::title),
+        )
+        assertEquals(listOf(0L, 499_000L, 1_933_000L), detail.tracks.map(AudioTrack::clipStartMs))
+    }
+
+    @Test
+    fun fallsBackToAsmrOneTrackTimingsWhenDlsiteHasNoDurations() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val untimedDlsiteHtml = """
+            <ul class="c-productContent__trackList">
+                <li class="c-productContent__trackListItem">
+                    <div class="c-productContent__trackItemTitle">Track 1 Opening</div>
+                    <div class="c-productContent__trackItemTime"></div>
+                </li>
+                <li class="c-productContent__trackListItem">
+                    <div class="c-productContent__trackItemTitle">Track 2 Main</div>
+                    <div class="c-productContent__trackItemTime"></div>
+                </li>
+            </ul>
+        """.trimIndent()
+        val asmrOneTracksUrl = "https://api.asmr.one/api/tracks/1175528"
+        val asmrOneTracksJson = """
+            [
+                {"type":"audio","title":"01.mp3","duration":600.2,"mediaStreamUrl":"https://media.test/1.mp3"},
+                {"type":"audio","title":"02.mp3","duration":1200.3,"mediaStreamUrl":"https://media.test/2.mp3"}
+            ]
+        """.trimIndent()
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url.toString()
+            requests += url
+            val body = when (url) {
+                WORK_URL -> "<h1>Album</h1><script>const src='$BGM_URL';</script>"
+                DLSITE_URL -> untimedDlsiteHtml
+                asmrOneTracksUrl -> asmrOneTracksJson
+                BGM_URL -> playlist("1801.000")
+                else -> error("Unexpected request $url")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body(body.toResponseBody()).build()
+        }.build()
+        val http = SourceHttp(transport)
+        val asmrOne = AsmrOneClient(http, mirrors = listOf("https://api.asmr.one"))
+        val detail = Asmr18Client(http, fallbackAsmrOne = { asmrOne }).detail(Asmr18Parser.ref(WORK_URL))
+
+        assertEquals(listOf("Track 1 Opening", "Track 2 Main"), detail.tracks.map(AudioTrack::title))
+        assertEquals(listOf(0L, 600_200L), detail.tracks.map(AudioTrack::clipStartMs))
+    }
+
     private fun client(
         requests: ConcurrentLinkedQueue<String> = ConcurrentLinkedQueue(),
         noBgmPlaylist: String? = "5164.440",

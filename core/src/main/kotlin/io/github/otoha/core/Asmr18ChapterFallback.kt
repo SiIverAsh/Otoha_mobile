@@ -1,5 +1,7 @@
 package io.github.otoha.core
 
+import java.text.Normalizer
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -21,8 +23,10 @@ private const val SEGMENT_DURATION = "#EXTINF:"
 private const val STREAM_INF = "#EXT-X-STREAM-INF:"
 
 private val decimalSeconds = Regex("(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)")
-private val trackWithoutEffects = Regex("(?i)(?:\\b(?:no[ _\\-]*(?:se|bgm)|(?:se|bgm)[ _\\-]*(?:off|none))\\b|(?:se|bgm|効果音|環境音)[ _\\-]*(?:なし|無し|無))")
-private val trackWithEffects = Regex("(?i)(?:\\b(?:with[ _\\-]*(?:se|bgm)|(?:se|bgm)[ _\\-]*on)\\b|(?:se|bgm|効果音|環境音)[ _\\-]*(?:あり|有り|有))")
+private val trackWithoutEffects = Regex("(?i:\\b(?:no[ _\\-]*(?:se|bgm)(?:[ _\\-]*ver\\.?)?|(?:se|bgm)[ _\\-]*(?:off|none))\\b)|(?i:se|bgm|効果音|環境音)[ _\\-]*(?:なし|無し|無)(?:[ _\\-]*(?i:ver\\.?|版))?")
+private val trackWithEffects = Regex("(?i:\\b(?:with[ _\\-]*(?:se|bgm)|(?:se|bgm)[ _\\-]*on|(?:se|bgm)[ _\\-]+ver\\.?)\\b)|\\b(?:SE|BGM)(?i:ver\\.?)|(?i:se|bgm|効果音|環境音)[ _\\-]*(?:(?:あり|有り|有)(?:[ _\\-]*(?i:ver\\.?|版))?|版)")
+private val asmrOneTrackOrdinal = Regex("^(?:[A-Za-z]{1,6}[0-9]{1,4}[_\\-. ]+)?(?:(?i:track|trk|tr|ch(?:apter)?|ep(?:isode)?)|トラック|第)?[_\\-. 　]*([0-9０-９]{1,4})(?![0-9０-９])")
+private val audioExtensions = setOf("mp3", "wav", "flac", "m4a", "ogg", "opus", "aac", "mp4", "wma")
 private val unsupportedTimelineTags = listOf(
     STREAM_INF,
     "#EXT-X-I-FRAME-STREAM-INF:",
@@ -170,6 +174,78 @@ private fun inferTrackVariantHint(title: String): TrackVariantHint? {
         with && !without -> TrackVariantHint.WITH_EFFECTS
         else -> null
     }
+}
+
+/** Pairs untimed localized track titles with duration-verified candidate lists of the exact same length. */
+internal fun localizeCandidateTrackLists(
+    candidates: List<CandidateTrackList>,
+    untimedTitleLists: List<List<String>>,
+): List<CandidateTrackList> {
+    if (candidates.isEmpty() || untimedTitleLists.isEmpty()) return candidates
+    val results = mutableListOf<CandidateTrackList>()
+    for (candidate in candidates) {
+        val matchingTitles = untimedTitleLists.firstOrNull { it.size == candidate.entries.size }
+        if (matchingTitles != null) {
+            val localized = candidate.entries.zip(matchingTitles) { entry, title ->
+                entry.copy(title = title.ifBlank { entry.title })
+            }
+            val localizedCandidate = CandidateTrackList(localized, candidate.variantHint)
+            if (localizedCandidate !in results) results += localizedCandidate
+        }
+        if (candidate !in results) results += candidate
+    }
+    return results
+}
+
+/** Converts complete ASMR.one directory groups into duration-verified candidate lists for ASMR18 streams. */
+internal fun candidateTrackListsFromAsmrOneTracks(tracks: List<AudioTrack>): List<CandidateTrackList> {
+    val results = mutableListOf<CandidateTrackList>()
+    fun addCandidate(entries: List<DlsiteTrack>, hint: TrackVariantHint?) {
+        if (entries.size < MIN_TRACK_COUNT) return
+        if (results.none { it.entries == entries && it.variantHint == hint }) {
+            results += CandidateTrackList(entries, hint)
+        }
+        for (slice in DlsiteTrackListParser.decomposeConcatenatedVersions(entries)) {
+            if (results.none { it.entries == slice.entries && it.variantHint == slice.variantHint }) {
+                results += slice
+            }
+        }
+    }
+
+    val groups = tracks.filter { it.durationMs > 0 }
+        .groupBy { track -> track.directory to track.title.substringAfterLast('.', "").lowercase(Locale.ROOT) }
+    for ((groupKey, group) in groups) {
+        if (group.size < MIN_TRACK_COUNT) continue
+        val ordered = orderAsmrOneDirectoryTracks(group)
+        val entries = ordered.mapNotNull { track ->
+            val cleanTitle = stripAudioExtension(track.title).trim()
+            if (cleanTitle.isEmpty()) null else DlsiteTrack(cleanTitle, track.durationMs)
+        }
+        if (entries.size != ordered.size) continue
+        val folderHint = inferTrackVariantHint(groupKey.first.joinToString(" "))
+        addCandidate(entries, folderHint)
+    }
+    return results
+}
+
+private fun orderAsmrOneDirectoryTracks(group: List<AudioTrack>): List<AudioTrack> {
+    val numbered = group.map { track ->
+        val stem = stripAudioExtension(track.title)
+        val match = asmrOneTrackOrdinal.find(stem) ?: return group
+        val ordinal = Normalizer.normalize(match.groupValues[1], Normalizer.Form.NFKC).toIntOrNull() ?: return group
+        ordinal to track
+    }.sortedBy { it.first }
+    val first = numbered.first().first
+    if (first !in 0..1) return group
+    if (numbered.withIndex().any { (index, item) -> item.first != first + index }) return group
+    return numbered.map { it.second }
+}
+
+private fun stripAudioExtension(title: String): String {
+    val dot = title.lastIndexOf('.')
+    if (dot <= 0) return title
+    val ext = title.substring(dot + 1).lowercase(Locale.ROOT)
+    return if (ext in audioExtensions) title.substring(0, dot) else title
 }
 
 private fun finitePlaylistDurationMs(playlist: String): Long? {

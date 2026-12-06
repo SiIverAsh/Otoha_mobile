@@ -159,6 +159,34 @@ class Asmr18ChapterFallbackTest {
         assertEquals(null, resolveAsmr18VariantPlaylistUrl(masterUrl, mediaPlaylist("10.000")))
     }
 
+    @Test fun matchesSeVerVariantWithoutFalseMatchingEnglishSeverAndConvertsAsmrOneFolders() {
+        val noSe = CandidateTrackList(
+            listOf(DlsiteTrack("Track 1", 175_000L), DlsiteTrack("Track 2", 537_000L)),
+            TrackVariantHint.WITHOUT_EFFECTS,
+        )
+        val seVer = CandidateTrackList(
+            listOf(DlsiteTrack("Track 1 (SEver)", 175_000L), DlsiteTrack("Track 2 (SEver)", 537_000L)),
+            TrackVariantHint.WITH_EFFECTS,
+        )
+        val playlist = mediaPlaylist("714.320")
+
+        val unlabeled = splitAsmr18FromCandidateTrackLists(track.copy(title = "Sever the Bond"), listOf(noSe, seVer), playlist)
+        assertEquals(listOf("Track 1", "Track 2"), unlabeled.map { it.title })
+
+        val labeledSeVer = splitAsmr18FromCandidateTrackLists(track.copy(title = "RJ01030526 SEver"), listOf(noSe, seVer), playlist)
+        assertEquals(listOf("Track 1 (SEver)", "Track 2 (SEver)"), labeledSeVer.map { it.title })
+
+        val asmrOneTracks = listOf(
+            AudioTrack("2", "el55_02_脱衣.mp3", "https://media.test/2", listOf("mp3"), durationMs = 537_364L),
+            AudioTrack("1", "el55_01_プロローグ.mp3", "https://media.test/1", listOf("mp3"), durationMs = 175_756L),
+            AudioTrack("3", "el55_03_プロローグ(SEver).mp3", "https://media.test/3", listOf("mp3"), durationMs = 175_756L),
+            AudioTrack("4", "el55_04_脱衣(SEver).mp3", "https://media.test/4", listOf("mp3"), durationMs = 537_364L),
+        )
+        val candidates = candidateTrackListsFromAsmrOneTracks(asmrOneTracks)
+        val splitFromAsmrOne = splitAsmr18FromCandidateTrackLists(track.copy(title = "Album"), candidates, playlist)
+        assertEquals(listOf("el55_01_プロローグ", "el55_02_脱衣"), splitFromAsmrOne.map { it.title })
+    }
+
     private fun mediaPlaylist(vararg segmentSeconds: String): String = buildString {
         appendLine("#EXTM3U")
         appendLine("#EXT-X-VERSION:3")

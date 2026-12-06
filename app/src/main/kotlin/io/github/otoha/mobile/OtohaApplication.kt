@@ -40,7 +40,12 @@ class OtohaApplication : Application(), ImageLoaderFactory {
     internal val crashReports by lazy { CrashReports(this) }
     internal val http by lazy { SourceHttp(httpClient) }
     private val defaultAsmrOne by lazy { AsmrOneClient(http) }
-    private val asmr18 by lazy { Asmr18Client(http) }
+    private val asmr18 by lazy {
+        Asmr18Client(
+            http = http,
+            fallbackAsmrOne = { source(SourceId.ASMR_ONE) as? AsmrOneClient },
+        )
+    }
 
     override fun onCreate() {
         super.onCreate()

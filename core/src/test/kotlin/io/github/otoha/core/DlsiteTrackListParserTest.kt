@@ -233,6 +233,106 @@ class DlsiteTrackListParserTest {
         assertTrue(DlsiteTrackListParser.parseWorkPage(campaignSchedule, "RJ01175528").candidateTrackLists.isEmpty())
     }
 
+    @Test fun decomposesConcatenatedMultiVersionTableLikeRj01030526AndKeepsTranslationHubTracks() {
+        val baseRows = listOf(
+            "『いらっしゃいませ!』(プロローグ)" to "02:55",
+            "『疲れた身体には温泉が一番です!』(脱衣)" to "08:57",
+            "『耳かきしますね!』(左)" to "14:51",
+            "『耳かきしますね!』(右)" to "13:46",
+            "『またのご利用を……』(エンディング)" to "05:08",
+        )
+        val seRows = listOf(
+            "『いらっしゃいませ!』(プロローグ)(SEver)" to "02:55",
+            "『疲れた身体には温泉が一番です!』(脱衣)(SEver)" to "08:57",
+            "『耳かきしますね!』(右)(SEver)" to "14:51",
+            "『耳かきしますね!』(左)(SEver)" to "13:46",
+            "『またのご利用を……』(エンディング)(SEver)" to "05:08",
+        )
+        val html = """
+            <link rel="canonical" href="https://www.dlsite.com/maniax/work/=/product_id/RJ01067394.html">
+            <table id="work_outline"><tr><th>販売日</th><td>2023年3月19日</td></tr></table>
+        """.trimIndent() + table(*(baseRows + seRows).toTypedArray())
+
+        val childPage = DlsiteTrackListParser.parseWorkPage(html, "RJ01072671")
+        assertEquals("", childPage.releaseDate)
+        assertEquals(10, childPage.tracks.size)
+        val noSeSlice = childPage.candidateTrackLists.first {
+            it.entries.size == 5 && it.variantHint == TrackVariantHint.WITHOUT_EFFECTS
+        }
+        val seSlice = childPage.candidateTrackLists.first {
+            it.entries.size == 5 && it.variantHint == TrackVariantHint.WITH_EFFECTS
+        }
+        assertEquals(baseRows.map { it.first }, noSeSlice.entries.map { it.title })
+        assertEquals(seRows.map { it.first }, seSlice.entries.map { it.title })
+    }
+
+    @Test fun readsCueAnnotationsTwoLineEntriesSubTracksBonusSplitsAndUnclosedColonTimes() {
+        val cueAndSpHtml = description(
+            "Track00_タイトルコール(08:19)",
+            "Track01_耳舐め(23:54)→フィニッシュ1回目[13:23] 2回目[20:56]",
+            "Track02_手コキ【18:05】(♡5:52, 16:06)",
+            "TrackSP_思い出(07:35)",
+        )
+        val cuePage = DlsiteTrackListParser.parseWorkPage(cueAndSpHtml, "RJ01772586")
+        assertEquals(3, cuePage.tracks.size)
+        assertEquals(
+            listOf(499_000L, 1_434_000L, 1_085_000L, 455_000L),
+            cuePage.candidateTrackLists.first { it.entries.size == 4 }.entries.map { it.durationMs },
+        )
+
+        val twoLineHtml = description(
+            "トラック1:出会い",
+            "(再生時間 5:25)",
+            "トラック2:味見",
+            "(再生時間 8:27、射精時間 7:07)",
+            "ボーナストラック:お手伝い",
+            "(再生時間 9:51)",
+        )
+        val twoLinePage = DlsiteTrackListParser.parseWorkPage(twoLineHtml, "RJ01750198")
+        assertEquals(
+            listOf(DlsiteTrack("出会い", 325_000L), DlsiteTrack("味見", 507_000L)),
+            twoLinePage.tracks,
+        )
+        assertEquals(
+            3,
+            twoLinePage.candidateTrackLists.last().entries.size,
+        )
+
+        val subtitleTwoLineHtml = description(
+            "◆1.プロローグ～前乗りホテルで～",
+            "お小言、優しいブラッシング～(09:38)",
+            "◆2.本編～ホテルで～",
+            "膝枕、耳かき～(24:22)",
+        )
+        assertEquals(
+            listOf(
+                DlsiteTrack("プロローグ～前乗りホテルで～", 578_000L),
+                DlsiteTrack("本編～ホテルで～", 1_462_000L),
+            ),
+            DlsiteTrackListParser.parse(subtitleTwoLineHtml),
+        )
+
+        val subTracksHtml = description(
+            "プロローグ.東京リテラシー(03:32)",
+            "■01_お耳掃除(22:22)",
+            "■01H_マッサージ(20:20)",
+            "■02_ヘッド(18:03)",
+        )
+        val subPage = DlsiteTrackListParser.parseWorkPage(subTracksHtml, "RJ01768652")
+        assertEquals(3, subPage.tracks.size)
+        assertEquals(4, subPage.candidateTrackLists.last().entries.size)
+
+        val epAndUnclosedHtml = description(
+            "トラック01:放課後(オープニング)(07:10",
+            "トラック02:顧問(19:27",
+            "✅28日間限定早期特典トラック",
+            "トラック03:特典(05:52",
+        )
+        assertTrue(DlsiteTrackListParser.parse(epAndUnclosedHtml).isEmpty())
+        val unclosedPage = DlsiteTrackListParser.parseWorkPage(epAndUnclosedHtml, "RJ01753809")
+        assertEquals(setOf(2, 3), unclosedPage.candidateTrackLists.map { it.entries.size }.toSet())
+    }
+
     @Test fun rejectsMissingAndAmbiguousTrackDurationsOrLists() {
         val validTable = table("Intro" to "1:04", "Main" to "2:08")
         val htmlByCase = mapOf(

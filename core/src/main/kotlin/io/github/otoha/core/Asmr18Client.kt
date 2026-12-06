@@ -15,6 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class Asmr18Client(
     private val http: SourceHttp = SourceHttp(),
     private val request: suspend (String, SourceId) -> String = http::get,
+    private val fallbackAsmrOne: () -> AsmrOneClient? = { null },
 ) : SourceClient {
     override val source = SourceId.ASMR18
 
@@ -75,24 +76,65 @@ class Asmr18Client(
         val work = detail.summary
         val workPage = loadDlsiteWorkPage(work.workNumber) { number ->
             http.getDlsiteTrackPage(number, work.rating)
-        } ?: return detail
-        val detailWithReleaseDate = if (workPage.releaseDate.isBlank()) detail else {
+        }
+        val detailWithReleaseDate = if (workPage == null || workPage.releaseDate.isBlank()) detail else {
             detail.copy(summary = work.copy(releaseDate = workPage.releaseDate))
         }
-        if (workPage.candidateTrackLists.isEmpty()) return detailWithReleaseDate
+        val untimedLists = workPage?.untimedTrackLists.orEmpty()
+        var japanesePageLoaded = false
+        suspend fun loadJapaneseEditionCandidates(): List<CandidateTrackList> {
+            if (japanesePageLoaded) return emptyList()
+            japanesePageLoaded = true
+            val jpNumber = workPage?.japaneseEditionWorkNumber.orEmpty()
+            if (jpNumber.isBlank()) return emptyList()
+            val jpPage = loadDlsiteWorkPage(jpNumber) { number ->
+                http.getDlsiteTrackPage(number, work.rating)
+            } ?: return emptyList()
+            return localizeCandidateTrackLists(jpPage.candidateTrackLists, untimedLists)
+        }
 
-        val splitTracks = coroutineScope {
+        var asmrOneLoaded = false
+        suspend fun loadAsmrOneCandidates(): List<CandidateTrackList> {
+            if (asmrOneLoaded) return emptyList()
+            asmrOneLoaded = true
+            val asmrOne = fallbackAsmrOne() ?: return emptyList()
+            return localizeCandidateTrackLists(
+                asmrOne.candidateTrackListsByWorkNumber(work.workNumber),
+                untimedLists,
+            )
+        }
+
+        var activeCandidates = workPage?.candidateTrackLists.orEmpty()
+        if (activeCandidates.isEmpty()) activeCandidates = loadJapaneseEditionCandidates()
+        if (activeCandidates.isEmpty()) activeCandidates = loadAsmrOneCandidates()
+        if (activeCandidates.isEmpty()) return detailWithReleaseDate
+
+        val playlists = coroutineScope {
             candidates.map { track ->
-                async {
-                    val playlist = loadMediaPlaylist(track.url, work.workNumber)
-                    val replacements = playlist?.let {
-                        withContext(Dispatchers.Default) {
-                            splitAsmr18FromCandidateTrackLists(track, workPage.candidateTrackLists, it)
-                        }
-                    }
-                    track.id to replacements
-                }
+                async { track.id to loadMediaPlaylist(track.url, work.workNumber) }
             }.awaitAll().toMap()
+        }
+        if (playlists.values.all { it == null }) return detailWithReleaseDate
+
+        val splitTracks = mutableMapOf<String, List<AudioTrack>>()
+        suspend fun trySplitRemaining(candidatePool: List<CandidateTrackList>) {
+            if (candidatePool.isEmpty()) return
+            for (track in candidates) {
+                if (splitTracks[track.id]?.any { it.clipStartMs != null } == true) continue
+                val playlist = playlists[track.id] ?: continue
+                val result = withContext(Dispatchers.Default) {
+                    splitAsmr18FromCandidateTrackLists(track, candidatePool, playlist)
+                }
+                splitTracks[track.id] = result
+            }
+        }
+
+        trySplitRemaining(activeCandidates)
+        if (candidates.any { playlists[it.id] != null && splitTracks[it.id]?.all { c -> c.clipStartMs == null } != false }) {
+            trySplitRemaining(loadJapaneseEditionCandidates())
+        }
+        if (candidates.any { playlists[it.id] != null && splitTracks[it.id]?.all { c -> c.clipStartMs == null } != false }) {
+            trySplitRemaining(loadAsmrOneCandidates())
         }
         return detailWithReleaseDate.copy(tracks = detail.tracks.flatMap { splitTracks[it.id] ?: listOf(it) })
     }

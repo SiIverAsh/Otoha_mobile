@@ -123,6 +123,27 @@ class AsmrOneClient internal constructor(
         return fillAsmrOneTrackTitles(detail, requestTrackPage)
     }
 
+    /** Queries public ASMR.one track timings for an RJ edition without failing ASMR18 playback on errors. */
+    internal suspend fun candidateTrackListsByWorkNumber(workNumber: String): List<CandidateTrackList> {
+        val canonical = AsmrOneParser.canonicalWorkNumber(workNumber)
+        if (!canonical.startsWith("RJ")) return emptyList()
+        val numericId = canonical.drop(2).toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
+        return try {
+            val tracks = withTimeoutOrNull(FALLBACK_TRACKS_TIMEOUT_MS) {
+                acrossMirrors("/api/tracks/$numericId") {
+                    AsmrOneParser.tracks(it, WorkRef(source, numericId.toString()))
+                }
+            } ?: return emptyList()
+            withContext(Dispatchers.Default) { candidateTrackListsFromAsmrOneTracks(tracks) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: IOException) {
+            emptyList()
+        } catch (_: RuntimeException) {
+            emptyList()
+        }
+    }
+
     private suspend fun <T : Any> withinRequestTimeout(block: suspend () -> T): T {
         val outcome = withTimeoutOrNull(requestTimeoutMs) {
             try {
@@ -171,6 +192,7 @@ class AsmrOneClient internal constructor(
         }
 
         private const val SERIES_MEMBER_CONCURRENCY = 4
+        private const val FALLBACK_TRACKS_TIMEOUT_MS = 6_000L
         val DEFAULT_MIRRORS = listOf("https://api.asmr-200.com", "https://api.asmr.one", "https://api.asmr-100.com", "https://api.asmr-300.com")
 
         internal fun filterKeyword(filters: BrowseFilters): String {
