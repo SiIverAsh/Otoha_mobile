@@ -1,12 +1,19 @@
 package io.github.otoha.mobile
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.otoha.core.Asmr18Client
 import io.github.otoha.core.Asmr18Parser
 import io.github.otoha.core.AsmrOneParser
 import io.github.otoha.core.Chapter
 import io.github.otoha.core.ContentRating
+import io.github.otoha.core.SourceHttp
 import io.github.otoha.core.SubtitleCue
 import io.github.otoha.core.SubtitleParser
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,5 +48,21 @@ class AndroidParserCompatibilityTest {
             <div id="chapter"><a data-value="1">chapter</a></div></div>
         """.trimIndent())
         assertEquals(listOf(Chapter("chapter", 1000)), work.tracks.single().chapters)
+        val workUrl = "https://asmr18.fans/boys/rj01030526/"
+        val streamUrl = "https://cdn3.cloudintech.net/file/RJ01030526/RJ01030526.m3u8"
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val body = when (req.url.toString()) {
+                workUrl -> "<h1>test</h1><script>const src='$streamUrl';</script>"
+                "https://www.dlsite.com/maniax/work/=/product_id/RJ01030526.html" ->
+                    """<div class="c-productContent__text">♦tr01_導入♦ [01:00]<br>♦tr02_本編♦ (SEあり/02:00)</div>"""
+                streamUrl -> "#EXTM3U\n#EXTINF:180.0,\nseg.ts\n#EXT-X-ENDLIST"
+                else -> error("Unexpected URL ${req.url}")
+            }
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body(body.toResponseBody()).build()
+        }.build()
+        val detail = runBlocking { Asmr18Client(SourceHttp(transport)).detail(Asmr18Parser.ref(workUrl)) }
+        assertEquals(listOf(0L, 60_000L), detail.tracks.map { it.clipStartMs })
     }
 }

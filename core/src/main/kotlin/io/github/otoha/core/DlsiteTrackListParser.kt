@@ -17,7 +17,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
 
-private const val TRACK_LIST_TIMEOUT_MS = 6_000L
+private const val TRACK_LIST_TIMEOUT_MS = 15_000L
 private val logger: Logger = Logger.getLogger(DlsiteTrackListParser::class.java.name)
 
 /** A title and duration published in a DLsite work's track list. */
@@ -232,7 +232,10 @@ internal object DlsiteTrackListParser {
     )
 
     /** Returns the one complete timed list, or an empty list for ambiguous pages. */
-    fun parse(html: String): List<DlsiteTrack> = parseTracks(Jsoup.parse(html))
+    fun parse(html: String): List<DlsiteTrack> {
+        val document = Jsoup.parse(html)
+        return parseTracks(document)
+    }
 
     /** Reads product metadata using the same DOM as the timed track list. */
     fun parseWorkPage(html: String, workNumber: String): DlsiteWorkPage {
@@ -240,8 +243,8 @@ internal object DlsiteTrackListParser {
         if (!canonicalIsValidDlsiteProduct(document)) {
             return DlsiteWorkPage(tracks = emptyList(), releaseDate = "", candidateTrackLists = emptyList())
         }
-        val primary = parseTracks(document)
         val blocks = document.select(TRACK_DESCRIPTION_SELECTOR).flatMap(::parseDescriptionBlock)
+        val primary = parseTracks(document, blocks)
         val candidates = parseCandidateTrackLists(document, primary, blocks)
         val untimed = parseUntimedTrackLists(document, blocks)
         val releaseDate = if (canonicalMatchesEdition(document, workNumber)) parseReleaseDate(document) else ""
@@ -254,11 +257,14 @@ internal object DlsiteTrackListParser {
         )
     }
 
-    private fun parseTracks(document: Document): List<DlsiteTrack> {
+    private fun parseTracks(
+        document: Document,
+        precomputedBlocks: List<BlockParseResult>? = null,
+    ): List<DlsiteTrack> {
         val tables = document.select(TRACK_LIST_SELECTOR).map(::parseTable).filter { it.size >= MIN_TRACK_COUNT }
         if (tables.isNotEmpty()) return tables.singleOrNull().orEmpty()
 
-        val blocks = document.select(TRACK_DESCRIPTION_SELECTOR).flatMap(::parseDescriptionBlock)
+        val blocks = precomputedBlocks ?: document.select(TRACK_DESCRIPTION_SELECTOR).flatMap(::parseDescriptionBlock)
         val sequences = stitchBlocks(blocks)
             .filter { !it.hasDualTimings && !it.usedLenientSyntax && it.firstEntries.size >= MIN_TRACK_COUNT }
             .map { it.firstEntries }

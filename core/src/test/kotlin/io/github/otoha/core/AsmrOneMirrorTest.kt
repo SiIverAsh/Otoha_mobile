@@ -83,4 +83,29 @@ class AsmrOneMirrorTest {
         assertEquals("ASMR.one 请求超时，请重试", error.message)
         assertEquals(listOf("/api/workInfo/123456", "/api/tracks/123456"), paths)
     }
+
+    @Test fun fallbackTrackLookupFailsOverPastStalledFirstMirrorWithinBudget() = runBlocking {
+        val hosts = mutableListOf<String>()
+        val tracksJson = """
+            [
+                {"type":"audio","title":"01.mp3","duration":120.0,"mediaStreamUrl":"https://media.test/1.mp3"},
+                {"type":"audio","title":"02.mp3","duration":240.0,"mediaStreamUrl":"https://media.test/2.mp3"}
+            ]
+        """.trimIndent()
+        val client = AsmrOneClient(
+            mirrors = listOf("https://dead1.test", "https://working.test", "https://dead2.test"),
+            requestTimeoutMs = 20_000,
+            mirrorTimeoutMs = 5_000,
+            request = { url, _ ->
+                val host = URI(url).host
+                hosts += host
+                if (host == "working.test") tracksJson else awaitCancellation()
+            },
+        )
+
+        val candidates = client.candidateTrackListsByWorkNumber("RJ01030526")
+        assertEquals(1, candidates.size)
+        assertEquals(listOf(120_000L, 240_000L), candidates.single().entries.map { it.durationMs })
+        assertEquals(listOf("dead1.test", "working.test"), hosts)
+    }
 }

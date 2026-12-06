@@ -60,7 +60,7 @@ class SourceHttpTest {
         val original = requireNotNull(capturedRequest.get())
         val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
         assertEquals("https://www.dlsite.com/maniax/work/=/product_id/RJ362053.html", original.url.toString())
-        assertEquals("locale=ja-jp", request.getHeader("Cookie"))
+        assertEquals("locale=ja-jp; adultchecked=1", request.getHeader("Cookie"))
         assertEquals(SourceId.ASMR_ONE.requestHeaders()["User-Agent"], request.getHeader("User-Agent"))
         assertNull(request.getHeader("Origin"))
         assertNull(request.getHeader("Referer"))

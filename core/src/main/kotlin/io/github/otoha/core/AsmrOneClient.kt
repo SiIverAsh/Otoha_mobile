@@ -130,7 +130,7 @@ class AsmrOneClient internal constructor(
         val numericId = canonical.drop(2).toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
         return try {
             val tracks = withTimeoutOrNull(FALLBACK_TRACKS_TIMEOUT_MS) {
-                acrossMirrors("/api/tracks/$numericId") {
+                acrossMirrors("/api/tracks/$numericId", perMirrorTimeoutMs = FALLBACK_MIRROR_TIMEOUT_MS) {
                     AsmrOneParser.tracks(it, WorkRef(source, numericId.toString()))
                 }
             } ?: return emptyList()
@@ -156,7 +156,11 @@ class AsmrOneClient internal constructor(
         return outcome.getOrThrow()
     }
 
-    private suspend fun <T> acrossMirrors(path: String, parse: (String) -> T): T {
+    private suspend fun <T> acrossMirrors(
+        path: String,
+        perMirrorTimeoutMs: Long = mirrorTimeoutMs,
+        parse: (String) -> T,
+    ): T {
         val preferred = lastSuccessfulMirror.get()
         val ordered = if (preferred == null) mirrors else listOf(preferred) + mirrors.filterNot { it == preferred }
         var lastError: IOException? = null
@@ -164,7 +168,7 @@ class AsmrOneClient internal constructor(
             try {
                 val url = mirror.trimEnd('/') + path
                 val body = if (ordered.size == 1) request(url, source) else
-                    withTimeoutOrNull(mirrorTimeoutMs) { request(url, source) }
+                    withTimeoutOrNull(perMirrorTimeoutMs) { request(url, source) }
                         ?: throw SocketTimeoutException("ASMR.one 镜像响应超时")
                 val result = withContext(Dispatchers.Default) { parse(body) }
                 currentCoroutineContext().ensureActive()
@@ -192,7 +196,8 @@ class AsmrOneClient internal constructor(
         }
 
         private const val SERIES_MEMBER_CONCURRENCY = 4
-        private const val FALLBACK_TRACKS_TIMEOUT_MS = 6_000L
+        private const val FALLBACK_MIRROR_TIMEOUT_MS = 3_500L
+        private const val FALLBACK_TRACKS_TIMEOUT_MS = 16_000L
         val DEFAULT_MIRRORS = listOf("https://api.asmr-200.com", "https://api.asmr.one", "https://api.asmr-100.com", "https://api.asmr-300.com")
 
         internal fun filterKeyword(filters: BrowseFilters): String {

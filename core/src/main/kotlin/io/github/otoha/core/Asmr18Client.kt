@@ -157,7 +157,7 @@ class Asmr18Client(
 
     private companion object {
         const val UNSUPPORTED_RELEASE_ORDER = "ASMR18 在线列表仅支持站点默认排序"
-        const val PLAYLIST_TIMEOUT_MS = 6_000L
+        const val PLAYLIST_TIMEOUT_MS = 12_000L
         val logger: Logger = Logger.getLogger(Asmr18Client::class.java.name)
     }
 }

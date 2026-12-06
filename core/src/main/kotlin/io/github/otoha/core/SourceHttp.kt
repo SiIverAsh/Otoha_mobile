@@ -254,7 +254,7 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
     internal suspend fun getDlsiteSeriesPage(series: FacetValue, page: Int, order: ReleaseOrder): DlsiteSeriesPage {
         val request = Request.Builder().url(dlsiteSeriesUrl(series, page, order))
             .header("User-Agent", SOURCE_USER_AGENT)
-            .header("Cookie", "locale=ja-jp")
+            .header("Cookie", DLSITE_COOKIE)
             .build()
         val html = fetch(request, dlsiteGate).decodeText()
         return withContext(Dispatchers.Default) { parseDlsiteSeriesPage(html, page) }
@@ -269,7 +269,7 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
         val url = baseUrl.newBuilder().addPathSegment("$workNumber.html").build()
         val request = Request.Builder().url(url)
             .header("User-Agent", SOURCE_USER_AGENT)
-            .header("Cookie", "locale=ja-jp")
+            .header("Cookie", DLSITE_COOKIE)
             .build()
         return fetch(request, dlsiteGate).decodeText()
     }
@@ -281,17 +281,22 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
         val request = Request.Builder().url(url).apply {
             source.requestHeaders().forEach { (key, value) -> header(key, value) }
         }.build()
-        return fetch(request, gates.getValue(source))
+        val gate = if (source == SourceId.ASMR18 && Asmr18Parser.validMediaUrl(url)) null else gates.getValue(source)
+        return fetch(request, gate)
     }
 
-    private suspend fun fetch(request: Request, gate: Gate): Payload {
+    private suspend fun fetch(request: Request, gate: Gate?): Payload {
         val call = client.newCall(request)
-        gate.mutex.withLock {
-            val now = System.nanoTime() / 1_000_000
-            val wait = gate.lastStartMs?.let { 500L - (now - it) } ?: 0L
-            if (wait > 0) delay(wait)
+        if (gate != null) {
+            gate.mutex.withLock {
+                val now = System.nanoTime() / 1_000_000
+                val wait = gate.lastStartMs?.let { 500L - (now - it) } ?: 0L
+                if (wait > 0) delay(wait)
+                currentCoroutineContext().ensureActive()
+                gate.lastStartMs = System.nanoTime() / 1_000_000
+            }
+        } else {
             currentCoroutineContext().ensureActive()
-            gate.lastStartMs = System.nanoTime() / 1_000_000
         }
 
         return suspendCancellableCoroutine { continuation ->
@@ -349,6 +354,7 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
 
     companion object {
         internal const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        private const val DLSITE_COOKIE = "locale=ja-jp; adultchecked=1"
         private const val MAX_LANGUAGE_EDITION_BRANCHES = 8
         private const val MAX_ASMR18_EDITION_PROBES = 8
         private val dlsiteHomeWorkBase = "https://www.dlsite.com/home/work/=/product_id/".toHttpUrl()
