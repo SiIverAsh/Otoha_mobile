@@ -76,6 +76,143 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
         }
     }
 
+    suspend fun getAsmr18LanguageEditions(work: WorkSummary): WorkLanguageInfo? =
+        getAsmr18LanguageEditions(work) { url -> get(url, SourceId.ASMR18) }
+
+    /**
+     * Resolves DLsite translation links for an ASMR18 work, probing candidate sibling RJ pages
+     * on ASMR18 so only playable editions are returned.
+     */
+    suspend fun getAsmr18LanguageEditions(
+        work: WorkSummary,
+        readAsmr18Page: suspend (String) -> String,
+    ): WorkLanguageInfo? {
+        if (work.ref.source != SourceId.ASMR18) return null
+        val parts = work.ref.id.split('/')
+        if (parts.size != 2) return null
+        val category = parts[0]
+        if (category !in Asmr18Parser.categories) return null
+        val currentNumber = AsmrOneParser.canonicalWorkNumber(parts[1])
+        if (!currentNumber.startsWith("RJ")) return null
+        if (work.workNumber.isNotBlank() && AsmrOneParser.canonicalWorkNumber(work.workNumber) != currentNumber) {
+            return null
+        }
+
+        val currentRecord = getDlsiteProduct(work, currentNumber) { body, edition, _ ->
+            parseDlsiteLanguageRecord(body, edition)
+        } ?: return null
+        val rootFromRecord = currentRecord.originalWorkNumber
+        val declared = if (currentRecord.declaredEditions.isNotEmpty()) {
+            currentRecord.declaredEditions
+        } else if (rootFromRecord.isNotEmpty() && rootFromRecord != currentNumber) {
+            getDlsiteProduct(work, rootFromRecord) { body, edition, _ ->
+                parseDlsiteLanguageRecord(body, edition)
+            }?.declaredEditions.orEmpty()
+        } else emptyList()
+
+        if (declared.size < 2 && rootFromRecord.isEmpty()) return null
+
+        data class ProbeTarget(
+            val workNumber: String,
+            val parentWorkNumber: String = "",
+            val lang: String = "",
+            val label: String = "",
+            val isOriginal: Boolean = false,
+        )
+
+        val probeTargets = LinkedHashMap<String, ProbeTarget>()
+        if (rootFromRecord.isNotEmpty() && rootFromRecord != currentNumber) {
+            probeTargets[rootFromRecord] = ProbeTarget(
+                workNumber = rootFromRecord,
+                lang = "JPN",
+                label = "日本語",
+                isOriginal = true,
+            )
+        }
+        for (edition in declared.take(MAX_LANGUAGE_EDITION_BRANCHES)) {
+            if (edition.workNumber == currentNumber) continue
+            if (edition.workNumber == rootFromRecord) {
+                probeTargets[rootFromRecord] = ProbeTarget(
+                    workNumber = rootFromRecord,
+                    lang = edition.lang.ifBlank { "JPN" },
+                    label = edition.label.ifBlank { "日本語" },
+                    isOriginal = true,
+                )
+                continue
+            }
+            val record = getDlsiteProduct(work, edition.workNumber) { body, target, _ ->
+                parseDlsiteLanguageRecord(body, target)
+            }
+            if (record == null) {
+                probeTargets.putIfAbsent(
+                    edition.workNumber,
+                    ProbeTarget(
+                        workNumber = edition.workNumber,
+                        lang = edition.lang,
+                        label = edition.label,
+                        isOriginal = edition.workNumber == rootFromRecord,
+                    ),
+                )
+            } else if (record.isParent && record.childWorkNumbers.isNotEmpty()) {
+                for (childNo in record.childWorkNumbers) {
+                    if (childNo == currentNumber) continue
+                    probeTargets.putIfAbsent(
+                        childNo,
+                        ProbeTarget(
+                            workNumber = childNo,
+                            parentWorkNumber = edition.workNumber,
+                            lang = record.lang.ifBlank { edition.lang },
+                            label = edition.label,
+                            isOriginal = false,
+                        ),
+                    )
+                }
+            } else if (!record.isParent) {
+                probeTargets[record.workNumber] = ProbeTarget(
+                    workNumber = record.workNumber,
+                    parentWorkNumber = record.parentWorkNumber,
+                    lang = record.lang.ifBlank { edition.lang },
+                    label = edition.label,
+                    isOriginal = record.isOriginal || record.workNumber == rootFromRecord,
+                )
+            }
+        }
+
+        val siblings = mutableListOf<PlayableEditionCandidate>()
+        for (target in probeTargets.values.take(MAX_ASMR18_EDITION_PROBES)) {
+            val candidateUrl = "${Asmr18Parser.baseUrl}/$category/${target.workNumber.lowercase( java.util.Locale.ROOT )}/"
+            val html = readPublishedPage { readAsmr18Page(candidateUrl) } ?: continue
+            val parsed = withContext(Dispatchers.Default) {
+                runCatching { Asmr18Parser.parseWork(candidateUrl, html) }.getOrNull()
+            } ?: continue
+            siblings += PlayableEditionCandidate(
+                ref = parsed.summary.ref,
+                workNumber = target.workNumber,
+                parentWorkNumber = target.parentWorkNumber,
+                lang = target.lang,
+                label = target.label,
+                title = parsed.summary.title,
+                isOriginal = target.isOriginal,
+            )
+        }
+
+        val info = WorkLanguageEditions.buildLanguageInfo(
+            current = PlayableEditionCandidate(
+                ref = work.ref,
+                workNumber = currentNumber,
+                parentWorkNumber = currentRecord.parentWorkNumber,
+                lang = currentRecord.lang,
+                title = work.title,
+                isOriginal = currentRecord.isOriginal,
+            ),
+            explicitOriginalWorkNumber = rootFromRecord,
+            isOriginalFlag = currentRecord.isOriginal,
+            declaredEditions = declared,
+            siblings = siblings,
+        )
+        return info.takeIf { it.originalWorkNumber.isNotEmpty() || it.languageEditions.isNotEmpty() }
+    }
+
     private suspend fun getAsmr18Metadata(ref: WorkRef): WorkMetadata? {
         val url = try {
             Asmr18Parser.pageUrl(ref.pageUrl.ifBlank { "${Asmr18Parser.baseUrl}/${ref.id}/" })
@@ -212,6 +349,8 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
 
     companion object {
         internal const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        private const val MAX_LANGUAGE_EDITION_BRANCHES = 8
+        private const val MAX_ASMR18_EDITION_PROBES = 8
         private val dlsiteHomeWorkBase = "https://www.dlsite.com/home/work/=/product_id/".toHttpUrl()
         private val dlsiteManiaxWorkBase = "https://www.dlsite.com/maniax/work/=/product_id/".toHttpUrl()
 

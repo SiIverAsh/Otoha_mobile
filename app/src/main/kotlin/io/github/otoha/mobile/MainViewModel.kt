@@ -12,11 +12,14 @@ import io.github.otoha.core.CatalogPage
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.LanguageEdition
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
+import io.github.otoha.core.WorkLanguageEditions
+import io.github.otoha.core.WorkLanguageInfo
 import io.github.otoha.core.WorkMetadata
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
@@ -106,6 +109,7 @@ data class MainUi(
     val search: SearchUi = SearchUi(),
     val detail: WorkDetail? = null,
     val detailLoading: Boolean = false,
+    val switchingEditionRef: WorkRef? = null,
     val message: String? = null,
     val restoring: Boolean = false,
     val clearingCoverCache: Boolean = false,
@@ -152,7 +156,9 @@ class MainViewModel internal constructor(
             size > MAX_KNOWN_WORKS
     }
     private val worksWithoutSeries = mutableSetOf<String>()
+    private val worksWithoutLanguageEditions = mutableSetOf<String>()
     private val metadataCache = LruCache<String, WorkMetadata>(METADATA_CACHE_SIZE)
+    private val languageInfoCache = LruCache<String, WorkLanguageInfo>(METADATA_CACHE_SIZE)
     private val releaseDates = LruCache<String, CachedReleaseDate>(RELEASE_DATE_CACHE_SIZE)
     private val releaseDateLookup = Mutex()
     private val facetCache = mutableMapOf<Pair<SourceId, FacetKind>, List<FacetValue>>()
@@ -439,15 +445,44 @@ class MainViewModel internal constructor(
         }
     private fun rememberWorks(works: List<WorkSummary>) {
         val learnedSeries = works.any { it.series != null && it.series != knownWorks[it.ref.key]?.series }
+        val learnedEditions = works.any { incoming ->
+            val previous = knownWorks[incoming.ref.key]
+            (incoming.originalWorkNumber.isNotEmpty() && incoming.originalWorkNumber != previous?.originalWorkNumber) ||
+                (incoming.languageEditions.isNotEmpty() && incoming.languageEditions != previous?.languageEditions)
+        }
         works.forEach { incoming ->
+            if (incoming.originalWorkNumber.isNotEmpty() || incoming.languageEditions.isNotEmpty()) {
+                val info = WorkLanguageInfo(incoming.originalWorkNumber, incoming.languageEditions)
+                languageInfoCache.put(incoming.ref.key, info)
+                if (incoming.languageEditions.size >= 2) {
+                    incoming.languageEditions.forEach { edition -> languageInfoCache.put(edition.ref.key, info) }
+                }
+            }
             val previous = knownWorks[incoming.ref.key]
             val merged = FacetDiscovery.merge(previous, incoming)
-            val date = previous?.releaseDate.orEmpty()
-            knownWorks[incoming.ref.key] = if (merged.releaseDate.isEmpty() && date.isNotEmpty()) {
-                merged.copy(releaseDate = date)
-            } else merged
+            val date = merged.releaseDate.ifEmpty { previous?.releaseDate.orEmpty() }
+            val cachedLang = languageInfoCache.get(incoming.ref.key)
+            val origNo = merged.originalWorkNumber
+                .ifEmpty { cachedLang?.originalWorkNumber.orEmpty() }
+                .ifEmpty { previous?.originalWorkNumber.orEmpty() }
+            val editions = merged.languageEditions
+                .ifEmpty { cachedLang?.languageEditions.orEmpty() }
+                .ifEmpty { previous?.languageEditions.orEmpty() }
+            knownWorks[incoming.ref.key] = if (
+                date == merged.releaseDate &&
+                origNo == merged.originalWorkNumber &&
+                editions == merged.languageEditions
+            ) {
+                merged
+            } else {
+                merged.copy(
+                    releaseDate = date,
+                    originalWorkNumber = origNo,
+                    languageEditions = editions,
+                )
+            }
         }
-        if (learnedSeries) {
+        if (learnedSeries || learnedEditions) {
             val current = state.value
             mutableState.value = current.copy(
                 catalog = current.catalog.withKnownSeries(),
@@ -463,16 +498,32 @@ class MainViewModel internal constructor(
 
     private fun CatalogUi.withKnownSeries(): CatalogUi = copy(works = works.map(::withKnownSeries))
 
-    /** Restores known series and release dates to sparse list and saved cards. */
+    /** Restores known series, release dates, and language editions to sparse list and saved cards. */
     internal fun withKnownSeries(work: WorkSummary): WorkSummary {
         val key = work.ref.key
         val known = knownWorks[key]
+        val cachedLang = languageInfoCache.get(key)
         val releaseDate = work.releaseDate.ifEmpty { releaseDates.get(key)?.value ?: known?.releaseDate.orEmpty() }
         val series = known?.series ?: work.series
         val facets = if (series == null || work.series == series) work.facets
             else work.facets.filterNot { it.kind == FacetKind.SERIES } + series
-        if (facets === work.facets && releaseDate == work.releaseDate) return work
-        return work.copy(facets = facets, releaseDate = releaseDate)
+        val originalWorkNumber = work.originalWorkNumber
+            .ifEmpty { cachedLang?.originalWorkNumber.orEmpty() }
+            .ifEmpty { known?.originalWorkNumber.orEmpty() }
+        val languageEditions = work.languageEditions
+            .ifEmpty { cachedLang?.languageEditions.orEmpty() }
+            .ifEmpty { known?.languageEditions.orEmpty() }
+        if (facets === work.facets &&
+            releaseDate == work.releaseDate &&
+            originalWorkNumber == work.originalWorkNumber &&
+            languageEditions == work.languageEditions
+        ) return work
+        return work.copy(
+            facets = facets,
+            releaseDate = releaseDate,
+            originalWorkNumber = originalWorkNumber,
+            languageEditions = languageEditions,
+        )
     }
 
     private fun discovered(source: SourceId, kind: FacetKind): List<FacetValue> {
@@ -645,14 +696,42 @@ class MainViewModel internal constructor(
         if (!visible(work)) { message("请先在设置中启用分级内容显示"); return }
         open(work.ref, knownWork = work)
     }
+
+    /** Switches to another language edition of the currently opened work in place. */
+    fun selectEdition(edition: LanguageEdition) {
+        val currentDetail = state.value.detail ?: return
+        if (edition.ref.source != currentDetail.summary.ref.source) return
+        if (edition.ref.key == currentDetail.summary.ref.key) return
+        if (state.value.switchingEditionRef?.key == edition.ref.key) return
+        loadDetail(
+            ref = edition.ref,
+            knownWork = knownWorks[edition.ref.key],
+            previousEdition = currentDetail.summary,
+        )
+    }
+
     private fun open(ref: WorkRef, knownWork: WorkSummary? = null) {
-        if (detailRef?.key == ref.key && (state.value.detailLoading || state.value.detail != null)) return
+        if (detailRef?.key == ref.key &&
+            (state.value.detailLoading || (state.value.detail != null && state.value.switchingEditionRef == null))
+        ) return
+        loadDetail(ref, knownWork = knownWork, previousEdition = null)
+    }
+
+    private fun loadDetail(
+        ref: WorkRef,
+        knownWork: WorkSummary? = null,
+        previousEdition: WorkSummary? = null,
+    ) {
         player.ensureConnected()
         detailJob?.cancel()
         detailRef = ref
         val requestRevision = revision(ref.source)
         val client = sourceFor(ref.source)
-        mutableState.value = state.value.copy(detail = null, detailLoading = true)
+        mutableState.value = if (previousEdition == null) {
+            state.value.copy(detail = null, detailLoading = true, switchingEditionRef = null)
+        } else {
+            state.value.copy(detailLoading = false, switchingEditionRef = ref)
+        }
         detailJob = viewModelScope.launch {
             try {
                 val received = client.detail(ref)
@@ -663,30 +742,99 @@ class MainViewModel internal constructor(
                 val summary = withCardMetadata.summary
                 val selected = knownWork?.takeIf { it.ref.key == summary.ref.key }
                 val series = knownWorks[summary.ref.key]?.series ?: selected?.series
-                val result = if (series != null && summary.series == null) {
-                    withCardMetadata.copy(summary = summary.copy(facets = summary.facets + series))
-                } else withCardMetadata
+                val summaryWithSeries = if (series != null && summary.series == null) {
+                    summary.copy(facets = summary.facets + series)
+                } else summary
+                val mergedSummary = WorkLanguageEditions.mergeSummary(
+                    withKnownSeries(summaryWithSeries),
+                    previousEdition ?: selected,
+                )
+                val result = withCardMetadata.copy(summary = mergedSummary)
                 if (result.summary.ref.source == SourceId.ASMR18 && result.summary.releaseDate.isNotEmpty()) {
                     releaseDates.put(result.summary.ref.key, CachedReleaseDate(result.summary.releaseDate))
                     persistReleaseDate(result.summary)
                 }
                 rememberWorks(listOf(result.summary))
                 if (!visible(result.summary)) {
-                    mutableState.value = state.value.copy(detailLoading = false)
-                    message("此作品的分级信息不在当前显示范围内")
+                    if (previousEdition != null) {
+                        detailRef = previousEdition.ref
+                        mutableState.value = state.value.copy(switchingEditionRef = null)
+                        message("此语言版本的分级信息不在当前显示范围内")
+                    } else {
+                        mutableState.value = state.value.copy(detailLoading = false, switchingEditionRef = null)
+                        message("此作品的分级信息不在当前显示范围内")
+                    }
                     return@launch
                 }
-                mutableState.value = state.value.copy(detail = result, detailLoading = false)
+                mutableState.value = state.value.copy(
+                    detail = result,
+                    detailLoading = false,
+                    switchingEditionRef = null,
+                )
                 if (ref.source == SourceId.ASMR_ONE) discoverSeries(client, result.summary)
+                if (result.summary.languageEditions.isEmpty()) discoverLanguageEditions(client, result.summary)
             } catch (cancel: CancellationException) { throw cancel
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (revision(ref.source) == requestRevision)
-                    mutableState.value = state.value.copy(detailLoading = false,
-                        message = error.message ?: "作品加载失败，请重试")
+                if (revision(ref.source) == requestRevision) {
+                    if (previousEdition != null) {
+                        detailRef = previousEdition.ref
+                        mutableState.value = state.value.copy(
+                            switchingEditionRef = null,
+                            message = error.message ?: "语言版本加载失败，请重试",
+                        )
+                    } else {
+                        mutableState.value = state.value.copy(
+                            detailLoading = false,
+                            switchingEditionRef = null,
+                            message = error.message ?: "作品加载失败，请重试",
+                        )
+                    }
+                }
             }
         }
     }
+
+    private suspend fun discoverLanguageEditions(client: SourceClient, work: WorkSummary) {
+        val key = work.ref.key
+        if (withKnownSeries(work).languageEditions.size >= 2) return
+        languageInfoCache.get(key)?.let { cached ->
+            if (cached.originalWorkNumber.isNotEmpty() || cached.languageEditions.isNotEmpty()) {
+                rememberWorks(
+                    listOf(
+                        work.copy(
+                            originalWorkNumber = cached.originalWorkNumber.ifEmpty { work.originalWorkNumber },
+                            languageEditions = cached.languageEditions.ifEmpty { work.languageEditions },
+                        ),
+                    ),
+                )
+                return
+            }
+        }
+        if (key in worksWithoutLanguageEditions) return
+        currentCoroutineContext().ensureActive()
+        val info = try {
+            client.lookupLanguageEditions(work)
+        } catch (error: IOException) {
+            Log.w("MainViewModel", "Language edition lookup failed (${error.javaClass.simpleName})")
+            return
+        }
+        currentCoroutineContext().ensureActive()
+        if (info == null || (info.originalWorkNumber.isEmpty() && info.languageEditions.isEmpty())) {
+            worksWithoutLanguageEditions += key
+        } else {
+            val known = knownWorks[key] ?: work
+            rememberWorks(
+                listOf(
+                    known.copy(
+                        originalWorkNumber = info.originalWorkNumber.ifEmpty { known.originalWorkNumber },
+                        languageEditions = info.languageEditions.ifEmpty { known.languageEditions },
+                    ),
+                ),
+            )
+        }
+    }
+
     fun openLink(raw: String) {
         val uri = runCatching { URI(raw.trim()) }.getOrNull()
         val path = uri?.path?.lowercase().orEmpty()
@@ -702,7 +850,7 @@ class MainViewModel internal constructor(
     fun closeDetail() {
         detailJob?.cancel()
         detailRef = null
-        mutableState.value = state.value.copy(detail = null, detailLoading = false)
+        mutableState.value = state.value.copy(detail = null, detailLoading = false, switchingEditionRef = null)
     }
     fun play(detail: WorkDetail, track: AudioTrack) {
         if (visible(detail.summary)) {

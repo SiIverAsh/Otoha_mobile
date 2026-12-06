@@ -157,13 +157,20 @@ internal fun OtohaIconButton(
 
 /** Displays a selectable filter with a single-line label. */
 @Composable
-internal fun OtohaFilterChip(selected: Boolean, onClick: () -> Unit, label: String, modifier: Modifier = Modifier) {
+internal fun OtohaFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
     val press = rememberButtonPress()
     FilterChip(
         selected = selected,
         onClick = onClick,
         label = { ButtonLabel(label, maxLines = 1) },
         modifier = modifier.then(press.modifier),
+        enabled = enabled,
         interactionSource = press.interactionSource,
     )
 }

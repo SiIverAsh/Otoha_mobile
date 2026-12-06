@@ -128,11 +128,80 @@ object AsmrOneParser {
         val facets = (listOfNotNull(series, circleObject?.let { toFacet(it, FacetKind.CIRCLE) }) +
             actorObjects.mapNotNull { toFacet(it, FacetKind.ACTOR) } +
             tagObjects.mapNotNull { toFacet(it, FacetKind.TAG) }).distinctBy { it.key }
+        val ref = WorkRef(SourceId.ASMR_ONE, identity, "https://asmr.one/work/$identity")
+        val languageInfo = parseLanguageInfo(item, ref, workNumber, title)
         return WorkSummary(
-            ref = WorkRef(SourceId.ASMR_ONE, identity, "https://asmr.one/work/$identity"),
+            ref = ref,
             title = title, workNumber = workNumber, coverUrl = firstMediaUrl(item, "mainCoverUrl", "samCoverUrl", "thumbnailCoverUrl"),
             circle = circle, actors = actors, tags = tags, rating = rating, facets = facets,
             releaseDate = parseReleaseDate(item.string("release")),
+            originalWorkNumber = languageInfo.originalWorkNumber,
+            languageEditions = languageInfo.languageEditions,
+        )
+    }
+
+    private fun parseLanguageInfo(
+        item: JsonObject,
+        ref: WorkRef,
+        workNumber: String,
+        title: String,
+    ): WorkLanguageInfo {
+        val translationInfo = item["translation_info"] as? JsonObject
+        val explicitOriginal = canonicalWorkNumber(item.string("original_workno"))
+            .ifBlank { canonicalWorkNumber(translationInfo?.string("original_workno").orEmpty()) }
+        val parentWorkNumber = canonicalWorkNumber(translationInfo?.string("parent_workno").orEmpty())
+        val isOriginalFlag = translationInfo?.get("is_original")?.booleanValue()
+        val currentLang = translationInfo?.string("lang").orEmpty().trim()
+        val declaredEditions = (item["language_editions"] as? JsonArray).orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .mapNotNull { edition ->
+                val type = edition.string("edition_type").trim()
+                if (type.isNotEmpty() && !type.equals("language", ignoreCase = true)) return@mapNotNull null
+                val editionWorkNo = canonicalWorkNumber(edition.string("workno"))
+                if (editionWorkNo.isEmpty()) return@mapNotNull null
+                DeclaredLanguageEdition(
+                    workNumber = editionWorkNo,
+                    lang = edition.string("lang").trim(),
+                    label = edition.string("label").trim(),
+                    displayOrder = edition.number("display_order"),
+                )
+            }
+        val siblings = (item["other_language_editions_in_db"] as? JsonArray).orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .mapNotNull { other ->
+                val numericId = other.number("id")?.takeIf { it > 0 }?.toString()
+                    ?: other.string("id").trim().toIntOrNull()?.takeIf { it > 0 }?.toString()
+                val siblingWorkNo = canonicalWorkNumber(other.string("source_id"))
+                val siblingIdentity = numericId ?: siblingWorkNo
+                if (siblingIdentity.isBlank()) return@mapNotNull null
+                val siblingRef = WorkRef(SourceId.ASMR_ONE, siblingIdentity, "https://asmr.one/work/$siblingIdentity")
+                if (siblingRef.key == ref.key) return@mapNotNull null
+                val siblingLang = other.string("lang").trim()
+                PlayableEditionCandidate(
+                    ref = siblingRef,
+                    workNumber = siblingWorkNo,
+                    lang = siblingLang,
+                    label = siblingLang,
+                    title = other.string("title").trim(),
+                    isOriginal = other["is_original"].booleanValue() == true,
+                )
+            }
+        if (explicitOriginal.isEmpty() && declaredEditions.size < 2 && siblings.isEmpty()) {
+            return WorkLanguageInfo()
+        }
+        return WorkLanguageEditions.buildLanguageInfo(
+            current = PlayableEditionCandidate(
+                ref = ref,
+                workNumber = workNumber,
+                parentWorkNumber = parentWorkNumber,
+                lang = currentLang,
+                title = title,
+                isOriginal = isOriginalFlag == true,
+            ),
+            explicitOriginalWorkNumber = explicitOriginal,
+            isOriginalFlag = isOriginalFlag,
+            declaredEditions = declaredEditions,
+            siblings = siblings,
         )
     }
 

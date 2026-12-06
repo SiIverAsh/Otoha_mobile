@@ -59,6 +59,21 @@ data class WorkRef(val source: SourceId, val id: String, val pageUrl: String = "
 }
 
 @Serializable
+data class LanguageEdition(
+    val ref: WorkRef,
+    val lang: String = "",
+    val label: String,
+    val workNumber: String = "",
+    val title: String = "",
+    val isOriginal: Boolean = false,
+)
+
+data class WorkLanguageInfo(
+    val originalWorkNumber: String = "",
+    val languageEditions: List<LanguageEdition> = emptyList(),
+)
+
+@Serializable
 data class WorkSummary(
     val ref: WorkRef,
     val title: String,
@@ -70,9 +85,16 @@ data class WorkSummary(
     val rating: ContentRating = ContentRating.UNKNOWN,
     val facets: List<FacetValue> = emptyList(),
     val releaseDate: String = "",
+    val originalWorkNumber: String = "",
+    val languageEditions: List<LanguageEdition> = emptyList(),
 ) {
     /** The series identified by the source's catalog or by DLsite. */
     val series: FacetValue? get() = facets.firstOrNull { it.kind == FacetKind.SERIES }
+
+    /** Canonical work-group root (original DLsite work number when linked, or this edition's own work number). */
+    val canonicalWorkNumber: String
+        get() = AsmrOneParser.canonicalWorkNumber(originalWorkNumber)
+            .ifBlank { AsmrOneParser.canonicalWorkNumber(workNumber) }
 }
 
 @Serializable
@@ -119,6 +141,12 @@ interface SourceClient {
     }
     /** Resolves the series when a catalog row lacks its official identifier. */
     suspend fun lookupSeries(work: WorkSummary): FacetValue? = work.series
+
+    /** Resolves linked language editions when a catalog or detail page lacks upstream edition metadata. */
+    suspend fun lookupLanguageEditions(work: WorkSummary): WorkLanguageInfo? =
+        if (work.originalWorkNumber.isNotEmpty() || work.languageEditions.isNotEmpty()) {
+            WorkLanguageInfo(work.originalWorkNumber, work.languageEditions)
+        } else null
 
     suspend fun facetOptions(kind: FacetKind): List<FacetValue> = emptyList()
 }

@@ -57,6 +57,14 @@ class Asmr18Client(
         return Asmr18Parser.parseFacetOptions(kind, request(url, source))
     }
 
+    override suspend fun lookupLanguageEditions(work: WorkSummary): WorkLanguageInfo? {
+        require(work.ref.source == source) { "作品音源不匹配" }
+        if (work.languageEditions.size >= 2) {
+            return WorkLanguageInfo(work.originalWorkNumber, work.languageEditions)
+        }
+        return http.getAsmr18LanguageEditions(work) { url -> request(url, source) }
+    }
+
     override suspend fun detail(ref: WorkRef): WorkDetail {
         require(ref.source == source) { "作品音源不匹配" }
         val url = Asmr18Parser.pageUrl(ref.pageUrl.ifBlank { "${Asmr18Parser.baseUrl}/${ref.id}/" })

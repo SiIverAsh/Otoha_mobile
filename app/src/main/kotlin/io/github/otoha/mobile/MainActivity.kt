@@ -149,9 +149,11 @@ import io.github.otoha.core.AsmrOneClient
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.LanguageEdition
 import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
+import io.github.otoha.core.WorkLanguageEditions
 import io.github.otoha.core.WorkSummary
 import io.github.otoha.core.requestHeaders
 import java.time.LocalDate
@@ -654,6 +656,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 playlist.works.any { it.ref.key == displayedDetail.summary.ref.key }
                             },
                             onAddToPlaylist = { playlistTarget = displayedDetail.summary },
+                            switchingEditionKey = state.switchingEditionRef?.key,
+                            onSelectEdition = vm::selectEdition,
                         )
                     }
                 }
@@ -796,7 +800,8 @@ internal fun CatalogScreen(
     val selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }
     PagedWorkList(state.catalog, gridState, restricted, onPage, onDisplaySettings,
         if (state.filters.isEmpty) "音源暂未返回作品" else "音源没有返回符合当前条件的作品",
-        state.source.other(), onSource, workItems = { workGridItems(it, onOpen, selectedSeries) }) {
+        state.source.other(), onSource,
+        workItems = { workGridItems(WorkLanguageEditions.mergeCatalogWorks(it), onOpen, selectedSeries) }) {
         fullWidthItem {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -981,7 +986,7 @@ private fun SearchScreen(
         } else {
             PagedWorkList(search.pages[source] ?: CatalogUi(), gridState, restricted, { onPage(source, it) },
                 onDisplaySettings, "此音源未找到相关作品", source.other(), onSource,
-                workItems = { individualWorkItems(it, onOpen) })
+                workItems = { individualWorkItems(WorkLanguageEditions.mergeCatalogWorks(it), onOpen) })
         }
     }
 }
@@ -1174,7 +1179,23 @@ private fun WorkCardContent(work: WorkSummary, showSource: Boolean, releaseDate:
     }
     Column(Modifier.padding(WorkCardPadding), verticalArrangement = Arrangement.spacedBy(WorkCardRowSpacing)) {
         ScrollingTitle(work.title, style = MaterialTheme.typography.titleSmall)
-        WorkRatingBadge(work.rating)
+        val ratingLabel = PlayerInfo.ratingLabel(work.rating)
+        val editionCount = work.languageEditions.size
+        if (ratingLabel != null || editionCount >= 2) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WorkRatingBadge(work.rating)
+                if (editionCount >= 2) {
+                    PlayerBadge(
+                        text = "$editionCount 语言",
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
+        }
         val source = work.ref.source.takeIf { showSource }?.displayName().orEmpty()
         val credit = listOf(source, work.workNumber, work.circle)
             .filter(String::isNotBlank)
@@ -1270,6 +1291,8 @@ internal fun DetailScreen(
     onPlay: (AudioTrack) -> Unit,
     playlistCount: Int = 0,
     onAddToPlaylist: (() -> Unit)? = null,
+    switchingEditionKey: String? = null,
+    onSelectEdition: (LanguageEdition) -> Unit = {},
 ) {
     val tracksByDirectory = remember(detail.tracks) { detail.tracks.groupBy { it.directory } }
     val hasSingleChapterQueue = remember(tracksByDirectory, detail.tracks) {
@@ -1317,6 +1340,16 @@ internal fun DetailScreen(
                     }
                 }
                 DlsiteProductButton(detail.summary)
+            }
+        }
+        if (detail.summary.languageEditions.size >= 2) {
+            item(key = "language-editions") {
+                DetailLanguageEditions(
+                    currentRefKey = detail.summary.ref.key,
+                    editions = detail.summary.languageEditions,
+                    switchingEditionKey = switchingEditionKey,
+                    onSelectEdition = onSelectEdition,
+                )
             }
         }
         item {
@@ -1420,6 +1453,36 @@ private fun DetailTrackButton(track: AudioTrack, title: String, onPlay: (() -> U
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DetailLanguageEditions(
+    currentRefKey: String,
+    editions: List<LanguageEdition>,
+    switchingEditionKey: String?,
+    onSelectEdition: (LanguageEdition) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "语言",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.secondary,
+        )
+        editions.forEach { edition ->
+            val isCurrent = edition.ref.key == currentRefKey
+            val isSwitching = edition.ref.key == switchingEditionKey
+            OtohaFilterChip(
+                selected = isCurrent,
+                onClick = { if (!isCurrent && switchingEditionKey == null) onSelectEdition(edition) },
+                label = if (isSwitching) "${edition.label}…" else edition.label,
+                enabled = switchingEditionKey == null || isCurrent || isSwitching,
+            )
         }
     }
 }

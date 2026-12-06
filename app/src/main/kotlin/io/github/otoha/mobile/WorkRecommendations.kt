@@ -130,5 +130,5 @@ internal object WorkRecommendations {
     }
 
     private fun workIdentity(work: WorkSummary): String =
-        AsmrOneParser.canonicalWorkNumber(work.workNumber).takeIf { it.startsWith("RJ") } ?: work.ref.key
+        work.canonicalWorkNumber.takeIf { it.startsWith("RJ") } ?: work.ref.key
 }

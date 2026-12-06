@@ -93,6 +93,46 @@ class WorkRecommendationsTest {
     }
 
     @Test
+    fun deduplicatesLanguageEditionsSharingTheSameOriginalWorkNumber() {
+        val heardChinese = WorkSummary(
+            WorkRef(SourceId.ASMR_ONE, "1683351"),
+            title = "简中版",
+            workNumber = "RJ01683351",
+            tags = listOf("耳かき"),
+            originalWorkNumber = "RJ01671143",
+        )
+        val unseenJapanese = WorkSummary(
+            WorkRef(SourceId.ASMR_ONE, "1671143"),
+            title = "原版",
+            workNumber = "RJ01671143",
+            tags = listOf("耳かき"),
+            originalWorkNumber = "RJ01671143",
+        )
+        val candidateA = WorkSummary(
+            WorkRef(SourceId.ASMR_ONE, "305407"),
+            title = "作品A 原版",
+            workNumber = "RJ305407",
+            tags = listOf("耳かき"),
+            originalWorkNumber = "RJ305407",
+        )
+        val candidateAChinese = WorkSummary(
+            WorkRef(SourceId.ASMR_ONE, "403014"),
+            title = "作品A 简中",
+            workNumber = "RJ403014",
+            tags = listOf("耳かき"),
+            originalWorkNumber = "RJ305407",
+        )
+
+        val ranked = WorkRecommendations.rank(
+            interests = mapOf("耳かき" to 3.0),
+            candidates = listOf(unseenJapanese, candidateA, candidateAChinese).map { RecommendationCandidate(it) },
+            excludedWorks = listOf(heardChinese),
+        )
+
+        assertEquals(listOf(candidateA), ranked)
+    }
+
+    @Test
     fun emptyOrUnmatchedProfilesReturnNoRecommendations() {
         val candidates = listOf(RecommendationCandidate(work("no-metadata")))
 

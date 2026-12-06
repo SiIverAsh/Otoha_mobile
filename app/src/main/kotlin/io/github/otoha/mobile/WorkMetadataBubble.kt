@@ -83,6 +83,9 @@ internal fun WorkMetadataBubble(work: WorkSummary, releaseDate: String, onDismis
             MetadataField("系列", (work.series ?: metadata?.series)?.name.orEmpty())
             MetadataField("声优", actors.joinToString(" / "))
             MetadataField("发售日", metadata?.releaseDate.orEmpty().ifBlank { releaseDate })
+            if (work.languageEditions.size >= 2) {
+                MetadataField("语言版本", work.languageEditions.joinToString(" / ") { it.label })
+            }
             MetadataField("内容分级", PlayerInfo.ratingLabel(work.rating).orEmpty())
             MetadataField("标签", tags.joinToString(" · "))
             OtohaTextButton(onClick = onDismiss, label = "关闭", modifier = Modifier.align(Alignment.End))
