@@ -22,7 +22,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
-/** Checks releases when settings opens and presents the system installer while visible. */
+/** Checks releases on user request and presents the system installer while visible. */
 @Composable
 internal fun AppUpdateSettings() {
     val context = LocalContext.current
@@ -55,7 +55,6 @@ internal fun AppUpdateSettings() {
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         model.permissionResult(granted = installer.canInstall())
     }
-    LaunchedEffect(model) { model.check() }
     LaunchedEffect(state, lifecycleState) {
         val ready = state as? UpdateState.Ready ?: return@LaunchedEffect
         if (!ready.launchRequested || lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
@@ -76,7 +75,10 @@ internal fun AppUpdateSettings() {
         Text("版本更新", style = MaterialTheme.typography.titleMedium)
         Text("当前版本 ${model.installedVersion}", style = MaterialTheme.typography.bodyMedium)
         when (val current = state) {
-            UpdateState.Idle, UpdateState.Checking -> {
+            UpdateState.Idle -> {
+                OtohaOutlinedButton(onClick = model::check, label = "检查更新")
+            }
+            UpdateState.Checking -> {
                 Text("正在检查 GitHub Release…")
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }

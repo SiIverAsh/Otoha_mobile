@@ -14,7 +14,9 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,7 +29,7 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class AppUpdateSettingsTest {
-    @Test fun settingsChecksOnEntryAndOpensInstallerAfterPermissionReturns() {
+    @Test fun settingsWaitsForManualClickBeforeCheckingAndOpensInstallerAfterPermissionReturns() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val activity = controller.get()
         // Each Robolectric application has a different private cache directory.
@@ -36,9 +38,14 @@ class AppUpdateSettingsTest {
         val packages = shadowOf(activity.packageManager)
         packages.setCanRequestPackageInstalls(false)
         val release = UpdateRelease("1.2.0", "https://github.com/test.apk", 3, null, true)
+        val pendingRelease = CompletableDeferred<UpdateRelease?>()
+        var checkCalls = 0
         val factory = viewModelFactory {
             initializer {
-                AppUpdateViewModel("1.1.0", { release }, { _, _ ->
+                AppUpdateViewModel("1.1.0", {
+                    checkCalls++
+                    pendingRelease.await()
+                }, { _, _ ->
                     val directory = File(activity.cacheDir, "updates").apply { mkdirs() }
                     File(directory, "1.2.0.apk").apply { writeText("apk") }
                 })
@@ -52,13 +59,25 @@ class AppUpdateSettingsTest {
                 SideEffect { composeRoot = view as? RootForTest }
                 AppUpdateSettings()
             }.use { frames ->
-                frames.advance(8)
-                val nodes = checkNotNull(composeRoot).semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
-                fun hasText(label: String) = nodes.single { node ->
+                fun nodes() = checkNotNull(composeRoot).semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+                fun findNode(label: String) = nodes().firstOrNull { node ->
                     node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
                 }
-                hasText("发现新版本 1.2.0（预发布）")
-                assertTrue(checkNotNull(hasText("下载并安装").config[SemanticsActions.OnClick].action).invoke())
+                fun requireNode(label: String) = checkNotNull(findNode(label)) { "Missing node: $label" }
+
+                frames.advance(8)
+                assertEquals(0, checkCalls)
+                assertNull(findNode("正在检查 GitHub Release…"))
+                assertTrue(checkNotNull(requireNode("检查更新").config[SemanticsActions.OnClick].action).invoke())
+
+                frames.advance(8)
+                assertEquals(1, checkCalls)
+                requireNode("正在检查 GitHub Release…")
+
+                pendingRelease.complete(release)
+                frames.advance(8)
+                requireNode("发现新版本 1.2.0（预发布）")
+                assertTrue(checkNotNull(requireNode("下载并安装").config[SemanticsActions.OnClick].action).invoke())
                 frames.advance(8)
                 val permission = system.nextStartedActivityForResult.intent
                 assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, permission.action)
