@@ -69,6 +69,26 @@ class PlaybackQueueTest {
         assertFalse(requireNotNull(withoutToken.mediaMetadata.extras).containsKey(MediaExtras.RECORDING_TOKEN))
     }
 
+    @Test fun checkpointSnapshotCacheReadsQueueOnceAndRefreshesPlaybackPosition() {
+        val cache = PlaybackSnapshotCache()
+        val queue = PlaybackSnapshot(work, listOf(first, second), 0, 100)
+        var reads = 0
+        val readQueue = { reads++; queue }
+
+        val initial = requireNotNull(cache.current(readQueue, index = 0, positionMs = 100, speed = 1f))
+        val updated = requireNotNull(cache.current(readQueue, index = 1, positionMs = 250, speed = 1.5f))
+
+        assertEquals(1, reads)
+        assertEquals(initial.tracks, updated.tracks)
+        assertEquals(1, updated.index)
+        assertEquals(250L, updated.positionMs)
+        assertEquals(1.5f, updated.speed, 0f)
+
+        cache.invalidate()
+        cache.current(readQueue, index = 1, positionMs = 300, speed = 1f)
+        assertEquals(2, reads)
+    }
+
     @Test fun hlsChaptersClipTheSharedSourceAtAbsoluteBoundaries() {
         val middle = finalChapter.copy(durationMs = 2_000)
         val tail = finalChapter.copy(id = "a:6000", clipStartMs = 6_000)

@@ -9,7 +9,10 @@ import io.github.otoha.core.FacetValue
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.WorkSummary
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -113,6 +116,15 @@ data class PersonalData(
     val listeningWorkIndex: ListeningWorkIndex = ListeningWorkIndex(),
 )
 
+@Serializable
+private data class PlaybackData(
+    val snapshot: PlaybackSnapshot? = null,
+    val recent: List<WorkSummary> = emptyList(),
+    val listeningTimeMs: Long = 0L,
+    val dailyListeningMs: Map<String, Long> = emptyMap(),
+    val listeningWorkIndex: ListeningWorkIndex = ListeningWorkIndex(),
+)
+
 /** A small versioned, atomically replaced private store. Media bytes are never persisted. */
 class AppStore(
     context: Context,
@@ -129,6 +141,7 @@ class AppStore(
     )
 
     private val file = AtomicFile(File(context.filesDir, "personal-data.json"))
+    private val playbackFile = AtomicFile(File(context.filesDir, "playback-data.json"))
     private val mutableData = MutableStateFlow(read())
     val data = mutableData.asStateFlow()
     private val mutableIncognito = MutableStateFlow(false)
@@ -140,10 +153,23 @@ class AppStore(
     private var listeningStart: ListeningStart? = null
     private var pendingListening = PendingListening()
 
-    private fun read(): PersonalData = runCatching {
-        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return PersonalData()
-        file.openRead().bufferedReader().use { appJson.decodeFromString<PersonalData>(it.readText()) }
-    }.getOrDefault(PersonalData())
+    private fun read(): PersonalData {
+        val personal = runCatching {
+            if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return@runCatching PersonalData()
+            file.openRead().bufferedReader().use { appJson.decodeFromString<PersonalData>(it.readText()) }
+        }.getOrDefault(PersonalData())
+        val playback = runCatching {
+            if (!playbackFile.baseFile.exists() && !File(playbackFile.baseFile.path + ".bak").exists()) return@runCatching null
+            playbackFile.openRead().bufferedReader().use { appJson.decodeFromString<PlaybackData>(it.readText()) }
+        }.getOrNull() ?: return personal
+        return personal.copy(
+            snapshot = playback.snapshot,
+            recent = playback.recent,
+            listeningTimeMs = playback.listeningTimeMs,
+            dailyListeningMs = playback.dailyListeningMs,
+            listeningWorkIndex = playback.listeningWorkIndex,
+        )
+    }
 
     @Synchronized
     private fun update(transform: (PersonalData) -> PersonalData) {
@@ -154,12 +180,36 @@ class AppStore(
     }
 
     private fun writeFile(updated: PersonalData) {
-        val stream = file.startWrite()
+        writeAtomicFile(file, appJson.encodeToString(updated))
+    }
+
+    private fun writePlaybackFile(updated: PersonalData) {
+        val playback = PlaybackData(
+            snapshot = updated.snapshot,
+            recent = updated.recent,
+            listeningTimeMs = updated.listeningTimeMs,
+            dailyListeningMs = updated.dailyListeningMs,
+            listeningWorkIndex = updated.listeningWorkIndex,
+        )
+        writeAtomicFile(playbackFile, appJson.encodeToString(playback))
+    }
+
+    private fun writeAtomicFile(target: AtomicFile, content: String) {
+        val base = target.baseFile
+        val staging = File(base.parentFile, "${base.name}.new")
+        var opened = false
         try {
-            stream.write(appJson.encodeToString(updated).toByteArray(Charsets.UTF_8))
-            file.finishWrite(stream)
-        } catch (error: Exception) {
-            file.failWrite(stream)
+            FileOutputStream(staging).use { stream ->
+                opened = true
+                stream.write(content.toByteArray(Charsets.UTF_8))
+                stream.fd.sync()
+            }
+            // Report a failed replacement to the caller instead of acknowledging a stale write.
+            Files.move(staging.toPath(), base.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (error: IOException) {
+            if (opened && !staging.delete() && staging.exists()) {
+                Log.w("AppStore", "Could not remove an incomplete ${base.name} write")
+            }
             throw error
         }
     }
@@ -251,19 +301,25 @@ class AppStore(
     }
 
     /** Fills missing dates on existing library entries without changing their order. */
-    internal fun rememberReleaseDate(work: WorkSummary) = update { data ->
-        fun dated(saved: WorkSummary): WorkSummary =
-            if (saved.ref.key == work.ref.key && saved.releaseDate.isEmpty()) saved.copy(releaseDate = work.releaseDate)
-            else saved
-        data.copy(
-            favorites = data.favorites.map(::dated),
-            playlists = data.playlists.map { playlist -> playlist.copy(works = playlist.works.map(::dated)) },
-            recent = data.recent.map(::dated),
-            snapshot = data.snapshot?.let { it.copy(work = dated(it.work)) },
-            listeningWorkIndex = data.listeningWorkIndex.copy(
-                works = data.listeningWorkIndex.works.mapValues { (_, saved) -> dated(saved) },
-            ),
-        )
+    internal fun rememberReleaseDate(work: WorkSummary) {
+        val previous = mutableData.value
+        update { data ->
+            fun dated(saved: WorkSummary): WorkSummary =
+                if (saved.ref.key == work.ref.key && saved.releaseDate.isEmpty()) saved.copy(releaseDate = work.releaseDate)
+                else saved
+            data.copy(
+                favorites = data.favorites.map(::dated),
+                playlists = data.playlists.map { playlist -> playlist.copy(works = playlist.works.map(::dated)) },
+                recent = data.recent.map(::dated),
+                snapshot = data.snapshot?.let { it.copy(work = dated(it.work)) },
+                listeningWorkIndex = data.listeningWorkIndex.copy(
+                    works = data.listeningWorkIndex.works.mapValues { (_, saved) -> dated(saved) },
+                ),
+            )
+        }
+        if (mutableData.value != previous) {
+            synchronized(this) { writePlaybackFile(mutableData.value) }
+        }
     }
 
     /** Keeps at most one recommendation signal per source tag within 24 hours. */
@@ -359,20 +415,23 @@ class AppStore(
         if (pendingListening.isEmpty && snapshot == null) return
 
         try {
-            update { data ->
-                val timed = pendingListening.applyTo(data)
-                if (snapshot == null) timed
-                else {
-                    val work = snapshot.work
-                    val knownDate = if (work.releaseDate.isEmpty()) {
-                        data.recent.firstOrNull { it.ref.key == work.ref.key }?.releaseDate.orEmpty()
-                    } else work.releaseDate
-                    val saved = if (work.releaseDate == knownDate) snapshot else snapshot.copy(work = work.copy(releaseDate = knownDate))
-                    timed.copy(
-                        snapshot = saved,
-                        recent = (listOf(saved.work) + data.recent.filterNot { it.ref.key == work.ref.key }).take(100),
-                    )
-                }
+            val data = mutableData.value
+            val timed = pendingListening.applyTo(data)
+            val updated = if (snapshot == null) timed
+            else {
+                val work = snapshot.work
+                val knownDate = if (work.releaseDate.isEmpty()) {
+                    data.recent.firstOrNull { it.ref.key == work.ref.key }?.releaseDate.orEmpty()
+                } else work.releaseDate
+                val saved = if (work.releaseDate == knownDate) snapshot else snapshot.copy(work = work.copy(releaseDate = knownDate))
+                timed.copy(
+                    snapshot = saved,
+                    recent = (listOf(saved.work) + data.recent.filterNot { it.ref.key == work.ref.key }).take(100),
+                )
+            }
+            if (updated != data) {
+                writePlaybackFile(updated)
+                mutableData.value = updated
             }
             pendingListening = PendingListening()
         } catch (error: IOException) {
@@ -386,15 +445,17 @@ class AppStore(
         pendingCheckpoints.clear()
         listeningStart = null
         pendingListening = PendingListening()
+        val cleared = mutableData.value.copy(
+            snapshot = null,
+            recent = emptyList(),
+            listeningTimeMs = 0L,
+            dailyListeningMs = emptyMap(),
+            listeningWorkIndex = ListeningWorkIndex(),
+            recentTagClicks = emptyList(),
+        )
+        writePlaybackFile(cleared)
         update {
-            it.copy(
-                snapshot = null,
-                recent = emptyList(),
-                listeningTimeMs = 0L,
-                dailyListeningMs = emptyMap(),
-                listeningWorkIndex = ListeningWorkIndex(),
-                recentTagClicks = emptyList(),
-            )
+            cleared
         }
     }
 

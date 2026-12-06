@@ -68,6 +68,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var recovery: PlaybackRecoveryController
     private lateinit var network: PlaybackNetworkMonitor
     private lateinit var sleepController: PlaybackSleepController
+    private val checkpointSnapshot = PlaybackSnapshotCache()
     private val handler = Handler(Looper.getMainLooper())
     private val store get() = otohaApplication.store
     private val audioMeter get() = otohaApplication.audioMeter
@@ -93,6 +94,7 @@ class PlaybackService : MediaSessionService() {
             setWakeMode(C.WAKE_MODE_NETWORK)
             addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) {
+                    if (events.containsAny(Player.EVENT_TIMELINE_CHANGED)) checkpointSnapshot.invalidate()
                     if (session == null) return
                     val audible = player.isPlaying && !player.isDeviceMuted && player.deviceVolume > 0
                     audioMeter.setOutputGain(if (audible) player.volume else 0f)
@@ -142,7 +144,12 @@ class PlaybackService : MediaSessionService() {
 
     private fun saveCheckpoint(player: Player, isPlaying: Boolean = player.isPlaying, async: Boolean = false) {
         val snapshot = try {
-            player.playbackSnapshot()
+            checkpointSnapshot.current(
+                readQueue = { player.playbackSnapshot() },
+                index = player.currentMediaItemIndex,
+                positionMs = player.currentPosition,
+                speed = player.playbackParameters.speed,
+            )
         } catch (_: SerializationException) {
             Log.w("PlaybackService", "Could not decode the queue for the playback checkpoint")
             null

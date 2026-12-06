@@ -6,6 +6,7 @@ import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
+import kotlinx.serialization.encodeToString
 import java.io.File
 import java.time.Duration
 import java.time.Instant
@@ -66,6 +67,38 @@ class AppStoreListeningTimeTest {
         assertNull(saved.snapshot)
         assertTrue(saved.recent.isEmpty())
         assertEquals(0L, saved.listeningTimeMs)
+    }
+
+    @Test fun `playback checkpoints persist separately from the personal library`() {
+        val store = openStore()
+        store.toggleFavorite(snapshot.work)
+        val personalFile = File(temporary.root, "personal-data.json")
+        val originalPersonalData = personalFile.readText()
+        val token = store.beginPlayback()
+
+        store.savePlayback(snapshot, token, isPlaying = true)
+
+        assertEquals(originalPersonalData, personalFile.readText())
+        assertTrue(File(temporary.root, "playback-data.json").exists())
+        val restored = openStore().data.value
+        assertEquals(listOf(snapshot.work), restored.favorites)
+        assertEquals(snapshot, restored.snapshot)
+        assertEquals(listOf(snapshot.work), restored.recent)
+    }
+
+    @Test fun `legacy playback data remains readable before the first split checkpoint`() {
+        val legacy = PersonalData(
+            recent = listOf(snapshot.work),
+            snapshot = snapshot,
+            listeningTimeMs = 1_500L,
+        )
+        File(temporary.root, "personal-data.json").writeText(appJson.encodeToString(legacy))
+
+        val restored = openStore().data.value
+
+        assertEquals(snapshot, restored.snapshot)
+        assertEquals(listOf(snapshot.work), restored.recent)
+        assertEquals(1_500L, restored.listeningTimeMs)
     }
 
     @Test fun `queued playback stops accruing time at the incognito boundary`() {
@@ -283,7 +316,7 @@ class AppStoreListeningTimeTest {
         val token = store.beginPlayback()
         store.savePlayback(snapshot, token, isPlaying = true)
 
-        val blockedWrite = temporary.newFolder("personal-data.json.new")
+        val blockedWrite = temporary.newFolder("playback-data.json.new")
         nowMs = 1_000L
         store.savePlayback(snapshot, token, isPlaying = false)
         assertEquals(0L, store.data.value.listeningTimeMs)

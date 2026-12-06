@@ -15,6 +15,24 @@ import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkSummary
 import kotlinx.serialization.encodeToString
 
+internal class PlaybackSnapshotCache {
+    private var queue: PlaybackSnapshot? = null
+
+    fun current(
+        readQueue: () -> PlaybackSnapshot?,
+        index: Int,
+        positionMs: Long,
+        speed: Float,
+    ): PlaybackSnapshot? {
+        val snapshot = queue ?: readQueue()?.also { queue = it } ?: return null
+        return snapshot.copy(index = index, positionMs = positionMs.coerceAtLeast(0), speed = speed)
+    }
+
+    fun invalidate() {
+        queue = null
+    }
+}
+
 internal fun Player.playbackSnapshot(): PlaybackSnapshot? {
     val extras = currentMediaItem?.mediaMetadata?.extras ?: return null
     val work = extras.getString(MediaExtras.WORK)?.let { appJson.decodeFromString<WorkSummary>(it) } ?: return null
