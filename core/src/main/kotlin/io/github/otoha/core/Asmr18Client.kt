@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -32,15 +34,48 @@ class Asmr18Client(
     ): CatalogPage {
         if (filters.isEmpty) return browse(page, category, order)
         require(order == null) { UNSUPPORTED_RELEASE_ORDER }
-        if (filters.values.size > 1) {
-            val url = Asmr18Parser.tagIntersectionUrl(filters.values, page)
-            return Asmr18Parser.parseTagIntersection(page, request(url, source), url)
+        filters.values.forEach { Asmr18Parser.facetArchiveUrl(it) }
+        val tags = filters.values.filter { it.kind == FacetKind.TAG }
+        val series = filters.values.firstOrNull { it.kind == FacetKind.SERIES }
+        val circle = filters.values.firstOrNull { it.kind == FacetKind.CIRCLE }
+        val anchor = series ?: circle ?: if (tags.size < 2) {
+            filters.values.maxBy { it.kind.ordinal }
+        } else null
+        val anchorFacets = if (anchor != null) listOf(anchor) else tags
+        val catalog = if (anchor != null) {
+            val url = Asmr18Parser.facetArchiveUrl(anchor, page)
+            Asmr18Parser.parseFacetCatalog(anchor, page, request(url, source))
+        } else {
+            val url = Asmr18Parser.tagIntersectionUrl(tags, page)
+            Asmr18Parser.parseTagIntersection(page, request(url, source), url)
         }
-        val facet = filters.values.single()
-        val url = Asmr18Parser.facetArchiveUrl(facet, page)
-        // Taxonomy archives can mix age categories. Preserve every work's source category;
-        // the app's rating policy filters display independently of archive pagination.
-        return Asmr18Parser.parseFacetCatalog(facet, page, request(url, source))
+        val remaining = filters.values.filterNot { it in anchorFacets }
+        if (remaining.isEmpty()) return catalog
+        val permits = Semaphore(4)
+        val works = coroutineScope {
+            catalog.works.map { work ->
+                async {
+                    permits.withPermit {
+                        val facets = try {
+                            Asmr18Parser.parseWorkFacets(work.ref.pageUrl, request(work.ref.pageUrl, source))
+                        } catch (error: SourceException) {
+                            if (!error.challenge && (error.status == 404 || error.status == 410)) return@withPermit null
+                            throw error
+                        }
+                        if (remaining.all { selected -> facets.any { it.key == selected.key } }) {
+                            val merged = (work.facets + facets).distinctBy { it.key }
+                            work.copy(
+                                circle = work.circle.ifBlank { merged.firstOrNull { it.kind == FacetKind.CIRCLE }?.name.orEmpty() },
+                                actors = work.actors.ifEmpty { merged.filter { it.kind == FacetKind.ACTOR }.map { it.name } },
+                                tags = work.tags.ifEmpty { merged.filter { it.kind == FacetKind.TAG }.map { it.name } },
+                                facets = merged,
+                            )
+                        } else null
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        return catalog.copy(works = works)
     }
 
     override suspend fun search(keyword: String, page: Int, order: ReleaseOrder?): CatalogPage {

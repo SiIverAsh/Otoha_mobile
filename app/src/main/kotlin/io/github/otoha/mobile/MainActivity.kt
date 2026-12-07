@@ -802,7 +802,7 @@ internal fun CatalogScreen(
 ) {
     val selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }
     PagedWorkList(state.catalog, gridState, restricted, onPage, onDisplaySettings,
-        if (state.filters.isEmpty) "音源暂未返回作品" else "音源没有返回符合当前条件的作品",
+        if (state.filters.isEmpty) "音源暂未返回作品" else "本页没有符合当前条件的作品",
         state.source.other(), onSource,
         workItems = { workGridItems(WorkLanguageEditions.mergeCatalogWorks(it), onOpen, selectedSeries) }) {
         fullWidthItem {

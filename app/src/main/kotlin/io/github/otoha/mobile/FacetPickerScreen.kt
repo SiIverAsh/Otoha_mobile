@@ -59,11 +59,11 @@ internal fun FacetPickerScreen(
     }
     val instructions = when {
         picker.kind == FacetKind.SERIES && picker.source == SourceId.ASMR_ONE ->
-            "可按名称查找已发现的 DLsite 系列。打开时会补查本页可见作品的系列资料。"
-        picker.kind == FacetKind.SERIES -> "按系列名查找合集，选择后可展开查看其中的作品。"
+            "可按名称查找已发现的 DLsite 系列，可与声优、社团和标签组合筛选。打开时会补查本页可见作品的系列资料。"
+        picker.kind == FacetKind.SERIES -> "按系列名查找合集，可与声优、社团和标签组合筛选，选择后可展开查看其中的作品。"
         onApplyTags != null -> "可多选，作品需同时匹配所选标签。"
-        picker.source == SourceId.ASMR18 -> "选择${picker.kind.title()}会替换当前筛选条件。"
-        else -> "声优和社团各可选一个，可与标签组合筛选。结果包含关联翻译版本。"
+        picker.source == SourceId.ASMR18 -> "声优、社团和系列各可选一个，可与标签组合筛选。"
+        else -> "声优、社团和系列各可选一个，可与标签组合筛选。结果包含关联翻译版本。"
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("选择${picker.kind.title()}", style = MaterialTheme.typography.titleLarge)

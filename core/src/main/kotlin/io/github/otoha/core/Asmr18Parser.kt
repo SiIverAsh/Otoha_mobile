@@ -122,6 +122,23 @@ object Asmr18Parser {
     internal fun seriesFrom(container: Element): FacetValue? =
         container.select("a[href*=/series/]").firstNotNullOfOrNull { facetValue(it, FacetKind.SERIES) }
 
+    private fun postFacets(postTag: Element): List<FacetValue> =
+        postTag.select("a[href]").flatMap { anchor ->
+            FacetKind.entries.mapNotNull { kind -> facetValue(anchor, kind) }
+        }.distinctBy { it.key }
+
+    internal fun parseWorkFacets(raw: String, html: String): List<FacetValue> {
+        val url = pageUrl(raw)
+        rejectChallenge(html)
+        val document = Jsoup.parse(html, url)
+        if (document.selectFirst("h1")?.text().isNullOrBlank()) {
+            throw SourceException("ASMR18 作品缺少标题，页面结构可能已变化")
+        }
+        val postTag = document.selectFirst("#post-tag")
+            ?: throw SourceException("ASMR18 作品筛选资料缺失，页面结构可能已变化")
+        return postFacets(postTag)
+    }
+
     fun parseCatalog(category: String, page: Int, html: String): CatalogPage {
         require(category in categories && page >= 1)
         return parseCatalog(category, page, html, "$baseUrl/$category/")
@@ -213,11 +230,10 @@ object Asmr18Parser {
         val number = workRef.id.substringAfter('/').uppercase(Locale.ROOT)
         val actors = mutableListOf<String>()
         val tags = mutableListOf<String>()
-        val facets = linkedMapOf<String, FacetValue>()
+        val facets = document.selectFirst("#post-tag")?.let(::postFacets).orEmpty()
         var circle = ""
         for (anchor in document.select("#post-tag a[href]")) {
             val name = anchor.text().trim().takeIf { it.isNotEmpty() } ?: continue
-            FacetKind.entries.mapNotNull { kind -> facetValue(anchor, kind) }.forEach { facets[it.key] = it }
             val path = runCatching { URI(anchor.absUrl("href")).path.trim('/').substringBefore('/') }.getOrNull()
             when (path) {
                 "cv" -> actors += name
@@ -228,7 +244,7 @@ object Asmr18Parser {
         val cover = document.selectFirst("video[poster]")?.absUrl("poster").orEmpty()
             .ifBlank { document.selectFirst("meta[property=og:image]")?.absUrl("content").orEmpty() }
         val summary = WorkSummary(workRef, title, number, cover, circle,
-            actors.distinct(), tags.distinct(), rating(category), facets.values.toList())
+            actors.distinct(), tags.distinct(), rating(category), facets)
         val selectedTabs = document.select(".tab_content")
         val tabs: List<Element> = if (selectedTabs.isEmpty()) listOf(document) else selectedTabs.toList()
         val chapterAnchors = document.select("#chapter a[data-value]").groupBy { it.closest(".tab_content") }

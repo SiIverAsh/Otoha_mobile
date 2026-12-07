@@ -183,6 +183,37 @@ class MainViewModelSourceTest {
     }
 
     @Test
+    fun asmr18PickerCombinesCircleActorSeriesAndTagsAcrossPages() {
+        val circle = FacetValue(eighteen.source, FacetKind.CIRCLE, "https://asmr18.fans/circle/crescendo/", "Crescendo")
+        val actor = FacetValue(eighteen.source, FacetKind.ACTOR, "https://asmr18.fans/cv/actor/", "Actor")
+        val series = FacetValue(eighteen.source, FacetKind.SERIES, "https://asmr18.fans/series/album/", "Album")
+        val selectedTag = FacetValue(eighteen.source, FacetKind.TAG, "https://asmr18.fans/genre/asmr/", "ASMR")
+        eighteen.tagOptions = listOf(selectedTag)
+        eighteen.taggedPages = mapOf(1 to listOf(eighteen.work.copy(facets = listOf(series))), 2 to emptyList())
+
+        viewModel.selectSource(eighteen.source)
+        eighteen.tagOptions = listOf(circle)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.CIRCLE)
+        viewModel.selectFacet(circle)
+        eighteen.tagOptions = listOf(actor)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.ACTOR)
+        viewModel.selectFacet(actor)
+        eighteen.tagOptions = listOf(series)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.SERIES)
+        viewModel.selectFacet(series)
+        eighteen.tagOptions = listOf(selectedTag)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.TAG)
+        viewModel.selectTags(eighteen.source, listOf(selectedTag))
+
+        val expected = BrowseFilters(listOf(circle, actor, series, selectedTag))
+        assertEquals(expected, viewModel.state.value.filters)
+        assertEquals(expected, eighteen.filteredRequests.last())
+
+        viewModel.loadCatalogPage(CatalogSelection(eighteen.source, filters = expected).key, 2)
+        assertEquals(CatalogUi(page = 2), viewModel.state.value.catalog)
+    }
+
+    @Test
     fun oldTagPickerCannotClearTheNewSourcesSelection() {
         viewModel.openFacetPicker(one.source, FacetKind.TAG)
         viewModel.selectSource(eighteen.source)

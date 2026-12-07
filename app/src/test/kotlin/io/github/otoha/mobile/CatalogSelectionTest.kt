@@ -58,16 +58,21 @@ class CatalogSelectionTest {
         assertEquals(tagged.key, selection.withTags(listOf(secondTag, firstTag)).withFacet(series).key)
     }
 
-    @Test fun `ASMR18 selecting a new taxonomy replaces every prior condition`() {
+    @Test fun `ASMR18 combines taxonomy selections and replaces only the selected kind`() {
         val tag = facet(FacetKind.TAG, "t", SourceId.ASMR18)
         val secondTag = facet(FacetKind.TAG, "t2", SourceId.ASMR18)
         val actor = facet(FacetKind.ACTOR, "a", SourceId.ASMR18)
-        val selection = CatalogSelection(SourceId.ASMR18).withFacet(actor)
+        val circle = facet(FacetKind.CIRCLE, "c", SourceId.ASMR18)
+        val series = facet(FacetKind.SERIES, "s", SourceId.ASMR18)
+        val replacement = facet(FacetKind.ACTOR, "a2", SourceId.ASMR18)
+        val selection = CatalogSelection(SourceId.ASMR18).withFacet(actor).withFacet(circle).withFacet(series)
         val tagged = selection.withTags(listOf(tag, secondTag))
 
-        assertEquals(listOf(tag, secondTag), tagged.filters.values)
-        assertEquals(selection, tagged.withFacet(actor))
-        assertEquals(selection, selection.withTags(emptyList()))
+        assertEquals(setOf(actor, circle, series, tag, secondTag), tagged.filters.values.toSet())
+        assertEquals(setOf(replacement, circle, series, tag, secondTag), tagged.withFacet(replacement).filters.values.toSet())
+        assertEquals(selection, tagged.withTags(emptyList()))
+        assertEquals(tagged.key, CatalogSelection(SourceId.ASMR18).withTags(listOf(secondTag, tag))
+            .withFacet(series).withFacet(circle).withFacet(actor).key)
     }
 
     @Test fun `a facet cannot change the catalog source`() {

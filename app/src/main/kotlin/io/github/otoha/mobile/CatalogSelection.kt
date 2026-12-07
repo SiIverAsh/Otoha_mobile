@@ -54,16 +54,13 @@ internal data class CatalogSelection(
 
     fun withFacet(value: FacetValue): CatalogSelection {
         require(value.source == source) { "筛选条件不属于当前音源" }
-        val next = if (source == SourceId.ASMR18) BrowseFilters(listOf(value)) else filters.with(value)
-        return copy(filters = next)
+        return copy(filters = filters.with(value))
     }
 
     /** Apply the whole tag selection in one catalog change. */
     fun withTags(tags: List<FacetValue>): CatalogSelection {
         require(tags.all { it.kind == FacetKind.TAG && it.source == source }) { "标签不属于当前音源" }
-        val retained = if (source == SourceId.ASMR_ONE || tags.isEmpty()) {
-            filters.values.filterNot { it.kind == FacetKind.TAG }
-        } else emptyList()
+        val retained = filters.values.filterNot { it.kind == FacetKind.TAG }
         return copy(filters = BrowseFilters(retained + tags))
     }
 

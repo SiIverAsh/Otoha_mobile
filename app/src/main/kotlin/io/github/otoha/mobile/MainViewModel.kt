@@ -372,8 +372,11 @@ class MainViewModel internal constructor(
         val client = sourceFor(source)
         mutableState.value = state.value.copy(catalog = old.copy(request = CatalogUi.Request(page)))
         browseJob = viewModelScope.launch {
-            val seriesArchive = source == SourceId.ASMR_ONE && requestedSelection.filters.values.any { it.kind == FacetKind.SERIES }
-            val result = fetchPage(old, page, allowEmptyLastPage = seriesArchive) {
+            val locallyFiltered = (source == SourceId.ASMR_ONE &&
+                requestedSelection.filters.values.any { it.kind == FacetKind.SERIES }) ||
+                (source == SourceId.ASMR18 && requestedSelection.filters.values.size > 1 &&
+                    requestedSelection.filters.values.any { it.kind != FacetKind.TAG })
+            val result = fetchPage(old, page, allowEmptyLastPage = locallyFiltered) {
                 if (partialPage != null) client.retrySeriesMembers(partialPage, requestedSelection.filters)
                 else client.filteredBrowse(
                     page, requestedSelection.category, requestedSelection.filters, requestedSelection.releaseOrder,

@@ -162,11 +162,90 @@ class Asmr18FacetTest {
         val page = client.filteredBrowse(2, "allages", BrowseFilters(listOf(actor)))
         assertEquals(listOf("${actorUrl}page/2/"), requests)
         assertEquals(3, page.works.size)
+        val invalid = FacetValue(SourceId.ASMR18, FacetKind.TAG, "invalid", "ASMR", "https://asmr18.fans/genre/asmr/")
         expectSuspendFailure<IllegalArgumentException> {
-            client.filteredBrowse(1, "allages", BrowseFilters(listOf(actor,
-                FacetValue(SourceId.ASMR18, FacetKind.TAG, "https://asmr18.fans/genre/asmr/", "ASMR", "https://asmr18.fans/genre/asmr/"))))
+            client.filteredBrowse(1, "allages", BrowseFilters(listOf(actor, invalid)))
         }
         assertEquals(1, requests.size)
+    }
+
+    @Test fun combinedSeriesActorCircleAndTagsIntersectEachArchivePage() = runBlocking {
+        val seriesUrl = "https://asmr18.fans/series/ear-days/"
+        val circleUrl = "https://asmr18.fans/circle/crescendo/"
+        val series = FacetValue(SourceId.ASMR18, FacetKind.SERIES, seriesUrl, "Series", seriesUrl)
+        val circle = FacetValue(SourceId.ASMR18, FacetKind.CIRCLE, circleUrl, "Circle", circleUrl)
+        val selectedTag = tag("asmr")
+        val requests = mutableListOf<String>()
+        val client = Asmr18Client(request = { url, _ ->
+            requests += url
+            when (url) {
+                "${seriesUrl}page/2/" -> """
+                    <div id="main"><div class="post-list">
+                    <a href="/allages/rj01752865/"><span>Match</span></a>
+                    <a href="/boys/rj123456/"><span>Other</span></a>
+                    </div><a class="nextpostslink" href="${seriesUrl}page/3/">Next</a></div>
+                """.trimIndent()
+                "https://asmr18.fans/allages/rj01752865/" -> """
+                    <h1>Match</h1><div id="post-tag"><a href="$actorUrl">Actor</a>
+                    <a href="$circleUrl">Circle</a><a href="${selectedTag.queryValue}">Tag</a></div>
+                """.trimIndent()
+                "https://asmr18.fans/boys/rj123456/" -> """
+                    <h1>Other</h1><div id="post-tag"><a href="$actorUrl">Actor</a></div>
+                """.trimIndent()
+                else -> error("Unexpected URL $url")
+            }
+        })
+        val result = client.filteredBrowse(2, filters = BrowseFilters(listOf(actor, selectedTag, circle, series)))
+        assertEquals(listOf("Match"), result.works.map { it.title })
+        assertEquals(series, result.works.single().series)
+        assertEquals(2, result.page)
+        assertTrue(result.hasMore)
+        assertEquals(setOf("${seriesUrl}page/2/", "https://asmr18.fans/allages/rj01752865/",
+            "https://asmr18.fans/boys/rj123456/"), requests.toSet())
+    }
+
+    @Test fun combinedFilterKeepsEmptyFinalPageAndReportsMissingMetadata() = runBlocking {
+        val circleUrl = "https://asmr18.fans/circle/crescendo/"
+        val circle = FacetValue(SourceId.ASMR18, FacetKind.CIRCLE, circleUrl, "Circle", circleUrl)
+        val singleTag = tag("asmr")
+        var metadata = "<h1>Work</h1><div id='post-tag'></div>"
+        val requestedArchives = mutableListOf<String>()
+        val client = Asmr18Client(request = { url, _ ->
+            if (url.startsWith(circleUrl)) {
+                requestedArchives += url
+                """
+                    <div id="main"><div class="post-list">
+                    <a href="/allages/rj01752865/"><span>Work</span></a>
+                    <a href="/allages/rj999999/"><span>Removed</span></a></div></div>
+                """.trimIndent()
+            } else if (url.endsWith("/rj999999/")) {
+                throw SourceException("missing", 404)
+            } else metadata
+        })
+        val filters = BrowseFilters(listOf(singleTag, actor, circle))
+        assertEquals(CatalogPage(emptyList(), 2, false), client.filteredBrowse(2, filters = filters))
+        assertEquals(CatalogPage(emptyList(), 2, false),
+            client.filteredBrowse(2, filters = BrowseFilters(listOf(circle, actor, singleTag))))
+        assertEquals(listOf("${circleUrl}page/2/", "${circleUrl}page/2/"), requestedArchives)
+        metadata = "<h1>Work</h1>"
+        expectSuspendFailure<SourceException> { client.filteredBrowse(2, filters = filters) }
+        Unit
+    }
+
+    @Test fun combinedActorAndTagsUseNativeTagIntersectionBeforeCheckingActor() = runBlocking {
+        val requests = mutableListOf<String>()
+        val client = Asmr18Client(request = { url, _ ->
+            requests += url
+            if (url.contains("?tag=")) """
+                <body class="archive tag"><div id="main"><div class="post-list">
+                <a href="/allages/rj01752865/"><span>Match</span></a></div></div></body>
+            """.trimIndent() else "<h1>Match</h1><div id='post-tag'><a href='$actorUrl'>Actor</a></div>"
+        })
+        val filters = BrowseFilters(listOf(actor, tag("asmr"), tag("comfort")))
+        val result = client.filteredBrowse(filters = filters)
+        assertEquals(listOf("Match"), result.works.map { it.title })
+        assertEquals("https://asmr18.fans/?tag=asmr%2Bcomfort", requests.first())
+        assertEquals(2, requests.size)
     }
 
     @Test fun multipleTagsUseTheNativeIntersectionAndItsPagination() = runBlocking {
