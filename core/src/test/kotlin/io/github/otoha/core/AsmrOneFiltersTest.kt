@@ -3,6 +3,7 @@ package io.github.otoha.core
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -174,6 +175,22 @@ class AsmrOneFiltersTest {
         assertEquals(CatalogPage(emptyList(), 2, false), result)
     }
 
+    @Test fun oneUnavailableSeriesMemberDoesNotDiscardLoadedWorks() = runBlocking {
+        val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
+        val members = DlsiteSeriesPage(listOf("RJ000001", "RJ000002"), true)
+        val client = seriesClient({ _, _, _ -> members }) { number ->
+            if (number == "RJ000001") throw IOException("connection lost")
+            """{"id":2,"title":"Available work"}"""
+        }
+
+        val page = client.filteredBrowse(2, filters = BrowseFilters(listOf(series)))
+
+        assertEquals(listOf("RJ000002"), page.works.map { it.workNumber })
+        assertEquals(SeriesMemberRetry(members.workNumbers, listOf("RJ000001")), page.seriesRetry)
+        assertTrue(page.hasMore)
+        assertEquals(2, page.page)
+    }
+
     @Test fun failedOrMismatchedMemberResponsesAreNotReportedAsAnEmptyAlbum() = runBlocking {
         val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
         val members = DlsiteSeriesPage(listOf("RJ000001"), false)
@@ -181,12 +198,60 @@ class AsmrOneFiltersTest {
         val unavailable = seriesClient({ _, _, _ -> members }) { throw SourceException("unavailable", 503) }
         val challenge = seriesClient({ _, _, _ -> members }) { throw SourceException("verify", 404, challenge = true) }
         for (client in listOf(wrongWork, unavailable, challenge)) {
-            try {
-                client.filteredBrowse(1, filters = BrowseFilters(listOf(series)))
-                fail("Expected an error fetching the matching work")
-            } catch (expected: IOException) {
-                assertFalse(expected.message.isNullOrBlank())
+            val page = client.filteredBrowse(1, filters = BrowseFilters(listOf(series)))
+            assertTrue(page.works.isEmpty())
+            assertEquals(members.workNumbers, page.seriesRetry?.failedWorkNumbers)
+        }
+    }
+
+    @Test fun retryOnlyReadsUnresolvedMembersAndRestoresFilteredArchiveOrder() = runBlocking {
+        val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
+        val tag = value(FacetKind.TAG, "5", "Selected")
+        val filters = BrowseFilters(listOf(series, tag))
+        val numbers = listOf("RJ000001", "RJ000002", "RJ000003", "RJ000004", "RJ000005")
+        var archiveRequests = 0
+        val attempts = mutableMapOf<String, Int>()
+        val client = seriesClient({ _, _, _ ->
+            archiveRequests++
+            DlsiteSeriesPage(numbers, true)
+        }) { number ->
+            val attempt = attempts.getOrDefault(number, 0) + 1
+            attempts[number] = attempt
+            if (number == "RJ000004") throw SourceException("removed", 410)
+            if ((number == "RJ000002" || number == "RJ000003") && attempt == 1) {
+                throw IOException("connection lost")
             }
+            if (number == "RJ000002" && attempt == 2) return@seriesClient """{"id":9,"title":"Wrong work"}"""
+            val tagId = if (number == "RJ000003") 6 else 5
+            """{"id":${number.drop(2).toInt()},"title":"Work","tags":[{"id":$tagId,"name":"Selected"}]}"""
+        }
+
+        val first = client.filteredBrowse(2, filters = filters)
+        assertEquals(listOf("RJ000001", "RJ000005"), first.works.map { it.workNumber })
+        assertEquals(listOf("RJ000002", "RJ000003"), first.seriesRetry?.failedWorkNumbers)
+        val second = client.retrySeriesMembers(first, filters)
+        assertEquals(first.works, second.works)
+        assertEquals(listOf("RJ000002"), second.seriesRetry?.failedWorkNumbers)
+        val complete = client.retrySeriesMembers(second, filters)
+        assertEquals(listOf("RJ000001", "RJ000002", "RJ000005"), complete.works.map { it.workNumber })
+        assertNull(complete.seriesRetry)
+        assertEquals(2, complete.page)
+        assertTrue(complete.hasMore)
+        assertEquals(complete, client.retrySeriesMembers(complete, filters))
+        assertEquals(1, archiveRequests)
+        assertEquals(listOf(1, 3, 2, 1, 1), numbers.map { attempts[it] })
+    }
+
+    @Test fun cancellingSeriesMemberLoadingDoesNotReturnAPartialPage() = runBlocking {
+        val series = value(FacetKind.SERIES, "SRI0000000042", "Album", "home")
+        val client = seriesClient({ _, _, _ -> DlsiteSeriesPage(listOf("RJ000001"), false) }) {
+            throw CancellationException("source changed")
+        }
+        try {
+            client.filteredBrowse(1, filters = BrowseFilters(listOf(series)))
+            fail("Expected cancellation")
+        } catch (expected: CancellationException) {
+            assertEquals("source changed", expected.message)
         }
     }
 

@@ -40,6 +40,41 @@ class WorkMetadataParserTest {
     }
 
     @Test
+    fun nativeSeriesAloneSuppliesMetadataFromItsValidatedArchiveLink() {
+        val seriesUrl = "https://asmr18.fans/series/%E9%9B%A8/"
+        val html = """
+            <h1>Title</h1><a href="/series/outside/">Outside</a>
+            <div id="post-tag">
+                <a href="https://other.example/series/foreign/">Foreign</a>
+                <a href="/series/unrelated/page/2/">Not an archive</a>
+                <a href="/series/%E9%9B%A8/">雨の日<span>(12)</span></a>
+            </div>
+        """.trimIndent()
+        assertEquals(
+            WorkMetadata(series = FacetValue(SourceId.ASMR18, FacetKind.SERIES, seriesUrl, "雨の日", seriesUrl)),
+            parseAsmr18Metadata(html, WORK_URL),
+        )
+    }
+
+    @Test
+    fun nativeSeriesAndCreditsAreBothPresentInCardMetadata() {
+        val seriesUrl = "https://asmr18.fans/series/night/"
+        val html = """
+            <h1>Title</h1><div id="post-tag">
+                <a href="/series/night/">Night</a>
+                <a href="/cv/actor/">Actor</a><a href="/genre/audio/">Audio</a>
+            </div>
+        """.trimIndent()
+        assertEquals(
+            WorkMetadata(
+                actors = listOf("Actor"), tags = listOf("Audio"),
+                series = FacetValue(SourceId.ASMR18, FacetKind.SERIES, seriesUrl, "Night", seriesUrl),
+            ),
+            parseAsmr18Metadata(html, WORK_URL),
+        )
+    }
+
+    @Test
     fun productCreditsBelongToTheRequestedEditionAndKeepDistinctNamesInPublishedOrder() {
         val body = """
             [

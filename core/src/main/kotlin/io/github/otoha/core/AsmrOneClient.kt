@@ -56,30 +56,48 @@ class AsmrOneClient internal constructor(
             ?: return search(filterKeyword(filters), page, order)
         require(page > 0 && series.source == source) { "无效的 ASMR.one 系列筛选" }
         val selection = requestSeriesPage(series, page, order ?: ReleaseOrder.DESCENDING)
+        val pending = SeriesMemberRetry(selection.workNumbers, selection.workNumbers)
+        return retrySeriesMembers(CatalogPage(emptyList(), page, selection.hasMore, pending), filters)
+    }
+
+    override suspend fun retrySeriesMembers(previous: CatalogPage, filters: BrowseFilters): CatalogPage {
+        val pending = previous.seriesRetry ?: return previous
+        val series = filters.values.single { it.kind == FacetKind.SERIES }
         val otherFacetKeys = filters.values.filterNot { it.kind == FacetKind.SERIES }.map { it.key }
         val permits = Semaphore(SERIES_MEMBER_CONCURRENCY)
-        val works = coroutineScope {
-            selection.workNumbers.map { number ->
-                async { permits.withPermit { seriesMember(number, series) } }
-            }.awaitAll().filterNotNull()
+        val results = coroutineScope {
+            pending.failedWorkNumbers.map { number ->
+                async { permits.withPermit { number to seriesMember(number, series) } }
+            }.awaitAll()
         }
-        return CatalogPage(
-            works.filter { work -> otherFacetKeys.all { key -> work.facets.any { it.key == key } } },
-            page, selection.hasMore,
+        val works = previous.works.associateByTo(mutableMapOf()) { it.workNumber }
+        val failed = mutableListOf<String>()
+        for ((number, result) in results) {
+            if (result.isFailure) {
+                failed += number
+                continue
+            }
+            val work = result.getOrNull() ?: continue
+            if (otherFacetKeys.all { key -> work.facets.any { it.key == key } }) works[number] = work
+        }
+        return previous.copy(
+            works = pending.workNumbers.mapNotNull(works::get),
+            seriesRetry = if (failed.isEmpty()) null else pending.copy(failedWorkNumbers = failed),
         )
     }
 
-    private suspend fun seriesMember(workNumber: String, series: FacetValue): WorkSummary? {
-        val work = try {
-            withinRequestTimeout {
-                acrossMirrors("/api/workInfo/$workNumber") { AsmrOneParser.work(it) }
-            }
-        } catch (error: SourceException) {
-            if (!error.challenge && (error.status == 404 || error.status == 410)) return null
-            throw error
+    private suspend fun seriesMember(workNumber: String, series: FacetValue): Result<WorkSummary?> = try {
+        val work = withinRequestTimeout {
+            acrossMirrors("/api/workInfo/$workNumber") { AsmrOneParser.work(it) }
         }
         if (work.workNumber != workNumber) throw SourceException("ASMR.one 系列成员编号与请求的 $workNumber 不符")
-        return work.copy(facets = work.facets.filterNot { it.kind == FacetKind.SERIES } + series)
+        Result.success(work.copy(facets = work.facets.filterNot { it.kind == FacetKind.SERIES } + series))
+    } catch (error: IOException) {
+        if (error is SourceException && !error.challenge && (error.status == 404 || error.status == 410)) {
+            Result.success(null)
+        } else {
+            Result.failure(error)
+        }
     }
 
     override suspend fun search(keyword: String, page: Int, order: ReleaseOrder?): CatalogPage {

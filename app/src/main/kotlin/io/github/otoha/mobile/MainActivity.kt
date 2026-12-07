@@ -448,13 +448,15 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         tab == 0 -> {
                             val selection = state.catalogSelection
                             val key = selection.key
+                            val displayedPage = state.catalog.page
                             val recommendations = if (showRecommendations) {
                                 state.recommendations.filter(vm::visible)
                             } else emptyList()
                             CatalogScreen(state, catalogGridState, personal.showRestricted, vm::selectSource, vm::selectCategory,
                                 vm::open, { vm.loadCatalogPage(key, it) },
                                 { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
-                                recommendations = recommendations, onReleaseOrder = vm::selectReleaseOrder)
+                                recommendations = recommendations, onReleaseOrder = vm::selectReleaseOrder,
+                                onRetrySeriesMembers = { vm.retrySeriesMembers(key, displayedPage) })
                         }
                         tab == 1 -> {
                             when {
@@ -796,6 +798,7 @@ internal fun CatalogScreen(
     onPickFacet: (FacetKind) -> Unit, onRemoveFacet: (FacetValue) -> Unit, onClearFacets: () -> Unit,
     onDisplaySettings: () -> Unit,
     recommendations: List<WorkSummary>, onReleaseOrder: (ReleaseOrder?) -> Unit,
+    onRetrySeriesMembers: () -> Unit,
 ) {
     val selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }
     PagedWorkList(state.catalog, gridState, restricted, onPage, onDisplaySettings,
@@ -876,6 +879,16 @@ internal fun CatalogScreen(
                 onReleaseOrder = onReleaseOrder.takeIf { state.source == SourceId.ASMR_ONE },
                 modifier = Modifier.padding(top = 6.dp),
             )
+        }
+        state.catalog.seriesRetry?.let { retry ->
+            fullWidthItem {
+                Column {
+                    Text("本页有 ${retry.failedWorkNumbers.size} 部系列作品加载失败",
+                        style = MaterialTheme.typography.bodyMedium)
+                    OtohaTextButton(onClick = onRetrySeriesMembers, label = "重试失败作品",
+                        enabled = !state.catalog.loading)
+                }
+            }
         }
     }
 }
@@ -1012,7 +1025,8 @@ private fun PagedWorkList(
                 }
             }
             workItems(visibility.visible)
-            if (catalog.page > 0 && visibility.visible.isEmpty()) fullWidthItem {
+            val showEmptyState = visibility.visible.isEmpty() && (catalog.seriesRetry == null || visibility.hiddenCount > 0)
+            if (catalog.page > 0 && showEmptyState) fullWidthItem {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val hidden = visibility.hiddenCount
                     Text(if (hidden > 0) "本页没有可显示的作品" else emptyMessage,

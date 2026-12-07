@@ -14,6 +14,7 @@ import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.ReleaseOrder
+import io.github.otoha.core.SeriesMemberRetry
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
@@ -215,6 +216,42 @@ class MainViewModelSourceTest {
     }
 
     @Test
+    fun seriesPickerWaitsForTheFirstCatalogPage() {
+        val page = CompletableDeferred<CatalogPage>()
+        one.loadPage = { page.await() }
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        one.seriesFor = { series }
+
+        viewModel.openFacetPicker(one.source, FacetKind.SERIES)
+        page.complete(CatalogPage(listOf(one.work), 1, hasMore = false))
+
+        assertEquals(1, viewModel.state.value.catalog.page)
+        assertEquals(listOf(series), viewModel.state.value.facetPicker?.options)
+        assertEquals(series, viewModel.state.value.catalog.works.single().series)
+    }
+
+    @Test
+    fun seriesPickerDuringPaginationLooksUpOnlyTheNewPage() {
+        val nextPage = CompletableDeferred<CatalogPage>()
+        val secondWork = one.work.copy(ref = one.work.ref.copy(id = "234567"))
+        val requests = mutableListOf<WorkRef>()
+        one.seriesFor = { work ->
+            requests += work.ref
+            null
+        }
+        assertEquals(1, viewModel.state.value.catalog.page)
+        one.loadPage = { nextPage.await() }
+        viewModel.loadCatalogPage(CatalogSelection(one.source).key, 2)
+
+        viewModel.openFacetPicker(one.source, FacetKind.SERIES)
+        nextPage.complete(CatalogPage(listOf(secondWork), 2, hasMore = false))
+
+        assertEquals(2, viewModel.state.value.catalog.page)
+        assertEquals(listOf(secondWork.ref), requests)
+        assertFalse(requireNotNull(viewModel.state.value.facetPicker).loading)
+    }
+
+    @Test
     fun seriesPickerIncludesTheCurrentPageAfterOtherWorksEvictItFromTheCache() {
         val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
         val member = one.work.copy(facets = listOf(series))
@@ -274,6 +311,26 @@ class MainViewModelSourceTest {
         assertEquals(series, viewModel.state.value.catalog.works.single().series)
         assertEquals(series, viewModel.state.value.search.pages.getValue(eighteen.source).works.single().series)
         assertNull(viewModel.state.value.search.pages.getValue(one.source).works.single().series)
+    }
+
+    @Test
+    fun newlyPublishedDetailSeriesReplacesTheCachedSeries() = runBlocking {
+        val oldSeries = eighteen.tag.copy(kind = FacetKind.SERIES, id = "old", name = "旧系列")
+        val newSeries = oldSeries.copy(id = "new", name = "新系列")
+        val oldCard = eighteen.work.copy(facets = listOf(oldSeries))
+        eighteen.pageWorks = listOf(oldCard)
+        eighteen.loadDetail = { eighteen.detail.copy(summary = eighteen.work.copy(facets = listOf(newSeries))) }
+        fetchMetadata = { WorkMetadata(series = oldSeries) }
+        viewModel.selectSource(eighteen.source)
+        viewModel.loadWorkMetadata(oldCard)
+        assertEquals(oldSeries, viewModel.state.value.catalog.works.single().series)
+
+        viewModel.open(oldCard)
+
+        assertEquals(newSeries, viewModel.state.value.detail?.summary?.series)
+        viewModel.applyCachedSeries(oldCard)
+        assertEquals(newSeries, viewModel.state.value.catalog.works.single().series)
+        assertEquals(newSeries, viewModel.withKnownSeries(oldCard).series)
     }
 
     @Test
@@ -604,12 +661,52 @@ class MainViewModelSourceTest {
         assertEquals(emptyList<WorkSummary>(), viewModel.state.value.recommendations)
     }
 
+    @Test
+    fun partialSeriesPageRetainsItsRetryWhenPagingAndOnlyRetriesMissingWorks() {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        val filters = BrowseFilters(listOf(series))
+        val key = CatalogSelection(one.source).withFacet(series).key
+        val first = one.work.copy(facets = listOf(series))
+        val second = first.copy(ref = first.ref.copy(id = "234567"), workNumber = "RJ234567")
+        val pending = SeriesMemberRetry(listOf(first.workNumber, second.workNumber), listOf(second.workNumber))
+        val partial = CatalogPage(listOf(first), 1, hasMore = true, seriesRetry = pending)
+        val retried = CompletableDeferred<CatalogPage>()
+        var attempts = 0
+        one.partialPages = mapOf(1 to partial)
+        one.retryMembers = { previous, selection ->
+            assertEquals(partial, previous)
+            assertEquals(filters, selection)
+            attempts++
+            retried.await()
+        }
+
+        viewModel.browseFacet(series)
+        viewModel.loadCatalogPage(key, 2)
+        viewModel.retrySeriesMembers(key, 1)
+        assertEquals(0, attempts)
+        viewModel.loadCatalogPage(key, 1)
+        assertEquals(pending, viewModel.state.value.catalog.seriesRetry)
+        viewModel.retrySeriesMembers(key, 1)
+        viewModel.retrySeriesMembers(key, 1)
+        assertEquals(listOf(first), viewModel.state.value.catalog.works)
+        assertEquals(1, attempts)
+        retried.complete(CatalogPage(listOf(first, second), 1, hasMore = true))
+
+        assertNull(viewModel.state.value.catalog.seriesRetry)
+        assertEquals(listOf(first, second), viewModel.state.value.catalog.works)
+        viewModel.loadCatalogPage(key, 2)
+        assertEquals(listOf(filters, filters), one.filteredRequests)
+    }
+
     internal class TestSource(override val source: SourceId, id: String, audioUrl: String) : SourceClient {
         val work = WorkSummary(WorkRef(source, id), "Work", workNumber = "RJ123456", rating = ContentRating.GENERAL)
         val detail = WorkDetail(work, listOf(AudioTrack("audio", "Track", audioUrl)))
         val tag = FacetValue(source, FacetKind.TAG, "1", "Tag")
         var tagOptions = listOf(tag)
         var taggedPages = mapOf(1 to listOf(work), 2 to listOf(work))
+        var partialPages = emptyMap<Int, CatalogPage>()
+        var retryMembers: suspend (CatalogPage, BrowseFilters) -> CatalogPage =
+            { _, _ -> error("Unexpected series member retry") }
         val pagesRequested = mutableListOf<Int>()
         val filteredRequests = mutableListOf<BrowseFilters>()
         val filteredOrders = mutableListOf<ReleaseOrder?>()
@@ -634,8 +731,12 @@ class MainViewModelSourceTest {
             filteredRequests += filters
             filteredOrders += order
             pagesRequested += page
+            partialPages[page]?.let { return it }
             return CatalogPage(taggedPages.getValue(page), page, hasMore = page + 1 in taggedPages)
         }
+
+        override suspend fun retrySeriesMembers(previous: CatalogPage, filters: BrowseFilters): CatalogPage =
+            retryMembers(previous, filters)
 
         override suspend fun search(keyword: String, page: Int, order: ReleaseOrder?): CatalogPage {
             searchOrders += order

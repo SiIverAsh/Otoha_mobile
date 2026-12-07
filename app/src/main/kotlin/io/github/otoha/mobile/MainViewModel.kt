@@ -15,6 +15,7 @@ import io.github.otoha.core.FacetValue
 import io.github.otoha.core.LanguageEdition
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.ReleaseOrder
+import io.github.otoha.core.SeriesMemberRetry
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -69,6 +71,7 @@ data class CatalogUi(
     val page: Int = 0,
     val hasMore: Boolean = false,
     val request: Request? = null,
+    val seriesRetry: SeriesMemberRetry? = null,
 ) {
     data class Request(val page: Int, val error: String? = null)
 
@@ -346,7 +349,15 @@ class MainViewModel internal constructor(
         if (renderedKey == selection().key) loadCatalogPage(page)
     }
 
-    private fun loadCatalogPage(page: Int) {
+    /** Retries only the missing members of the series page still on screen. */
+    internal fun retrySeriesMembers(renderedKey: CatalogKey, page: Int) {
+        val current = state.value.catalog
+        val pending = current.seriesRetry ?: return
+        if (renderedKey != selection().key || page != current.page) return
+        loadCatalogPage(page, CatalogPage(current.works, page, current.hasMore, pending))
+    }
+
+    private fun loadCatalogPage(page: Int, partialPage: CatalogPage? = null) {
         val old = state.value.catalog
         if (!old.canLoad(page) && !old.canJumpTo(page)) return
         val requestedSelection = selection()
@@ -363,13 +374,14 @@ class MainViewModel internal constructor(
         browseJob = viewModelScope.launch {
             val seriesArchive = source == SourceId.ASMR_ONE && requestedSelection.filters.values.any { it.kind == FacetKind.SERIES }
             val result = fetchPage(old, page, allowEmptyLastPage = seriesArchive) {
-                client.filteredBrowse(
+                if (partialPage != null) client.retrySeriesMembers(partialPage, requestedSelection.filters)
+                else client.filteredBrowse(
                     page, requestedSelection.category, requestedSelection.filters, requestedSelection.releaseOrder,
                 )
             }
             if (!browseRequests.accepts(requestToken, selection().key, revision(source))) return@launch
             if (result.request == null) {
-                if (refresh) catalogs.invalidate { it == key }
+                if (refresh && partialPage == null) catalogs.invalidate { it == key }
                 catalogs.put(key, result)
                 rememberWorks(result.works)
             }
@@ -437,7 +449,7 @@ class MainViewModel internal constructor(
             check(allowEmptyLastPage || page == 1 || result.hasMore || result.works.isNotEmpty()) {
                 "该页没有作品，请确认页码后重试"
             }
-            CatalogUi(result.works.distinctBy { it.ref.key }, page, result.hasMore)
+            CatalogUi(result.works.distinctBy { it.ref.key }, page, result.hasMore, seriesRetry = result.seriesRetry)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -499,12 +511,12 @@ class MainViewModel internal constructor(
     private fun CatalogUi.withKnownSeries(): CatalogUi = copy(works = works.map(::withKnownSeries))
 
     /** Restores known series, release dates, and language editions to sparse list and saved cards. */
-    internal fun withKnownSeries(work: WorkSummary): WorkSummary {
+    internal fun withKnownSeries(work: WorkSummary, preferredSeries: FacetValue? = null): WorkSummary {
         val key = work.ref.key
         val known = knownWorks[key]
         val cachedLang = languageInfoCache.get(key)
         val releaseDate = work.releaseDate.ifEmpty { releaseDates.get(key)?.value ?: known?.releaseDate.orEmpty() }
-        val series = known?.series ?: work.series
+        val series = preferredSeries ?: known?.series ?: work.series
         val facets = if (series == null || work.series == series) work.facets
             else work.facets.filterNot { it.kind == FacetKind.SERIES } + series
         val originalWorkNumber = work.originalWorkNumber
@@ -585,7 +597,9 @@ class MainViewModel internal constructor(
 
     /** DLsite publishes the series on each product page for this source. */
     private suspend fun discoverPageSeries(client: SourceClient, reload: Boolean): String? {
-        val targets = state.value.catalog.works.filter(::visible)
+        // During pagination the catalog still holds the previous page's cards.
+        val catalog = state.first { !it.catalog.loading }.catalog
+        val targets = catalog.works.filter(::visible)
         if (targets.isEmpty()) return null
         val permits = Semaphore(SERIES_LOOKUP_CONCURRENCY)
         val outcomes = coroutineScope {
@@ -741,12 +755,17 @@ class MainViewModel internal constructor(
                 val withCardMetadata = received.withKnownCardMetadata(withKnownSeries(knownWork ?: received.summary))
                 val summary = withCardMetadata.summary
                 val selected = knownWork?.takeIf { it.ref.key == summary.ref.key }
-                val series = knownWorks[summary.ref.key]?.series ?: selected?.series
-                val summaryWithSeries = if (series != null && summary.series == null) {
-                    summary.copy(facets = summary.facets + series)
-                } else summary
+                val publishedSeries = summary.series
+                // Closing a metadata bubble reapplies its cached series to the card.
+                if (publishedSeries != null) {
+                    val cached = metadataCache.get(summary.ref.key)
+                    if (cached != null && cached.series != publishedSeries) {
+                        metadataCache.put(summary.ref.key, cached.copy(series = publishedSeries))
+                    }
+                }
+                val series = publishedSeries ?: knownWorks[summary.ref.key]?.series ?: selected?.series
                 val mergedSummary = WorkLanguageEditions.mergeSummary(
-                    withKnownSeries(summaryWithSeries),
+                    withKnownSeries(summary, preferredSeries = series),
                     previousEdition ?: selected,
                 )
                 val result = withCardMetadata.copy(summary = mergedSummary)

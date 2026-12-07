@@ -121,6 +121,7 @@ internal fun parseAsmr18Metadata(html: String, url: String): WorkMetadata? {
         actors = credits["cv"].orEmpty(),
         circle = credits["circle"].orEmpty().joinToString(" / "),
         tags = credits["genre"].orEmpty(),
+        series = Asmr18Parser.seriesFrom(tags),
     )
     return metadata.takeUnless { it == WorkMetadata() }
 }

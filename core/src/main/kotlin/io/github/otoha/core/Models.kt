@@ -125,7 +125,15 @@ data class WorkDetail(val summary: WorkSummary, val tracks: List<AudioTrack>) {
     fun queueFor(track: AudioTrack): List<AudioTrack> = tracks.filter { it.directory == track.directory }
 }
 
-data class CatalogPage(val works: List<WorkSummary>, val page: Int, val hasMore: Boolean)
+/** The archive order and unresolved work numbers needed to finish a partial series page. */
+data class SeriesMemberRetry(val workNumbers: List<String>, val failedWorkNumbers: List<String>)
+
+data class CatalogPage(
+    val works: List<WorkSummary>,
+    val page: Int,
+    val hasMore: Boolean,
+    val seriesRetry: SeriesMemberRetry? = null,
+)
 
 interface SourceClient {
     val source: SourceId
@@ -139,6 +147,13 @@ interface SourceClient {
         require(filters.isEmpty) { "此音源尚未接入远端筛选" }
         return browse(page, category, order)
     }
+
+    /** Rechecks unresolved members using the same filters that produced the page. */
+    suspend fun retrySeriesMembers(previous: CatalogPage, filters: BrowseFilters): CatalogPage {
+        require(previous.seriesRetry == null) { "此音源不支持重试系列成员" }
+        return previous
+    }
+
     /** Resolves the series when a catalog row lacks its official identifier. */
     suspend fun lookupSeries(work: WorkSummary): FacetValue? = work.series
 

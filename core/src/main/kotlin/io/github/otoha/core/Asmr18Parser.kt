@@ -118,6 +118,10 @@ object Asmr18Parser {
         return FacetValue(SourceId.ASMR18, kind, url, label, url)
     }
 
+    /** Reads the first valid series archive linked inside a work's metadata or catalog card. */
+    internal fun seriesFrom(container: Element): FacetValue? =
+        container.select("a[href*=/series/]").firstNotNullOfOrNull { facetValue(it, FacetKind.SERIES) }
+
     fun parseCatalog(category: String, page: Int, html: String): CatalogPage {
         require(category in categories && page >= 1)
         return parseCatalog(category, page, html, "$baseUrl/$category/")
@@ -181,9 +185,7 @@ object Asmr18Parser {
                 .ifBlank { number }
             val cover = image?.let { imageUrl(it) }.orEmpty()
             val previous = works[workRef.key]
-            val series = workCard?.select("a[href*=/series/]")?.firstNotNullOfOrNull {
-                facetValue(it, FacetKind.SERIES)
-            } ?: previous?.series
+            val series = workCard?.let(::seriesFrom) ?: previous?.series
             works[workRef.key] = WorkSummary(
                 ref = workRef,
                 title = if (title == number && previous != null) previous.title else title,
