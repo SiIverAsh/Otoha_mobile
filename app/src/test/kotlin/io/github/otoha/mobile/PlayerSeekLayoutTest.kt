@@ -1,6 +1,7 @@
 package io.github.otoha.mobile
 
 import android.content.ComponentName
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -12,14 +13,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import androidx.core.view.allViews
 import io.github.otoha.core.AudioTrack
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.Subtitle
+import io.github.otoha.core.SubtitleCue
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
 import org.junit.Assert.assertEquals
@@ -90,6 +94,41 @@ class PlayerSeekLayoutTest {
                 it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == cue
             })
             assertEquals(initialPositions, nodes().timelinePositions())
+        }
+    }
+
+    @Test
+    fun tappingLiveSubtitlesOpensTheTimelineAndClosingItReturnsToThePlayer() {
+        val trackWithSubtitles = track.copy(subtitle = Subtitle("https://media.test/track.vtt", "vtt"))
+        val cues = listOf(SubtitleCue(1_000, 2_000, "Opening line"), SubtitleCue(4_000, 5_000, "Later line"))
+        val state = mutableStateOf(
+            PlaybackUi(
+                connected = true,
+                work = work,
+                tracks = listOf(trackWithSubtitles),
+                positionMs = 1_500,
+                durationMs = 10_000,
+                canSeek = true,
+                canPlayFromSubtitle = true,
+                subtitleText = cues.first().text,
+                subtitleCues = cues,
+            ),
+        )
+
+        inspectPlayer(state) { frames, nodes ->
+            val card = nodes().single { it.config.getOrNull(SemanticsActions.OnClick)?.label == "查看字幕时间轴" }
+            assertTrue(checkNotNull(card.config[SemanticsActions.OnClick].action)())
+            frames.advance(32)
+
+            val visibleNodes = windowNodes()
+            assertTrue(visibleNodes.any { it.hasText("字幕时间轴") })
+            assertTrue(visibleNodes.any { it.hasText("Later line") && SemanticsActions.OnClick in it.config })
+            val close = visibleNodes.single { it.hasText("关闭") && SemanticsActions.OnClick in it.config }
+            assertTrue(checkNotNull(close.config[SemanticsActions.OnClick].action)())
+            frames.advance(32)
+
+            assertFalse(windowNodes().any { it.hasText("Later line") })
+            assertTrue(nodes().any { it.hasText("Opening line") })
         }
     }
 
@@ -168,6 +207,17 @@ class PlayerSeekLayoutTest {
             single { it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(description) }
                 .positionInRoot
         }
+
+    private fun windowNodes(): List<SemanticsNode> = WindowInspector.getGlobalWindowViews().asSequence()
+        .flatMap { it.allViews }
+        .filterIsInstance<RootForTest>()
+        .flatMap { root ->
+            root.measureAndLayoutForTest()
+            root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
+        }.toList()
+
+    private fun SemanticsNode.hasText(text: String): Boolean =
+        config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
 
     private fun List<SemanticsNode>.hasBufferIndicator(): Boolean = any {
         it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo) == ProgressBarRangeInfo.Indeterminate

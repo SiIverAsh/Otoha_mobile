@@ -2,7 +2,11 @@ package io.github.otoha.core
 
 import org.jsoup.parser.Parser
 
-data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
+data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String) {
+    /** A cue displays text from its start until its exclusive end. */
+    fun isActiveAt(positionMs: Long): Boolean =
+        positionMs >= startMs && positionMs < endMs && text.isNotBlank()
+}
 
 /** Timing rules adapted from SiIverAsh/Otoha internal/subtitle/parse.go (GPL-3.0). */
 object SubtitleParser {
@@ -27,7 +31,25 @@ object SubtitleParser {
 
     /** End boundaries are exclusive; overlapping cues are retained for dual-language subtitles. */
     fun activeCues(cues: List<SubtitleCue>, positionMs: Long): List<SubtitleCue> =
-        cues.filter { positionMs >= it.startMs && positionMs < it.endMs && it.text.isNotBlank() }
+        cues.filter { it.isActiveAt(positionMs) }
+
+    /**
+     * Locates the most recently started active cue among the timeline's
+     * visible cues, sorted by start time. During silence the timeline
+     * follows the next cue, or stays at the last row after all cues end.
+     */
+    fun focusIndex(cues: List<SubtitleCue>, positionMs: Long): Int? {
+        var activeIndex: Int? = null
+        for ((index, cue) in cues.withIndex()) {
+            if (cue.startMs > positionMs) return activeIndex ?: index
+            if (cue.isActiveAt(positionMs) &&
+                (activeIndex == null || cue.startMs > cues[activeIndex].startMs)
+            ) {
+                activeIndex = index
+            }
+        }
+        return activeIndex ?: cues.indices.lastOrNull()
+    }
 
     private fun parseLrc(text: String): List<SubtitleCue> {
         val offset = lrcOffset.findAll(text).lastOrNull()?.groupValues?.get(1)?.toLongOrNull() ?: 0L

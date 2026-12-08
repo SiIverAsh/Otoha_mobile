@@ -114,6 +114,7 @@ data class PersonalData(
     val recentTagClicks: List<TagClick> = emptyList(),
     val dailyListeningMs: Map<String, Long> = emptyMap(),
     val listeningWorkIndex: ListeningWorkIndex = ListeningWorkIndex(),
+    val subtitleOverlayMode: SubtitleOverlayMode = SubtitleOverlayMode.OFF,
 )
 
 @Serializable
@@ -349,6 +350,12 @@ class AppStore(
 
     fun setRestricted(value: Boolean) = update { it.copy(showRestricted = value) }
     fun setThemeMode(value: ThemeMode) = update { it.copy(themeMode = value) }
+
+    /** Persists the display scope and publishes it to the playback service. */
+    internal fun setSubtitleOverlayMode(mode: SubtitleOverlayMode) {
+        update { it.copy(subtitleOverlayMode = mode) }
+    }
+
     fun setAsmrOneApiBaseUrl(raw: String) {
         val normalized = MirrorSettings.normalize(raw)
         update { it.copy(asmrOneApiBaseUrl = normalized) }

@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SubtitleParserTest {
+    @Test fun timelineFollowsTheLatestActiveGroupAcrossOverlapsAndSeeks() {
+        val cues = listOf(
+            SubtitleCue(1000, 5000, "Background"),
+            SubtitleCue(2000, 3000, "Voice"),
+            SubtitleCue(2000, 4000, "Translation"),
+            SubtitleCue(6000, 7000, "Next"),
+        )
+        assertEquals(1, SubtitleParser.focusIndex(cues, 2000))
+        assertEquals(2, SubtitleParser.focusIndex(cues, 3000))
+        assertEquals(0, SubtitleParser.focusIndex(cues, 4000))
+        assertEquals(3, SubtitleParser.focusIndex(cues, 6000))
+        assertEquals(0, SubtitleParser.focusIndex(cues, 1500))
+    }
+
+    @Test fun timelineLocatesTheNextRowDuringSilenceAndTheLastRowAfterPlayback() {
+        val cues = listOf(SubtitleCue(1000, 2000, "First"), SubtitleCue(5000, 6000, "Last"))
+        assertNull(SubtitleParser.focusIndex(emptyList(), 0))
+        assertEquals(0, SubtitleParser.focusIndex(cues, 0))
+        assertEquals(1, SubtitleParser.focusIndex(cues, 2000))
+        assertEquals(1, SubtitleParser.focusIndex(cues, 7000))
+        assertFalse(cues.last().isActiveAt(2000))
+        assertFalse(cues.last().isActiveAt(7000))
+    }
+
     @Test fun lrcHandlesOffsetFractionsMultipleTimestampsAndSorting() {
         val cues = SubtitleParser.parse("""
             [ti:Title]

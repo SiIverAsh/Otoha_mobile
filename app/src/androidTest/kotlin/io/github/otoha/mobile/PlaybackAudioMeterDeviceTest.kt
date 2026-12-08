@@ -34,7 +34,8 @@ class PlaybackAudioMeterDeviceTest {
     fun localWavDrivesTheMeterThroughToneSilenceToneAndPause() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val meter = PlaybackAudioMeter()
-        val item = MediaItem.Builder().setUri(wavUri()).setMimeType(MimeTypes.AUDIO_WAV).build()
+        val encodedWav = Base64.encodeToString(testWavBytes(), Base64.NO_WRAP)
+        val item = MediaItem.Builder().setUri("data:audio/wav;base64,$encodedWav").setMimeType(MimeTypes.AUDIO_WAV).build()
         val player = withContext(Dispatchers.Main) {
             ExoPlayer.Builder(context, MeteredRenderersFactory(context, meter)).build().apply {
                 addListener(object : Player.Listener {
@@ -71,31 +72,31 @@ class PlaybackAudioMeterDeviceTest {
             withContext(Dispatchers.Main) { player.release() }
         }
     }
+}
 
-    /** A quiet 250 Hz tone with one second of silence in the middle. */
-    private fun wavUri(): String {
-        val sampleRate = 16_000
-        val frames = sampleRate * 6
-        val pcmBytes = frames * Short.SIZE_BYTES
-        val wav = ByteBuffer.allocate(44 + pcmBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray(Charsets.US_ASCII))
-            putInt(36 + pcmBytes)
-            put("WAVEfmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16)
-            putShort(1)
-            putShort(1)
-            putInt(sampleRate)
-            putInt(sampleRate * Short.SIZE_BYTES)
-            putShort(Short.SIZE_BYTES.toShort())
-            putShort(Short.SIZE_BITS.toShort())
-            put("data".toByteArray(Charsets.US_ASCII))
-            putInt(pcmBytes)
-            repeat(frames) { frame ->
-                val silence = frame / sampleRate == 2
-                val sample = if (silence) 0 else (1500 * sin(2 * PI * 250 * frame / sampleRate)).toInt()
-                putShort(sample.toShort())
-            }
+/** A quiet 250 Hz tone with one second of silence in the middle. */
+internal fun testWavBytes(): ByteArray {
+    val sampleRate = 16_000
+    val frames = sampleRate * 6
+    val pcmBytes = frames * Short.SIZE_BYTES
+    val wav = ByteBuffer.allocate(44 + pcmBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("RIFF".toByteArray(Charsets.US_ASCII))
+        putInt(36 + pcmBytes)
+        put("WAVEfmt ".toByteArray(Charsets.US_ASCII))
+        putInt(16)
+        putShort(1)
+        putShort(1)
+        putInt(sampleRate)
+        putInt(sampleRate * Short.SIZE_BYTES)
+        putShort(Short.SIZE_BYTES.toShort())
+        putShort(Short.SIZE_BITS.toShort())
+        put("data".toByteArray(Charsets.US_ASCII))
+        putInt(pcmBytes)
+        repeat(frames) { frame ->
+            val silence = frame / sampleRate == 2
+            val sample = if (silence) 0 else (1500 * sin(2 * PI * 250 * frame / sampleRate)).toInt()
+            putShort(sample.toShort())
         }
-        return "data:audio/wav;base64," + Base64.encodeToString(wav.array(), Base64.NO_WRAP)
     }
+    return wav.array()
 }

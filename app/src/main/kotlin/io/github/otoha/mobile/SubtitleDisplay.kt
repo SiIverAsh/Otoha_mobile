@@ -5,6 +5,8 @@ import io.github.otoha.core.SubtitleParser
 
 /** Presentation has no parser-initialization work when no subtitle is loaded. */
 internal object SubtitleDisplay {
+    const val EMPTY_TIMELINE = "字幕中没有可显示的时间轴"
+
     fun textFor(cues: List<SubtitleCue>, positionMs: Long): String = if (cues.isEmpty()) "" else
         SubtitleParser.activeCues(cues, positionMs).joinToString("\n") { it.text }
 

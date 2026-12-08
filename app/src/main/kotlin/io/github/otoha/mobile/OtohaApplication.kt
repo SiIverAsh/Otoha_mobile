@@ -11,6 +11,7 @@ import io.github.otoha.core.AsmrOneClient
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceHttp
 import io.github.otoha.core.SourceId
+import io.github.otoha.core.SubtitleParser
 import io.github.otoha.core.WorkMetadata
 import io.github.otoha.core.WorkSummary
 import java.util.concurrent.TimeUnit
@@ -18,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 /** Gets the process owner shared by the playback service and its UI connection. */
@@ -39,6 +41,10 @@ class OtohaApplication : Application(), ImageLoaderFactory {
     internal val audioMeter = PlaybackAudioMeter()
     internal val crashReports by lazy { CrashReports(this) }
     internal val http by lazy { SourceHttp(httpClient) }
+    internal val subtitles = PlaybackSubtitles { subtitle, source ->
+        val content = http.getSubtitle(subtitle.url, source)
+        withContext(Dispatchers.Default) { SubtitleParser.parse(content, subtitle.format) }
+    }
     private val defaultAsmrOne by lazy { AsmrOneClient(http) }
     private val asmr18 by lazy {
         Asmr18Client(

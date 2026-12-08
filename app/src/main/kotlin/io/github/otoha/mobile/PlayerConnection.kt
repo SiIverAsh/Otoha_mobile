@@ -13,25 +13,17 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.otoha.core.AudioTrack
 import io.github.otoha.core.PlaybackSnapshot
-import io.github.otoha.core.SourceHttp
 import io.github.otoha.core.SubtitleCue
-import io.github.otoha.core.SubtitleParser
-import io.github.otoha.core.Subtitle
-import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkSummary
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -52,6 +44,8 @@ data class PlaybackUi(
     val subtitleError: String? = null,
     val subtitleLoading: Boolean = false,
     val isPlaying: Boolean = false,
+    val subtitleCues: List<SubtitleCue> = emptyList(),
+    val canPlayFromSubtitle: Boolean = false,
 ) { val track: AudioTrack? get() = tracks.getOrNull(index) }
 
 /** Seeks relative to the current position within the active media item. */
@@ -60,6 +54,19 @@ internal fun Player.seekBy(offsetMs: Long) {
     val targetMs = (currentPosition + offsetMs).coerceAtLeast(0)
     val durationMs = duration
     seekTo(if (durationMs == C.TIME_UNSET) targetMs else targetMs.coerceAtMost(durationMs))
+}
+
+private fun Player.canPlayFromSubtitle(): Boolean =
+    isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
+        (playWhenReady || isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) &&
+        (playbackState != Player.STATE_IDLE || isCommandAvailable(Player.COMMAND_PREPARE))
+
+/** Starts or continues playback at a cue's start within the current track. */
+internal fun Player.playFromSubtitle(positionMs: Long) {
+    if (!canPlayFromSubtitle()) return
+    seekTo(positionMs)
+    if (playbackState == Player.STATE_IDLE) prepare()
+    if (!playWhenReady) play()
 }
 
 internal class ManualPlaybackRetry private constructor(
@@ -111,8 +118,7 @@ class PlayerConnection(
     private var player: MediaController? = null
     private var pendingPlayAction: ((MediaController) -> Unit)? = null
     private var connectStarted = false
-    private var subtitleCues: List<SubtitleCue> = emptyList()
-    private var subtitleIdentity: Triple<WorkRef?, String?, Subtitle?>? = null
+    private val subtitles = appContext.otohaApplication.subtitles.state
     private var queueDirty = true
     private var cachedWork: WorkSummary? = null
     private var cachedTracks: List<AudioTrack> = emptyList()
@@ -146,28 +152,7 @@ class PlayerConnection(
                 if (player != null) refresh()
             }
         }
-        scope.launch {
-            val http = (appContext as? OtohaApplication)?.http ?: SourceHttp()
-            state.map { Triple(it.work?.ref, it.track?.id, it.track?.subtitle) }.distinctUntilChanged()
-                .collectLatest { identity ->
-                    val (workRef, _, subtitle) = identity
-                    subtitleIdentity = identity
-                    subtitleCues = emptyList()
-                    mutableState.value = mutableState.value.copy(subtitleText = "", subtitleError = null,
-                        subtitleLoading = workRef != null && subtitle != null)
-                    if (workRef != null && subtitle != null) {
-                        try {
-                            subtitleCues = SubtitleParser.parse(http.getSubtitle(subtitle.url, workRef.source), subtitle.format)
-                            mutableState.value = mutableState.value.copy(subtitleLoading = false,
-                                subtitleError = if (subtitleCues.isEmpty()) "字幕中没有可显示的时间轴" else null)
-                            refresh()
-                        } catch (cancel: CancellationException) { throw cancel
-                        } catch (_: Exception) {
-                            mutableState.value = mutableState.value.copy(subtitleLoading = false, subtitleError = "字幕暂不可用")
-                        }
-                    }
-                }
-        }
+        scope.launch { subtitles.collect { refresh() } }
     }
 
     internal fun ensureConnected() {
@@ -189,7 +174,9 @@ class PlayerConnection(
                         player = null
                         pendingPlayAction = null
                         val message = "播放器连接已断开，请重试"
-                        mutableState.value = mutableState.value.copy(connected = false, isPlaying = false, error = message)
+                        mutableState.value = mutableState.value.copy(
+                            connected = false, isPlaying = false, canPlayFromSubtitle = false, error = message,
+                        )
                         mutableShellState.value = mutableShellState.value.copy(connected = false, error = message)
                     }
                 }
@@ -210,7 +197,9 @@ class PlayerConnection(
                 pendingPlayAction = null
                 if (!closed && generation == connectionGeneration) {
                     val message = "无法连接播放器：${it.message ?: "请重试"}"
-                    mutableState.value = mutableState.value.copy(connected = false, isPlaying = false, error = message)
+                    mutableState.value = mutableState.value.copy(
+                        connected = false, isPlaying = false, canPlayFromSubtitle = false, error = message,
+                    )
                     mutableShellState.value = mutableShellState.value.copy(connected = false, error = message)
                 }
             }
@@ -225,7 +214,9 @@ class PlayerConnection(
         player = null
         future?.let { MediaController.releaseFuture(it) }
         future = null
-        mutableState.value = mutableState.value.copy(connected = false, isPlaying = false, error = null)
+        mutableState.value = mutableState.value.copy(
+            connected = false, isPlaying = false, canPlayFromSubtitle = false, error = null,
+        )
         mutableShellState.value = mutableShellState.value.copy(connected = false, error = null)
         connect()
     }
@@ -246,7 +237,8 @@ class PlayerConnection(
         val tracks = cachedTracks
         val currentIndex = p.currentMediaItemIndex.coerceAtLeast(0)
         val track = tracks.getOrNull(p.currentMediaItemIndex)
-        val matchingSubtitle = subtitleIdentity == Triple(work?.ref, track?.id, track?.subtitle)
+        val frame = subtitles.value
+        val matchingSubtitle = frame.mediaId == p.currentMediaItem?.mediaId && frame.subtitle == track?.subtitle
         val recoveryName = p.sessionExtras.getString(MediaExtras.RECOVERY)
         val recoveryStatus = RecoveryStatus.entries.firstOrNull { it.name == recoveryName } ?: RecoveryStatus.NONE
         val currentPositionMs = p.currentPosition.coerceAtLeast(0)
@@ -262,10 +254,12 @@ class PlayerConnection(
             positionMs = currentPositionMs,
             durationMs = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: tracks.getOrNull(p.currentMediaItemIndex)?.durationMs ?: 0,
             canSeek = p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
+            canPlayFromSubtitle = p.canPlayFromSubtitle(),
             speed = p.playbackParameters.speed,
-            subtitleText = if (matchingSubtitle) SubtitleDisplay.textFor(subtitleCues, p.currentPosition) else "",
-            subtitleError = if (matchingSubtitle) mutableState.value.subtitleError else null,
-            subtitleLoading = track?.subtitle != null && (!matchingSubtitle || mutableState.value.subtitleLoading),
+            subtitleCues = if (matchingSubtitle) frame.cues else emptyList(),
+            subtitleText = if (matchingSubtitle) frame.text else "",
+            subtitleError = if (matchingSubtitle) frame.error else null,
+            subtitleLoading = track?.subtitle != null && (!matchingSubtitle || frame.loading),
             error = playerError)
     }
 
@@ -317,6 +311,10 @@ class PlayerConnection(
     fun previous() { player?.seekToPreviousMediaItem() }
     fun next() { player?.seekToNextMediaItem() }
     fun seek(positionMs: Long) { player?.seekTo(positionMs.coerceAtLeast(0)) }
+    /** Plays from the selected subtitle without replacing the current queue. */
+    internal fun playFromSubtitle(positionMs: Long) {
+        player?.playFromSubtitle(positionMs)
+    }
     /** Skips within the active audio track without changing play intent. */
     internal fun seekBy(offsetMs: Long) {
         player?.seekBy(offsetMs)

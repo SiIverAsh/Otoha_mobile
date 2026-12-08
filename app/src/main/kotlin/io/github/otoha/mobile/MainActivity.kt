@@ -237,6 +237,7 @@ internal fun OtohaApp(vm: MainViewModel = viewModel()) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OtohaAppContent(vm: MainViewModel) {
+    SubtitleOverlayPermissionObserver(vm.store)
     val state by vm.state.collectAsStateWithLifecycle()
     val personal by vm.store.data.collectAsStateWithLifecycle()
     val incognito by vm.store.incognito.collectAsStateWithLifecycle()
@@ -664,6 +665,9 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     }
                 }
             }
+            InAppSubtitleOverlay(
+                visible = personal.subtitleOverlayMode == SubtitleOverlayMode.IN_APP && !playerOpen && active != null,
+            )
         }
     }
     if (playerOpen && active != null) {
@@ -1791,6 +1795,9 @@ internal fun PlayerScreen(
     var slider by remember(work.ref, state.track?.id) { mutableFloatStateOf(0f) }
     var queueOpen by rememberSaveable(work.ref.key) { mutableStateOf(false) }
     var chaptersOpen by rememberSaveable(work.ref.key, state.track?.id) { mutableStateOf(false) }
+    var subtitlesOpen by rememberSaveable(work.ref.key, state.track?.id, state.track?.subtitle) {
+        mutableStateOf(false)
+    }
     Column(
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1989,15 +1996,15 @@ internal fun PlayerScreen(
         if (state.track?.subtitle != null) Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,
             shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .clickable(onClickLabel = "查看字幕时间轴", role = Role.Button) { subtitlesOpen = true },
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val colors = MaterialTheme.colorScheme
-                Text(
-                    "实时字幕",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.primary,
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("实时字幕", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = colors.primary)
+                    Text("时间轴 ›", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                }
                 Text(
                     SubtitleDisplay.content(state.subtitleText, state.subtitleLoading, state.subtitleError),
                     modifier = Modifier.fillMaxWidth(),
@@ -2090,6 +2097,13 @@ internal fun PlayerScreen(
                 }
             }
         }
+    }
+    if (subtitlesOpen && state.track?.subtitle != null) {
+        SubtitleTimelineSheet(
+            state = state,
+            onPlayCue = if (state.canPlayFromSubtitle) player::playFromSubtitle else null,
+            onDismiss = { subtitlesOpen = false },
+        )
     }
 }
 
@@ -2205,7 +2219,7 @@ private fun WorkTagChips(
 }
 
 @Composable
-private fun <T> OptionMenu(label: String, description: String, selected: T?, options: List<Pair<T, String>>,
+internal fun <T> OptionMenu(label: String, description: String, selected: T?, options: List<Pair<T, String>>,
     onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }
     val press = rememberButtonPress()

@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,11 +26,23 @@ class PlaybackSeekTest {
     private class SeekPlayer(player: ExoPlayer) : ForwardingPlayer(player) {
         var durationMs = C.TIME_UNSET
         var canSeek = true
+        var unavailableCommand: Int? = null
+        var prepareCalls = 0
+        var reportedPlaybackState = Player.STATE_IDLE
 
         override fun getDuration(): Long = durationMs
+        override fun getPlaybackState(): Int = reportedPlaybackState
 
-        override fun isCommandAvailable(command: Int): Boolean =
-            if (command == Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) canSeek else super.isCommandAvailable(command)
+        override fun isCommandAvailable(command: Int): Boolean = when (command) {
+            unavailableCommand -> false
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM -> canSeek
+            else -> super.isCommandAvailable(command)
+        }
+
+        override fun prepare() {
+            // Observe the idle-to-play request without opening a network source.
+            prepareCalls++
+        }
     }
 
     @Before fun setUp() {
@@ -91,5 +104,40 @@ class PlaybackSeekTest {
         player.seekBy(5_000)
 
         assertEquals(6_000L, player.currentPosition)
+    }
+
+    @Test fun selectingASubtitleStartsThePausedTrackAtItsExactTimestamp() {
+        player.playFromSubtitle(2_375L)
+
+        assertEquals(1, player.currentMediaItemIndex)
+        assertEquals(2_375L, player.currentPosition)
+        assertEquals(1, player.prepareCalls)
+        assertTrue(player.playWhenReady)
+    }
+
+    @Test fun selectingASubtitleDuringPlaybackSeeksWithoutPausing() {
+        player.reportedPlaybackState = Player.STATE_READY
+        player.play()
+        player.unavailableCommand = Player.COMMAND_PLAY_PAUSE
+
+        player.playFromSubtitle(9_125L)
+
+        assertEquals(9_125L, player.currentPosition)
+        assertEquals(0, player.prepareCalls)
+        assertTrue(player.playWhenReady)
+    }
+
+    @Test fun subtitlePlaybackLeavesThePlayerUntouchedWhenARequiredCommandIsUnavailable() {
+        val requiredCommands = listOf(
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_PLAY_PAUSE, Player.COMMAND_PREPARE,
+        )
+        for (command in requiredCommands) {
+            player.unavailableCommand = command
+            player.playFromSubtitle(2_375L)
+
+            assertEquals(6_000L, player.currentPosition)
+            assertEquals(0, player.prepareCalls)
+            assertFalse(player.playWhenReady)
+        }
     }
 }

@@ -28,6 +28,14 @@ import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.requestHeaders
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import okhttp3.OkHttpClient
 
@@ -68,6 +76,8 @@ class PlaybackService : MediaSessionService() {
     private lateinit var recovery: PlaybackRecoveryController
     private lateinit var network: PlaybackNetworkMonitor
     private lateinit var sleepController: PlaybackSleepController
+    private lateinit var subtitleBinding: AutoCloseable
+    private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val checkpointSnapshot = PlaybackSnapshotCache()
     private val handler = Handler(Looper.getMainLooper())
     private val store get() = otohaApplication.store
@@ -121,6 +131,19 @@ class PlaybackService : MediaSessionService() {
                 }
             }).build()
         sleepController = PlaybackSleepController(player, store)
+        val subtitles = otohaApplication.subtitles
+        subtitleBinding = subtitles.attach(player)
+        subtitleScope.launch {
+            store.data.map { it.subtitleOverlayMode }.distinctUntilChanged().collectLatest { mode ->
+                if (mode == SubtitleOverlayMode.SYSTEM) {
+                    SystemSubtitleOverlay(this@PlaybackService) {
+                        store.setSubtitleOverlayMode(SubtitleOverlayMode.OFF)
+                    }.use { overlay ->
+                        subtitles.state.map { it.overlayText }.distinctUntilChanged().collect(overlay::show)
+                    }
+                }
+            }
+        }
         recovery = PlaybackRecoveryController(player,
             refreshDetail = ::refreshDetail,
             isVisible = { work -> store.data.value.showRestricted || work.rating == ContentRating.GENERAL },
@@ -159,6 +182,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        subtitleScope.cancel()
+        subtitleBinding.close()
         audioMeter.setOutputGain(0f)
         network.close()
         recovery.close()
