@@ -1,6 +1,9 @@
 package io.github.otoha.mobile
 
 import android.content.ComponentName
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.padding
@@ -98,16 +101,18 @@ class PlayerSeekLayoutTest {
     }
 
     @Test
-    fun tappingLiveSubtitlesOpensTheTimelineAndClosingItReturnsToThePlayer() {
+    fun timelineBodyDragsStayOpenWhileHandleDragsAndOutsideTapsDismiss() {
         val trackWithSubtitles = track.copy(subtitle = Subtitle("https://media.test/track.vtt", "vtt"))
-        val cues = listOf(SubtitleCue(1_000, 2_000, "Opening line"), SubtitleCue(4_000, 5_000, "Later line"))
+        val cues = List(60) { index ->
+            SubtitleCue(index * 1_000L, (index + 1) * 1_000L, "Subtitle $index")
+        }
         val state = mutableStateOf(
             PlaybackUi(
                 connected = true,
                 work = work,
                 tracks = listOf(trackWithSubtitles),
-                positionMs = 1_500,
-                durationMs = 10_000,
+                positionMs = 0,
+                durationMs = cues.last().endMs,
                 canSeek = true,
                 canPlayFromSubtitle = true,
                 subtitleText = cues.first().text,
@@ -116,19 +121,51 @@ class PlayerSeekLayoutTest {
         )
 
         inspectPlayer(state) { frames, nodes ->
-            val card = nodes().single { it.config.getOrNull(SemanticsActions.OnClick)?.label == "查看字幕时间轴" }
-            assertTrue(checkNotNull(card.config[SemanticsActions.OnClick].action)())
-            frames.advance(32)
+            fun openSheet(): View {
+                val card = nodes().single { it.config.getOrNull(SemanticsActions.OnClick)?.label == "查看字幕时间轴" }
+                assertTrue(checkNotNull(card.config[SemanticsActions.OnClick].action)())
+                frames.advance(64)
+                return sheetView()
+            }
+            val view = openSheet()
+            val sheet = checkNotNull(view as? RootForTest)
+            val first = sheet.nodes().single { it.hasText(cues.first().text) && SemanticsActions.OnClick in it.config }
+            val list = sheet.nodes().single { SemanticsProperties.VerticalScrollAxisRange in it.config }
+            assertEquals(0f, list.config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
+            val end = Offset(view.width / 2f, view.height * 0.95f)
+            val titleTop = sheet.nodes().single { it.hasText("字幕时间轴") }.positionInRoot.y
+            fun checkBodyDrag(start: Offset) {
+                touch(view, frames, start, end) {
+                    val title = sheet.nodes().single { it.hasText("字幕时间轴") }
+                    assertEquals("Dragging the body moved the sheet", titleTop, title.positionInRoot.y, 1f)
+                }
+                assertTrue(sheetView() === view)
+            }
+            val blankBodyPoint = list.boundsInRoot.center
+            checkBodyDrag(first.boundsInRoot.center)
+            touch(view, frames, blankBodyPoint, Offset(blankBodyPoint.x, list.boundsInRoot.top))
+            assertTrue(list.config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f)
+            assertTrue(sheetView() === view)
+            state.value = state.value.copy(subtitleCues = emptyList())
+            frames.advance(8)
+            checkBodyDrag(blankBodyPoint)
+            touch(view, frames, blankBodyPoint, blankBodyPoint)
+            assertTrue(sheetView() === view)
 
-            val visibleNodes = windowNodes()
-            assertTrue(visibleNodes.any { it.hasText("字幕时间轴") })
-            assertTrue(visibleNodes.any { it.hasText("Later line") && SemanticsActions.OnClick in it.config })
-            val close = visibleNodes.single { it.hasText("关闭") && SemanticsActions.OnClick in it.config }
-            assertTrue(checkNotNull(close.config[SemanticsActions.OnClick].action)())
-            frames.advance(32)
+            val handle = sheet.nodes().single { SemanticsActions.Dismiss in it.config }
+            touch(view, frames, handle.boundsInRoot.center, handle.boundsInRoot.center)
+            assertTrue(sheetView() === view)
+            touch(view, frames, handle.boundsInRoot.center, end)
+            assertFalse(windowNodes().any { it.hasText("字幕时间轴") })
+            assertTrue(nodes().any { it.hasText(cues.first().text) })
 
-            assertFalse(windowNodes().any { it.hasText("Later line") })
-            assertTrue(nodes().any { it.hasText("Opening line") })
+            val reopened = openSheet()
+            val reopenedSheet = checkNotNull(reopened as? RootForTest)
+            val top = reopenedSheet.nodes().single { SemanticsActions.Dismiss in it.config }.boundsInRoot.top
+            assertTrue("The scrim must be exposed above the handle", top > 0)
+            val outside = Offset(reopened.width / 2f, top / 2)
+            touch(reopened, frames, outside, outside)
+            assertFalse(windowNodes().any { it.hasText("字幕时间轴") })
         }
     }
 
@@ -208,13 +245,36 @@ class PlayerSeekLayoutTest {
                 .positionInRoot
         }
 
+    private fun sheetView(): View = WindowInspector.getGlobalWindowViews().asSequence().flatMap { it.allViews }
+        .single { it is RootForTest && it.nodes().any { node -> node.hasText("字幕时间轴") } }
+
     private fun windowNodes(): List<SemanticsNode> = WindowInspector.getGlobalWindowViews().asSequence()
-        .flatMap { it.allViews }
-        .filterIsInstance<RootForTest>()
-        .flatMap { root ->
-            root.measureAndLayoutForTest()
-            root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
-        }.toList()
+        .flatMap { it.allViews }.filterIsInstance<RootForTest>().flatMap { it.nodes() }.toList()
+
+    private fun RootForTest.nodes(): List<SemanticsNode> {
+        measureAndLayoutForTest()
+        return semanticsOwner.getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
+    }
+
+    private fun touch(view: View, frames: ComposeTestFrames, start: Offset, end: Offset, beforeRelease: () -> Unit = {}) {
+        val downTime = SystemClock.uptimeMillis()
+        fun send(action: Int, point: Offset) {
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, point.x, point.y, 0)
+            try {
+                view.dispatchTouchEvent(event)
+            } finally {
+                event.recycle()
+            }
+            frames.advance(1)
+        }
+        send(MotionEvent.ACTION_DOWN, start)
+        if (start != end) {
+            for (step in 1..8) send(MotionEvent.ACTION_MOVE, start + (end - start) * (step / 8f))
+        }
+        beforeRelease()
+        send(MotionEvent.ACTION_UP, end)
+        frames.advance(64)
+    }
 
     private fun SemanticsNode.hasText(text: String): Boolean =
         config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
