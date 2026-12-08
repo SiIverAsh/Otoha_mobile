@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -25,25 +24,63 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.otoha.core.AsmrOneParser
 import io.github.otoha.core.WorkSummary
 
-/** Shares the on-demand lookup across every grid and recommendation strip. */
-internal val LocalWorkMetadataLoader = staticCompositionLocalOf<suspend (WorkSummary) -> WorkMetadataResult> {
-    error("A work metadata loader must be provided by the app")
-}
+/** Provides the shared credits lookup to work cards and their menus. */
+internal val LocalWorkMetadataLoader = staticCompositionLocalOf<(suspend (WorkSummary) -> WorkMetadataResult)?> { null }
 
 internal val LocalWorkMetadataClosed = staticCompositionLocalOf<(WorkSummary) -> Unit> { {} }
 
-/** Shows known catalog fields immediately and loads the pressed edition's credits on demand. */
+/** Loads one edition's credits while its card or menu needs them. */
 @Composable
-internal fun WorkMetadataBubble(work: WorkSummary, releaseDate: String, onDismiss: () -> Unit) {
-    val loadMetadata = LocalWorkMetadataLoader.current
+internal fun rememberWorkMetadata(work: WorkSummary, needed: Boolean, attempt: Int = 0): WorkMetadataResult? {
+    if (!needed) return null
+    val loadMetadata = LocalWorkMetadataLoader.current ?: return WorkMetadataResult.Unavailable
+    var result by remember(work.ref, loadMetadata, attempt) { mutableStateOf<WorkMetadataResult?>(null) }
+    LaunchedEffect(work.ref, loadMetadata, attempt) { result = loadMetadata(work) }
+    return result
+}
+
+/** Keeps the cast next to the edition number, including on narrow recommendation cards. */
+@Composable
+internal fun Asmr18CardCredits(
+    work: WorkSummary,
+    showSource: Boolean,
+    metadata: WorkMetadataResult? = rememberWorkMetadata(work, needed = work.actors.isEmpty()),
+) {
+    val actors = work.actors.ifEmpty { (metadata as? WorkMetadataResult.Loaded)?.metadata?.actors.orEmpty() }
+    val number = work.workNumber.ifBlank { AsmrOneParser.canonicalWorkNumber(work.ref.id.substringAfterLast('/')) }
+    val credit = listOf(number, actors.joinToString(" / ")).filter(String::isNotBlank).joinToString(" · ")
+    if (credit.isNotEmpty()) {
+        ScrollingTitle(credit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+    }
+    val origin = listOfNotNull(work.ref.source.takeIf { showSource }?.displayName(), work.circle.takeIf(String::isNotBlank))
+        .joinToString(" · ")
+    if (origin.isNotEmpty()) {
+        Text(
+            origin,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.secondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Shows catalog fields and the result of the card's metadata lookup. */
+@Composable
+internal fun WorkMetadataBubble(
+    work: WorkSummary,
+    releaseDate: String,
+    result: WorkMetadataResult?,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val onClosed = LocalWorkMetadataClosed.current
     DisposableEffect(work.ref) { onDispose { onClosed(work) } }
-    var attempt by remember { mutableIntStateOf(0) }
-    var result by remember(work.ref, attempt) { mutableStateOf<WorkMetadataResult?>(null) }
-    LaunchedEffect(work.ref, attempt, loadMetadata) { result = loadMetadata(work) }
     val metadata = (result as? WorkMetadataResult.Loaded)?.metadata
     val actors = (work.actors + metadata?.actors.orEmpty()).distinct()
     val tags = work.tags.ifEmpty { metadata?.tags.orEmpty() }
@@ -76,7 +113,7 @@ internal fun WorkMetadataBubble(work: WorkSummary, releaseDate: String, onDismis
                 WorkMetadataResult.Unavailable -> MetadataField("画师", "暂无商品资料")
                 WorkMetadataResult.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("作品署名读取失败", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    OtohaTextButton(onClick = { attempt++ }, label = "重试")
+                    OtohaTextButton(onClick = onRetry, label = "重试")
                 }
             }
             MetadataField("社团", metadata?.circle.orEmpty().ifBlank { work.circle })

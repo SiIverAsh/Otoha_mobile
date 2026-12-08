@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.otoha.core.ReleaseOrder
+import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkSummary
 
 internal enum class LibrarySection { FAVORITES, PLAYLISTS }
@@ -496,10 +497,12 @@ private fun PlaylistEditableWorkRow(
                 Cover(work, Modifier.width(72.dp).aspectRatio(4f / 3f))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ScrollingTitle(work.title, style = MaterialTheme.typography.titleSmall)
-                    val meta = listOf(work.ref.source.displayName(), work.workNumber, work.circle)
-                        .filter(String::isNotBlank)
-                        .joinToString(" · ")
-                    if (meta.isNotEmpty()) {
+                    if (work.ref.source == SourceId.ASMR18) {
+                        Asmr18CardCredits(work, showSource = true)
+                    } else {
+                        val meta = listOf(work.ref.source.displayName(), work.workNumber, work.circle)
+                            .filter(String::isNotBlank)
+                            .joinToString(" · ")
                         Text(
                             meta,
                             style = MaterialTheme.typography.labelSmall,

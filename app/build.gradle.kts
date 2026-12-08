@@ -70,6 +70,14 @@ android {
         }
     }
 }
+androidComponents {
+    beforeVariants(selector().all()) { variant ->
+        // Kotlin LSP eagerly resolves task-backed AndroidTest source directories during import.
+        if (System.getProperty("com.jetbrains.ls.imports.gradle") != null) {
+            variant.enableAndroidTest = false
+        }
+    }
+}
 composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
 }

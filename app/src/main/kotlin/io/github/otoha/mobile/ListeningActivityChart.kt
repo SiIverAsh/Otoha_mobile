@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.otoha.core.ContentRating
+import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkSummary
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -990,24 +991,28 @@ private fun ListeningDayWorkCard(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    val meta = listOf(work.ref.source.displayName(), work.workNumber, work.circle)
-                        .filter(String::isNotBlank)
-                        .joinToString(" · ")
-                    Text(
-                        meta,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (work.actors.isNotEmpty()) {
+                    if (work.ref.source == SourceId.ASMR18) {
+                        Asmr18CardCredits(work, showSource = true)
+                    } else {
+                        val meta = listOf(work.ref.source.displayName(), work.workNumber, work.circle)
+                            .filter(String::isNotBlank)
+                            .joinToString(" · ")
                         Text(
-                            work.actors.joinToString(" / "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            meta,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (work.actors.isNotEmpty()) {
+                            Text(
+                                work.actors.joinToString(" / "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

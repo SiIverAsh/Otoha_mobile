@@ -156,6 +156,67 @@ class MainViewModelSourceTest {
     }
 
     @Test
+    fun switchingSourcesRestoresEachSourcesFiltersAndCachedPage() {
+        val circle = one.tag.copy(kind = FacetKind.CIRCLE, name = "Circle")
+        val actor = one.tag.copy(kind = FacetKind.ACTOR, name = "Actor")
+        val tags = listOf(one.tag, one.tag.copy(id = "2", name = "Second tag"))
+        val oneFilters = BrowseFilters(listOf(circle, actor) + tags)
+
+        viewModel.openFacetPicker(one.source, FacetKind.CIRCLE)
+        viewModel.selectFacet(circle)
+        viewModel.openFacetPicker(one.source, FacetKind.ACTOR)
+        viewModel.selectFacet(actor)
+        viewModel.openFacetPicker(one.source, FacetKind.TAG)
+        viewModel.selectTags(one.source, tags)
+        viewModel.loadCatalogPage(CatalogSelection(filters = oneFilters).key, 2)
+        assertEquals(2, viewModel.state.value.catalog.page)
+
+        viewModel.selectSource(eighteen.source)
+        assertTrue(viewModel.state.value.filters.isEmpty)
+        val series = eighteen.tag.copy(kind = FacetKind.SERIES, name = "Series")
+        viewModel.openFacetPicker(eighteen.source, FacetKind.SERIES)
+        viewModel.selectFacet(series)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.TAG)
+        viewModel.selectTags(eighteen.source, listOf(eighteen.tag))
+        val eighteenFilters = BrowseFilters(listOf(series, eighteen.tag))
+        val oneRequests = one.pagesRequested.toList()
+        val eighteenRequests = eighteen.pagesRequested.toList()
+
+        viewModel.selectSource(one.source)
+        assertEquals(oneFilters, viewModel.state.value.filters)
+        assertEquals(2, viewModel.state.value.catalog.page)
+        assertEquals(oneRequests, one.pagesRequested)
+
+        viewModel.selectSource(eighteen.source)
+        assertEquals(eighteenFilters, viewModel.state.value.filters)
+        assertEquals(1, viewModel.state.value.catalog.page)
+        assertEquals(eighteenRequests, eighteen.pagesRequested)
+    }
+
+    @Test
+    fun clearingAndRemovingFiltersOnlyChangesTheActiveSource() {
+        val secondTag = one.tag.copy(id = "2", name = "Second tag")
+        val oneTags = listOf(one.tag, secondTag)
+        viewModel.openFacetPicker(one.source, FacetKind.TAG)
+        viewModel.selectTags(one.source, oneTags)
+
+        viewModel.selectSource(eighteen.source)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.TAG)
+        viewModel.selectTags(eighteen.source, listOf(eighteen.tag))
+        viewModel.removeFacet(one.tag)
+        assertEquals(listOf(eighteen.tag), viewModel.state.value.filters.values)
+        viewModel.clearFacets()
+
+        viewModel.selectSource(one.source)
+        assertEquals(oneTags, viewModel.state.value.filters.values)
+        viewModel.removeFacet(one.tag)
+        viewModel.selectSource(eighteen.source)
+        assertTrue(viewModel.state.value.filters.isEmpty)
+        viewModel.selectSource(one.source)
+        assertEquals(listOf(secondTag), viewModel.state.value.filters.values)
+    }
+
+    @Test
     fun tagSelectionAppliesOnceAndRemainsInEffectAcrossPagesUntilRemoved() {
         val secondTag = one.tag.copy(id = "2", name = "Second tag")
         val tags = listOf(one.tag, secondTag)
@@ -377,6 +438,26 @@ class MainViewModelSourceTest {
         assertEquals(listOf(BrowseFilters(listOf(one.tag))), one.filteredRequests)
         assertEquals(listOf(BrowseFilters(listOf(eighteen.tag))), eighteen.filteredRequests)
         assertEquals(listOf(eighteen.tag, one.tag), viewModel.store.data.value.recentTagClicks.map { it.tag })
+    }
+
+    @Test
+    fun browsingAWorksFacetRestoresTheOtherFiltersForItsSource() {
+        val actor = eighteen.tag.copy(kind = FacetKind.ACTOR, name = "Actor")
+        viewModel.selectSource(eighteen.source)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.ACTOR)
+        viewModel.selectFacet(actor)
+        viewModel.selectSource(one.source)
+        viewModel.openFacetPicker(one.source, FacetKind.TAG)
+        viewModel.selectTags(one.source, listOf(one.tag))
+
+        viewModel.selectDetailFacet(eighteen.work, eighteen.tag)
+
+        val combined = BrowseFilters(listOf(actor, eighteen.tag))
+        assertEquals(eighteen.source, viewModel.state.value.source)
+        assertEquals(combined, viewModel.state.value.filters)
+        assertEquals(combined, eighteen.filteredRequests.last())
+        viewModel.selectSource(one.source)
+        assertEquals(listOf(one.tag), viewModel.state.value.filters.values)
     }
 
     @Test

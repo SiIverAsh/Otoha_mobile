@@ -153,6 +153,7 @@ class MainViewModel internal constructor(
     private val mutableState = MutableStateFlow(MainUi())
     val state = mutableState.asStateFlow()
     private val catalogs = CatalogPageCache<CatalogKey>(capacity = 12)
+    private val catalogFiltersBySource = mutableMapOf<SourceId, BrowseFilters>()
     private val searchPages = CatalogPageCache<SourceId>(capacity = 8)
     private val knownWorks = object : LinkedHashMap<String, WorkSummary>(256, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WorkSummary>?): Boolean =
@@ -270,7 +271,9 @@ class MainViewModel internal constructor(
     private fun selection(): CatalogSelection = state.value.catalogSelection
 
     private fun catalogFor(source: SourceId): CatalogSelection = CatalogSelection(
-        source, releaseOrder = if (source == SourceId.ASMR_ONE) state.value.asmrOneReleaseOrder else null,
+        source = source,
+        filters = catalogFiltersBySource[source] ?: BrowseFilters(),
+        releaseOrder = if (source == SourceId.ASMR_ONE) state.value.asmrOneReleaseOrder else null,
     )
 
     fun selectSource(source: SourceId) {
@@ -288,7 +291,7 @@ class MainViewModel internal constructor(
         if (category !in listOf("allages", "boys", "girls")) return
         if (category != "allages" && !store.data.value.showRestricted) return
         if (category == state.value.category) return
-        switchCatalog(CatalogSelection(SourceId.ASMR18, category))
+        switchCatalog(selection().copy(category = category))
     }
     private fun switchCatalog(next: CatalogSelection, resetPage: Boolean = false) {
         browseJob?.cancel()
@@ -296,6 +299,7 @@ class MainViewModel internal constructor(
         closeFacetPicker()
         val key = next.key
         if (resetPage) catalogs.invalidate { it == key }
+        catalogFiltersBySource[next.source] = next.filters
         mutableState.value = state.value.copy(source = next.source, category = next.category, filters = next.filters,
             asmrOneReleaseOrder = if (next.source == SourceId.ASMR_ONE) next.releaseOrder else state.value.asmrOneReleaseOrder,
             catalog = catalogs.latest(key)?.withKnownSeries() ?: CatalogUi(), message = null)
@@ -332,7 +336,7 @@ class MainViewModel internal constructor(
         browseFacet(value)
     }
 
-    /** Opens the source catalog for a facet from a work or album in any list. */
+    /** Applies a work's facet within the filters for its own source. */
     internal fun browseFacet(value: FacetValue) {
         closeDetail()
         switchCatalog(catalogFor(value.source).withFacet(value), resetPage = true)
@@ -641,7 +645,7 @@ class MainViewModel internal constructor(
         facetJob?.cancel()
         mutableState.value = state.value.copy(facetPicker = null)
     }
-    /** Loads credits for the pressed card, keeping successful lookups for this session. */
+    /** Loads card credits and keeps successful lookups for this session. */
     internal suspend fun loadWorkMetadata(work: WorkSummary): WorkMetadataResult {
         metadataCache.get(work.ref.key)?.let { return WorkMetadataResult.Loaded(it) }
         return try {

@@ -1159,6 +1159,9 @@ internal fun WorkCard(
     onClick: () -> Unit,
 ) {
     var showMetadata by remember(work.ref) { mutableStateOf(false) }
+    var attempt by remember(work.ref) { mutableIntStateOf(0) }
+    val needsCast = work.ref.source == SourceId.ASMR18 && work.actors.isEmpty()
+    val metadata = rememberWorkMetadata(work, needed = needsCast || showMetadata, attempt = attempt)
     val releaseDate = rememberWorkReleaseDate(work)
     val press = rememberButtonPress()
     val shape = RoundedCornerShape(18.dp)
@@ -1176,14 +1179,21 @@ internal fun WorkCard(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             shape = shape,
         ) {
-            WorkCardContent(work, showSource, releaseDate)
+            WorkCardContent(work, showSource, releaseDate, metadata)
         }
-        if (showMetadata) WorkMetadataBubble(work, releaseDate, onDismiss = { showMetadata = false })
+        if (showMetadata) {
+            WorkMetadataBubble(work, releaseDate, metadata, onRetry = { attempt++ }, onDismiss = { showMetadata = false })
+        }
     }
 }
 
 @Composable
-private fun WorkCardContent(work: WorkSummary, showSource: Boolean, releaseDate: String) {
+private fun WorkCardContent(
+    work: WorkSummary,
+    showSource: Boolean,
+    releaseDate: String,
+    metadata: WorkMetadataResult?,
+) {
     Box(Modifier.fillMaxWidth().aspectRatio(WORK_COVER_ASPECT_RATIO)) {
         Cover(work, Modifier.fillMaxSize())
         if (releaseDate.isNotBlank()) {
@@ -1213,6 +1223,10 @@ private fun WorkCardContent(work: WorkSummary, showSource: Boolean, releaseDate:
                     )
                 }
             }
+        }
+        if (work.ref.source == SourceId.ASMR18) {
+            Asmr18CardCredits(work, showSource, metadata)
+            return@Column
         }
         val source = work.ref.source.takeIf { showSource }?.displayName().orEmpty()
         val credit = listOf(source, work.workNumber, work.circle)

@@ -43,6 +43,52 @@ import java.time.Duration
 @LooperMode(LooperMode.Mode.PAUSED)
 class WorkMetadataBubbleTest {
     @Test
+    fun asmr18CardShowsKnownOrLoadedActorsBesideTheirOwnWorkNumber() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val first = WorkSummary(WorkRef(SourceId.ASMR18, "allages/rj123456"), "雨音", "RJ123456")
+        val second = WorkSummary(WorkRef(SourceId.ASMR18, "allages/rj234567"), "波音", "RJ234567")
+        val credits = CompletableDeferred<WorkMetadataResult>()
+        val requests = mutableListOf<WorkRef>()
+        val load: suspend (WorkSummary) -> WorkMetadataResult = { requested ->
+            requests += requested.ref
+            if (requested.ref == first.ref) credits.await() else WorkMetadataResult.Unavailable
+        }
+        var work by mutableStateOf(first)
+        var composeRoot: RootForTest? = null
+        try {
+            ComposeTestFrames(controller.get()) {
+                val view = LocalView.current
+                SideEffect { composeRoot = view as? RootForTest }
+                CompositionLocalProvider(LocalWorkMetadataLoader provides load) {
+                    MaterialTheme { WorkCard(work) {} }
+                }
+            }.use { frames ->
+                frames.advance(24)
+                val root = checkNotNull(composeRoot)
+                assertTrue(root.nodes().any { it.hasText("RJ123456") })
+                assertEquals(listOf(first.ref), requests)
+
+                credits.complete(WorkMetadataResult.Loaded(WorkMetadata(actors = listOf("Mio", "Rin"))))
+                frames.advance(24)
+                assertTrue(root.nodes().any { it.hasText("RJ123456 · Mio / Rin") })
+
+                work = second
+                frames.advance(24)
+                assertTrue(root.nodes().any { it.hasText("RJ234567") })
+                assertFalse(root.nodes().any { it.hasText("RJ123456 · Mio / Rin") })
+                assertEquals(listOf(first.ref, second.ref), requests)
+
+                work = first.copy(actors = listOf("Nagi"))
+                frames.advance(24)
+                assertTrue(root.nodes().any { it.hasText("RJ123456 · Nagi") })
+                assertEquals(listOf(first.ref, second.ref), requests)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun longPressShowsWorkMetadataAndShortPressStillOpensDetails() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val work = WorkSummary(
@@ -141,9 +187,10 @@ class WorkMetadataBubbleTest {
                 work = WorkSummary(WorkRef(SourceId.ASMR18, "allages/rj234567"), "波音")
                 frames.advance(24)
                 assertTrue(popupNodes().isEmpty())
-                assertEquals(2, requests)
+                assertEquals(3, requests)
                 longClick()
                 assertTrue(popupHas("暂无商品资料"))
+                assertEquals(3, requests)
                 assertTrue(popupHas(releaseDate))
                 assertFalse(popupHas("未标注"))
                 assertFalse(popupHas("重试"))
