@@ -7,6 +7,7 @@ import android.util.Log
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.PlaybackSnapshot
+import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkSummary
 import java.io.File
 import java.io.FileOutputStream
@@ -115,6 +116,8 @@ data class PersonalData(
     val dailyListeningMs: Map<String, Long> = emptyMap(),
     val listeningWorkIndex: ListeningWorkIndex = ListeningWorkIndex(),
     val subtitleOverlayMode: SubtitleOverlayMode = SubtitleOverlayMode.OFF,
+    val follows: List<FollowSubscription> = emptyList(),
+    val followUpdates: List<FollowUpdate> = emptyList(),
 )
 
 @Serializable
@@ -218,6 +221,60 @@ class AppStore(
     fun toggleFavorite(work: WorkSummary) = update { data ->
         data.copy(favorites = if (data.favorites.any { it.ref.key == work.ref.key })
             data.favorites.filterNot { it.ref.key == work.ref.key } else listOf(work) + data.favorites)
+    }
+
+    /** Changes the follow by stable source facet ID and clears its pending notices when removed. */
+    internal fun setFollowed(facet: FacetValue, followed: Boolean) = update { data ->
+        require(facet.canFollow) { "只能关注有名称的社团和声优" }
+        val existing = data.follows.firstOrNull { it.facet.key == facet.key }
+        when {
+            followed && existing == null -> data.copy(
+                follows = listOf(FollowSubscription(UUID.randomUUID().toString(), facet)) + data.follows,
+            )
+            !followed && existing != null -> data.copy(
+                follows = data.follows.filterNot { it.id == existing.id },
+                followUpdates = data.followUpdates.mapNotNull { update ->
+                    val remaining = update.facets.filterNot { it.key == facet.key }
+                    if (remaining.isEmpty()) null else update.withFacets(remaining)
+                },
+            )
+            else -> data
+        }
+    }
+
+    /** Atomically commits progress and notices if the follow and its checkpoint are still current. */
+    internal fun recordFollowCheck(
+        target: FollowSubscription,
+        feed: FollowFeed,
+        mirror: String,
+        checkpoint: FollowCheckpoint,
+        updates: List<FollowUpdate>,
+    ) = update { data ->
+        val current = data.follows.firstOrNull { it.id == target.id } ?: return@update data
+        if (current.checkpoints[feed] != target.checkpoints[feed]) return@update data
+        if (feed == FollowFeed.SOURCE && current.facet.source == SourceId.ASMR_ONE && mirror != data.asmrOneApiBaseUrl) {
+            return@update data
+        }
+
+        val next = current.copy(checkpoints = current.checkpoints + (feed to checkpoint))
+        val pending = if (updates.isEmpty()) data.followUpdates else {
+            (updates + data.followUpdates).groupBy(FollowUpdate::key).values.map { matches ->
+                val facets = matches.flatMap(FollowUpdate::facets).distinctBy(FacetValue::key)
+                matches.first().withFacets(facets)
+            }
+        }
+        data.copy(follows = data.follows.map { if (it.id == next.id) next else it }, followUpdates = pending)
+    }
+
+    /** Acknowledges only the works and follows shown in a particular alert. */
+    internal fun acknowledgeFollowUpdates(shown: List<FollowUpdate>) = update { data ->
+        val shownByKey = shown.associate { item -> item.key to item.facets.mapTo(hashSetOf(), FacetValue::key) }
+        val pending = data.followUpdates.mapNotNull { item ->
+            val acknowledged = shownByKey[item.key] ?: return@mapNotNull item
+            val remaining = item.facets.filterNot { it.key in acknowledged }
+            if (remaining.isEmpty()) null else item.withFacets(remaining)
+        }
+        data.copy(followUpdates = pending)
     }
 
     /** Creates a named playlist, optionally adding the first work immediately. */

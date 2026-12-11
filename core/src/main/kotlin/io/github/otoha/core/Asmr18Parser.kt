@@ -147,9 +147,13 @@ object Asmr18Parser {
     fun parseFacetCatalog(facet: FacetValue, page: Int, html: String): CatalogPage {
         val url = facetArchiveUrl(facet, page)
         if (facet.kind != FacetKind.SERIES) return parseCatalog(null, page, html, url)
-        val archive = parseCatalog(null, page, html, url, CatalogKind.SERIES)
+        val archive = parseCatalog(null, page, html, url, CatalogKind.FACET_ARCHIVE)
         return archive.copy(works = archive.works.map { it.copy(facets = listOf(facet)) })
     }
+
+    /** Reads the archive's post list in source order, excluding unrelated sidebar work links. */
+    internal fun parseFollowedWorks(page: Int, html: String, documentUrl: String): CatalogPage =
+        parseCatalog(null, page, html, documentUrl, CatalogKind.FACET_ARCHIVE)
 
     internal fun parseSearch(page: Int, html: String, documentUrl: String): CatalogPage =
         parseCatalog(null, page, html, documentUrl, CatalogKind.SEARCH)
@@ -158,7 +162,7 @@ object Asmr18Parser {
     internal fun parseTagIntersection(page: Int, html: String, documentUrl: String): CatalogPage =
         parseCatalog(null, page, html, documentUrl, CatalogKind.TAG_INTERSECTION)
 
-    private enum class CatalogKind { ARCHIVE, SEARCH, TAG_INTERSECTION, SERIES }
+    private enum class CatalogKind { ARCHIVE, FACET_ARCHIVE, SEARCH, TAG_INTERSECTION }
 
     private fun parseCatalog(
         category: String?, page: Int, html: String, documentUrl: String, kind: CatalogKind = CatalogKind.ARCHIVE,
@@ -168,7 +172,8 @@ object Asmr18Parser {
         val main = document.selectFirst("#main") ?: throw SourceException("ASMR18 分类页结构已变化，请稍后重试")
         val results = when (kind) {
             CatalogKind.ARCHIVE -> main
-            CatalogKind.SERIES -> main.selectFirst(".post-list") ?: throw SourceException("ASMR18 系列页结构已变化")
+            CatalogKind.FACET_ARCHIVE -> main.selectFirst(".post-list")
+                ?: throw SourceException("ASMR18 作品目录结构已变化")
             CatalogKind.SEARCH -> {
                 if (document.body().hasClass("search-no-results")) return CatalogPage(emptyList(), page, false)
                 if (!document.body().hasClass("search-results"))

@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -258,6 +259,39 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
             .build()
         val html = fetch(request, dlsiteGate).decodeText()
         return withContext(Dispatchers.Default) { parseDlsiteSeriesPage(html, page) }
+    }
+
+    /** Reads the latest released works credited to a followed DLsite maker or performer. */
+    suspend fun getDlsiteFollowWorks(facet: FacetValue): List<DlsiteFollowWork> {
+        val profileWorks = dlsiteMakerId(facet)?.let { getDlsiteCircleProfileWorks(facet, it) }
+        val works = profileWorks ?: dlsiteFollowUrls(facet).flatMap { url ->
+            val html = fetchDlsitePage(url)
+            withContext(Dispatchers.Default) { parseDlsiteFollowWorks(html, url, facet) }
+        }
+        return works.sortedByDescending { it.releaseDate }.distinctBy { it.workNumber }
+    }
+
+    private suspend fun getDlsiteCircleProfileWorks(
+        facet: FacetValue,
+        makerId: String,
+    ): List<DlsiteFollowWork>? {
+        val collected = mutableListOf<DlsiteFollowWork>()
+        for (url in dlsiteCircleProfileUrls(makerId)) {
+            val html = readPublishedPage { fetchDlsitePage(url) } ?: return null
+            val pageWorks = withContext(Dispatchers.Default) {
+                parseDlsiteCircleProfileWorks(html, url, facet)
+            } ?: return null
+            collected += pageWorks
+        }
+        return collected
+    }
+
+    private suspend fun fetchDlsitePage(url: HttpUrl): String {
+        val request = Request.Builder().url(url)
+            .header("User-Agent", SOURCE_USER_AGENT)
+            .header("Cookie", DLSITE_COOKIE)
+            .build()
+        return fetch(request, dlsiteGate).decodeText()
     }
 
     /** Reads the original Japanese description so track labels match the published list. */

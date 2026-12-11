@@ -78,6 +78,16 @@ class Asmr18Client(
         return catalog.copy(works = works)
     }
 
+    override suspend fun followedWorks(facet: FacetValue, page: Int): CatalogPage {
+        require(facet.kind == FacetKind.CIRCLE || facet.kind == FacetKind.ACTOR) { "只能关注社团或声优" }
+        val url = try {
+            Asmr18Parser.facetArchiveUrl(facet, page)
+        } catch (error: IllegalArgumentException) {
+            throw SourceException("ASMR18 关注目录链接或页码无效").apply { initCause(error) }
+        }
+        return Asmr18Parser.parseFollowedWorks(page, request(url, source), url)
+    }
+
     override suspend fun search(keyword: String, page: Int, order: ReleaseOrder?): CatalogPage {
         require(order == null) { UNSUPPORTED_RELEASE_ORDER }
         require(page >= 1) { "页码必须大于 0" }

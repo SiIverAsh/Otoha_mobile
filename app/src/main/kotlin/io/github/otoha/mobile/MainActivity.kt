@@ -1,5 +1,6 @@
 package io.github.otoha.mobile
 
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -60,6 +61,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -118,6 +121,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -139,7 +143,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -157,6 +164,8 @@ import io.github.otoha.core.WorkLanguageEditions
 import io.github.otoha.core.WorkSummary
 import io.github.otoha.core.requestHeaders
 import java.time.LocalDate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private const val PANEL_DURATION_MS = 280
@@ -240,6 +249,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
     SubtitleOverlayPermissionObserver(vm.store)
     val state by vm.state.collectAsStateWithLifecycle()
     val personal by vm.store.data.collectAsStateWithLifecycle()
+    val followCheck by vm.followCheck.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val incognito by vm.store.incognito.collectAsStateWithLifecycle()
     val playbackShell by vm.player.shellState.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -261,6 +272,10 @@ private fun OtohaAppContent(vm: MainViewModel) {
     var recentOrder by rememberSaveable { mutableStateOf<ReleaseOrder?>(null) }
     var librarySection by rememberSaveable { mutableStateOf(LibrarySection.FAVORITES) }
     var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectLibrarySection: (LibrarySection) -> Unit = {
+        librarySection = it
+        if (it != LibrarySection.PLAYLISTS) selectedPlaylistId = null
+    }
     var selectedListeningDayKey by rememberSaveable { mutableStateOf<String?>(null) }
     var playlistTarget by remember { mutableStateOf<WorkSummary?>(null) }
     val today = rememberLocalDate()
@@ -268,6 +283,43 @@ private fun OtohaAppContent(vm: MainViewModel) {
         selectedListeningDayKey?.let { runCatching { LocalDate.parse(it) }.getOrNull() }?.takeIf { it <= today }
     }
     val selectedPlaylist = personal.playlists.firstOrNull { it.id == selectedPlaylistId }
+    val followedFacets = remember(personal.follows) { personal.follows.map { it.facet } }
+    val followedFacetKeys = remember(followedFacets) { followedFacets.mapTo(mutableSetOf(), FacetValue::key) }
+    val visibleFollowUpdates = remember(personal.followUpdates, personal.showRestricted) {
+        personal.followUpdates.filter { personal.showRestricted || it.rating == ContentRating.GENERAL }
+    }
+    var followUpdatesOpen by rememberSaveable { mutableStateOf(false) }
+    var snoozedFollowKeys by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val snoozedFollowKeySet = remember(snoozedFollowKeys) { snoozedFollowKeys.toHashSet() }
+    LaunchedEffect(visibleFollowUpdates) {
+        val activeKeys = visibleFollowUpdates.mapTo(hashSetOf(), FollowUpdate::key)
+        val retained = snoozedFollowKeys.filter { it in activeKeys }
+        if (retained.size != snoozedFollowKeys.size) snoozedFollowKeys = retained
+    }
+    val snoozeVisibleFollowUpdates: () -> Unit = {
+        snoozedFollowKeys = visibleFollowUpdates.map(FollowUpdate::key)
+        followUpdatesOpen = false
+    }
+    val uriHandler = LocalUriHandler.current
+    val openFollowUpdate: (FollowUpdate) -> Unit = { update ->
+        val opened = when (update) {
+            is FollowUpdate.Source -> {
+                vm.open(update.work)
+                true
+            }
+            is FollowUpdate.Dlsite -> try {
+                uriHandler.openUri(update.dlsite.url)
+                true
+            } catch (_: ActivityNotFoundException) {
+                vm.message("未找到可打开 DLsite 链接的应用")
+                false
+            } catch (_: IllegalArgumentException) {
+                vm.message("DLsite 作品链接无效")
+                false
+            }
+        }
+        if (opened) vm.acknowledgeFollowUpdates(listOf(update))
+    }
     val favoritesGridState = key(favoriteOrder) { rememberLazyGridState() }
     val playlistGridState = key(selectedPlaylistId, playlistOrder) { rememberLazyGridState() }
     val recentGridState = key(recentOrder) { rememberLazyGridState() }
@@ -279,6 +331,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
         inDetail -> "detail"
         searchOpen -> "search"
         tab == 1 && librarySection == LibrarySection.PLAYLISTS -> "tab-1-playlists-${selectedPlaylist?.id.orEmpty()}"
+        tab == 1 && librarySection == LibrarySection.FOLLOWS -> "tab-1-follows"
         tab == 2 && selectedListeningDay != null -> "tab-2-day-$selectedListeningDay"
         else -> "tab-$tab"
     }
@@ -308,6 +361,14 @@ private fun OtohaAppContent(vm: MainViewModel) {
 
     LaunchedEffect(state.message) {
         state.message?.let { snackbar.showSnackbar(it); vm.message(null) }
+    }
+    LaunchedEffect(vm, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                vm.checkFollowUpdates()
+                delay(FOLLOW_CHECK_INTERVAL_MS)
+            }
+        }
     }
     LaunchedEffect(pageMotion) {
         if (hasRenderedInitialPage) {
@@ -364,6 +425,20 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     color = MaterialTheme.colorScheme.error)
                 OtohaTextButton(onClick = vm.player::retryConnection, label = "重新连接")
             }
+            val showFollowBanner = visibleFollowUpdates.any { it.key !in snoozedFollowKeySet } &&
+                !followUpdatesOpen && !inDetail && !isDetailDismissing && !searchOpen &&
+                !(tab == 1 && librarySection == LibrarySection.FOLLOWS)
+            AnimatedVisibility(
+                visible = showFollowBanner,
+                enter = expandVertically(PanelSizeSpec, expandFrom = Alignment.Top) + fadeIn(PanelFloatSpec),
+                exit = shrinkVertically(PanelSizeSpec, shrinkTowards = Alignment.Top) + fadeOut(PanelFloatSpec),
+            ) {
+                FollowUpdatesBanner(
+                    updates = visibleFollowUpdates,
+                    onReview = { followUpdatesOpen = true },
+                    onSnooze = snoozeVisibleFollowUpdates,
+                )
+            }
             }
         },
         bottomBar = {
@@ -412,11 +487,27 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             ),
                             icon = {
-                                Icon(
-                                    painter = painterResource(if (isSelected) item.selectedIconRes else item.iconRes),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(26.dp),
-                                )
+                                val navIcon: @Composable () -> Unit = {
+                                    Icon(
+                                        painter = painterResource(if (isSelected) item.selectedIconRes else item.iconRes),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                                if (index == 1 && visibleFollowUpdates.isNotEmpty()) {
+                                    val count = visibleFollowUpdates.size
+                                    BadgedBox(
+                                        badge = {
+                                            Badge {
+                                                Text(if (count > 99) "99+" else count.toString())
+                                            }
+                                        },
+                                    ) {
+                                        navIcon()
+                                    }
+                                } else {
+                                    navIcon()
+                                }
                             },
                             label = {
                                 Text(
@@ -457,7 +548,11 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 vm::open, { vm.loadCatalogPage(key, it) },
                                 { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
                                 recommendations = recommendations, onReleaseOrder = vm::selectReleaseOrder,
-                                onRetrySeriesMembers = { vm.retrySeriesMembers(key, displayedPage) })
+                                onRetrySeriesMembers = { vm.retrySeriesMembers(key, displayedPage) },
+                                followActions = {
+                                    FollowFacetActions(selection.filters.values, followedFacetKeys, vm::setFollowed)
+                                },
+                            )
                         }
                         tab == 1 -> {
                             when {
@@ -473,10 +568,30 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                         LibrarySectionHeader(
                                             selected = LibrarySection.FAVORITES,
                                             playlistCount = personal.playlists.size,
-                                            onSelect = {
-                                                librarySection = it
-                                                if (it == LibrarySection.FAVORITES) selectedPlaylistId = null
-                                            },
+                                            onSelect = selectLibrarySection,
+                                            followUpdateCount = visibleFollowUpdates.size,
+                                        )
+                                    },
+                                )
+                                librarySection == LibrarySection.FOLLOWS -> FollowedCreatorsScreen(
+                                    follows = followedFacets,
+                                    updates = visibleFollowUpdates,
+                                    check = followCheck,
+                                    onCheck = { vm.checkFollowUpdates(force = true) },
+                                    onOpenUpdate = openFollowUpdate,
+                                    onAcknowledgeUpdate = { vm.acknowledgeFollowUpdates(listOf(it)) },
+                                    onAcknowledgeAll = { vm.acknowledgeFollowUpdates(visibleFollowUpdates) },
+                                    onOpenFacet = {
+                                        vm.browseFollow(it)
+                                        tab = 0
+                                    },
+                                    onUnfollow = { vm.setFollowed(it, false) },
+                                    header = {
+                                        LibrarySectionHeader(
+                                            selected = LibrarySection.FOLLOWS,
+                                            playlistCount = personal.playlists.size,
+                                            onSelect = selectLibrarySection,
+                                            followUpdateCount = visibleFollowUpdates.size,
                                         )
                                     },
                                 )
@@ -517,10 +632,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                     showRestricted = personal.showRestricted,
                                     visible = vm::visible,
                                     withKnownSeries = vm::withKnownSeries,
-                                    onSelectPlaylist = { id ->
-                                        if (id.isEmpty()) librarySection = LibrarySection.FAVORITES
-                                        else selectedPlaylistId = id
-                                    },
+                                    onSelectPlaylist = { id -> selectedPlaylistId = id },
                                     onCreatePlaylist = { name ->
                                         runCatching { vm.store.createPlaylist(name) }
                                             .onSuccess { created -> selectedPlaylistId = created.id }
@@ -535,6 +647,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                         vm.message("已删除播放列表“${playlist.name}”")
                                     },
                                     onDisplaySettings = { tab = 3 },
+                                    onSelectSection = selectLibrarySection,
+                                    followUpdateCount = visibleFollowUpdates.size,
                                 )
                             }
                         }
@@ -661,6 +775,9 @@ private fun OtohaAppContent(vm: MainViewModel) {
                             onAddToPlaylist = { playlistTarget = displayedDetail.summary },
                             switchingEditionKey = state.switchingEditionRef?.key,
                             onSelectEdition = vm::selectEdition,
+                            followCredits = {
+                                FollowCreditsButton(displayedDetail.summary.facets, followedFacetKeys, vm::setFollowed)
+                            },
                         )
                     }
                 }
@@ -753,6 +870,29 @@ private fun OtohaAppContent(vm: MainViewModel) {
             )
         }
     }
+    if (followUpdatesOpen && visibleFollowUpdates.isNotEmpty() && !inDetail && !isDetailDismissing &&
+        !(playerOpen && active != null) && !linkOpen && playlistTarget == null && state.facetPicker == null
+    ) {
+        FollowUpdatesSheet(
+            updates = visibleFollowUpdates,
+            onSnooze = snoozeVisibleFollowUpdates,
+            onOpen = { update ->
+                if (update is FollowUpdate.Source) snoozeVisibleFollowUpdates()
+                openFollowUpdate(update)
+            },
+            onAcknowledge = { vm.acknowledgeFollowUpdates(listOf(it)) },
+            onAcknowledgeAll = {
+                followUpdatesOpen = false
+                vm.acknowledgeFollowUpdates(visibleFollowUpdates)
+            },
+            onNavigateToFollows = {
+                snoozeVisibleFollowUpdates()
+                searchOpen = false
+                tab = 1
+                selectLibrarySection(LibrarySection.FOLLOWS)
+            },
+        )
+    }
 }
 
 /** Keeps the detail composed while its controlled return animation runs. */
@@ -803,6 +943,7 @@ internal fun CatalogScreen(
     onDisplaySettings: () -> Unit,
     recommendations: List<WorkSummary>, onReleaseOrder: (ReleaseOrder?) -> Unit,
     onRetrySeriesMembers: () -> Unit,
+    followActions: (@Composable () -> Unit)? = null,
 ) {
     val selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }
     PagedWorkList(state.catalog, gridState, restricted, onPage, onDisplaySettings,
@@ -861,6 +1002,7 @@ internal fun CatalogScreen(
                         Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
                     OtohaTextButton(onClick = onClearFacets, label = "清空筛选")
                 }
+                followActions?.invoke()
             }
         }
         if (state.source == SourceId.ASMR18 && state.filters.isEmpty) fullWidthItem {
@@ -1325,6 +1467,7 @@ internal fun DetailScreen(
     onAddToPlaylist: (() -> Unit)? = null,
     switchingEditionKey: String? = null,
     onSelectEdition: (LanguageEdition) -> Unit = {},
+    followCredits: (@Composable () -> Unit)? = null,
 ) {
     val tracksByDirectory = remember(detail.tracks) { detail.tracks.groupBy { it.directory } }
     val hasSingleChapterQueue = remember(tracksByDirectory, detail.tracks) {
@@ -1390,6 +1533,7 @@ internal fun DetailScreen(
                 labels = detail.summary.actors,
                 onFacet = onFacet,
             )
+            followCredits?.invoke()
             DetailFacetChips(
                 facets = PlayerInfo.tagFacets(detail.summary),
                 labels = PlayerInfo.tagLabels(detail.summary),
@@ -2122,7 +2266,7 @@ internal fun PlayerScreen(
 }
 
 @Composable
-private fun WorkRatingBadge(rating: ContentRating) {
+internal fun WorkRatingBadge(rating: ContentRating) {
     val label = PlayerInfo.ratingLabel(rating) ?: return
     PlayerBadge(
         text = label,
@@ -2132,7 +2276,7 @@ private fun WorkRatingBadge(rating: ContentRating) {
 }
 
 @Composable
-private fun PlayerBadge(
+internal fun PlayerBadge(
     text: String,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,

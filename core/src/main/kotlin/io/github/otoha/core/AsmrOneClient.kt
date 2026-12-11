@@ -45,7 +45,7 @@ class AsmrOneClient internal constructor(
         require(page > 0) { "页码必须大于 0" }
         // General-only filtering is also enforced locally by the app: the API parameter is not trusted as an age guarantee.
         val path = "/api/works?${catalogQuery(page, order)}"
-        return withinRequestTimeout { acrossMirrors(path) { AsmrOneParser.catalog(it, page, 30) } }
+        return withinRequestTimeout { acrossMirrors(path) { AsmrOneParser.catalog(it, page, CATALOG_PAGE_SIZE) } }
     }
 
     override suspend fun filteredBrowse(
@@ -58,6 +58,30 @@ class AsmrOneClient internal constructor(
         val selection = requestSeriesPage(series, page, order ?: ReleaseOrder.DESCENDING)
         val pending = SeriesMemberRetry(selection.workNumbers, selection.workNumbers)
         return retrySeriesMembers(CatalogPage(emptyList(), page, selection.hasMore, pending), filters)
+    }
+
+    override suspend fun followedWorks(facet: FacetValue, page: Int): CatalogPage {
+        require(facet.source == source) { "关注对象不属于 ASMR.one" }
+        require(page > 0) { "页码必须大于 0" }
+        val archive = when (facet.kind) {
+            FacetKind.CIRCLE -> {
+                val id = facet.id.toLongOrNull()?.takeIf { it > 0 }
+                    ?: throw SourceException("无效的 ASMR.one 社团标识")
+                "circles/$id"
+            }
+            FacetKind.ACTOR -> {
+                if (!archiveIdSegment.matches(facet.id)) throw SourceException("无效的 ASMR.one 声优标识")
+                "vas/${facet.id}"
+            }
+            FacetKind.TAG, FacetKind.SERIES -> throw IllegalArgumentException("只能关注社团或声优")
+        }
+        // Creation time tracks additions to ASMR.one, including older releases uploaded today.
+        val path = "/api/$archive/works?order=create_date&sort=desc&page=$page" +
+            "&pageSize=$CATALOG_PAGE_SIZE&includeTranslationWorks=true"
+        val catalog = withinRequestTimeout {
+            acrossMirrors(path) { AsmrOneParser.catalog(it, page, CATALOG_PAGE_SIZE) }
+        }
+        return catalog.copy(works = catalog.works.filter { work -> work.facets.any { it.key == facet.key } })
     }
 
     override suspend fun retrySeriesMembers(previous: CatalogPage, filters: BrowseFilters): CatalogPage {
@@ -107,7 +131,7 @@ class AsmrOneClient internal constructor(
         // Encode once as a single path segment. The charset-name overload is available on Android 26.
         val encoded = URLEncoder.encode(query, "UTF-8").replace("+", "%20")
         val path = "/api/search/$encoded?${catalogQuery(page, order)}&includeTranslationWorks=true"
-        return withinRequestTimeout { acrossMirrors(path) { AsmrOneParser.catalog(it, page, 30) } }
+        return withinRequestTimeout { acrossMirrors(path) { AsmrOneParser.catalog(it, page, CATALOG_PAGE_SIZE) } }
     }
 
     override suspend fun lookupSeries(work: WorkSummary): FacetValue? {
@@ -210,9 +234,11 @@ class AsmrOneClient internal constructor(
                 ReleaseOrder.ASCENDING -> "asc"
                 ReleaseOrder.DESCENDING, null -> "desc"
             }
-            return "order=release&sort=$direction&page=$page&pageSize=30"
+            return "order=release&sort=$direction&page=$page&pageSize=$CATALOG_PAGE_SIZE"
         }
 
+        private const val CATALOG_PAGE_SIZE = 30
+        private val archiveIdSegment = Regex("[A-Za-z0-9_-]+")
         private const val SERIES_MEMBER_CONCURRENCY = 4
         private const val FALLBACK_MIRROR_TIMEOUT_MS = 3_500L
         private const val FALLBACK_TRACKS_TIMEOUT_MS = 16_000L

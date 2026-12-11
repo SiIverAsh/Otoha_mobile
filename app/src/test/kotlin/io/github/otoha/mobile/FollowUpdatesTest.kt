@@ -1,0 +1,167 @@
+package io.github.otoha.mobile
+
+import android.content.ContextWrapper
+import io.github.otoha.core.CatalogPage
+import io.github.otoha.core.ContentRating
+import io.github.otoha.core.DlsiteFollowWork
+import io.github.otoha.core.FacetKind
+import io.github.otoha.core.FacetValue
+import io.github.otoha.core.SourceId
+import io.github.otoha.core.WorkRef
+import io.github.otoha.core.WorkSummary
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class FollowUpdatesTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    private val circle = FacetValue(SourceId.ASMR_ONE, FacetKind.CIRCLE, "1", "Circle")
+    private val actor = FacetValue(SourceId.ASMR_ONE, FacetKind.ACTOR, "2", "Actor")
+
+    @Test fun `successful feed advances while the other retries and baselines independently`() = runBlocking {
+        File(temporary.root, "personal-data.json").writeText("""{"showRestricted":true}""")
+        val store = openStore()
+        assertTrue(store.data.value.follows.isEmpty())
+        store.setFollowed(circle, true)
+        var sourceWorks = listOf(sourceWork("old"))
+        var dlsiteWorks: List<DlsiteFollowWork>? = null
+        val checker = FollowUpdateChecker(
+            store = store,
+            loadSource = { _, page -> CatalogPage(sourceWorks, page, hasMore = false) },
+            loadDlsite = { dlsiteWorks ?: throw IOException("offline") },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        checker.check(force = false)
+        assertEquals(1, checker.state.value.failedCount)
+        assertEquals(setOf(FollowFeed.SOURCE), store.data.value.follows.single().checkpoints.keys)
+        assertTrue(store.data.value.followUpdates.isEmpty())
+
+        sourceWorks = listOf(sourceWork("new")) + sourceWorks
+        dlsiteWorks = listOf(dlsiteWork("RJ12345678", "2026-12-10"))
+        checker.check(force = true)
+        assertEquals(0, checker.state.value.failedCount)
+        assertEquals("new", store.data.value.followUpdates.single().work?.title)
+
+        val restored = openStore()
+        assertTrue(restored.data.value.showRestricted)
+        assertEquals(store.data.value.follows, restored.data.value.follows)
+        assertEquals(store.data.value.followUpdates, restored.data.value.followUpdates)
+        restored.acknowledgeFollowUpdates(restored.data.value.followUpdates)
+        assertTrue(openStore().data.value.followUpdates.isEmpty())
+
+        val reopenedChecker = FollowUpdateChecker(
+            store = restored,
+            loadSource = { _, page -> CatalogPage(sourceWorks, page, hasMore = false) },
+            loadDlsite = {
+                listOf(
+                    dlsiteWork("RJ98765432", "2026-12-10"),
+                    dlsiteWork("RJ55555555", "2026-12-09"),
+                ) + checkNotNull(dlsiteWorks)
+            },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        reopenedChecker.check(force = false)
+        assertTrue(restored.data.value.followUpdates.isEmpty())
+        reopenedChecker.check(force = true)
+        assertEquals("RJ98765432", restored.data.value.followUpdates.single().dlsite?.workNumber)
+    }
+
+    @Test fun `source checks catch new works across pages without alerting for rows shifted from older pages`() = runBlocking {
+        val store = openStore()
+        store.setFollowed(circle, true)
+        var archive = listOf("known-a", "known-b", "older")
+        val pages = mutableListOf<Int>()
+        val checker = FollowUpdateChecker(
+            store = store,
+            loadSource = { _, page ->
+                pages += page
+                val works = archive.drop((page - 1) * 2).take(2).map(::sourceWork)
+                CatalogPage(works, page, hasMore = archive.size > page * 2)
+            },
+            loadDlsite = { emptyList() },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        checker.check(force = true)
+        assertEquals(listOf(1), pages)
+
+        pages.clear()
+        archive = listOf("new-a", "new-b", "known-a", "older")
+        checker.check(force = true)
+
+        assertEquals(listOf(1, 2), pages)
+        assertEquals(listOf("new-a", "new-b"), store.data.value.followUpdates.map { it.title })
+    }
+
+    @Test fun `acknowledging a displayed notice retains matches added while it was open`() {
+        val store = openStore()
+        store.setFollowed(circle, true)
+        store.setFollowed(actor, true)
+        val work = sourceWork("latest")
+        recordNewWork(store, circle, work)
+        val shown = store.data.value.followUpdates
+        recordNewWork(store, actor, work)
+        assertEquals(setOf(circle, actor), store.data.value.followUpdates.single().facets.toSet())
+
+        store.acknowledgeFollowUpdates(shown)
+        assertEquals(listOf(actor), store.data.value.followUpdates.single().facets)
+        store.setFollowed(actor, false)
+        assertTrue(store.data.value.followUpdates.isEmpty())
+    }
+
+    @Test fun `a response started before unfollowing cannot update a new subscription`() {
+        val store = openStore()
+        store.setFollowed(circle, true)
+        val previous = store.data.value.follows.single()
+        store.setFollowed(circle, false)
+        store.setFollowed(circle, true)
+
+        store.recordFollowCheck(
+            previous, FollowFeed.SOURCE, "", FollowCheckpoint(1L, emptyList(), emptyList()),
+            listOf(FollowUpdate.Source(listOf(circle), sourceWork("stale"))),
+        )
+
+        val current = store.data.value.follows.single()
+        assertNotEquals(previous.id, current.id)
+        assertTrue(current.checkpoints.isEmpty())
+        assertTrue(store.data.value.followUpdates.isEmpty())
+    }
+
+    private fun openStore(): AppStore = AppStore(object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+        override fun getFilesDir(): File = temporary.root
+    })
+
+    private fun recordNewWork(store: AppStore, facet: FacetValue, work: WorkSummary) {
+        val target = store.data.value.follows.single { it.facet == facet }
+        val keys = listOf(work.ref.key)
+        store.recordFollowCheck(
+            target, FollowFeed.SOURCE, "", FollowCheckpoint(1L, keys, keys), listOf(FollowUpdate.Source(listOf(facet), work)),
+        )
+    }
+
+    private fun sourceWork(id: String): WorkSummary = WorkSummary(
+        WorkRef(SourceId.ASMR_ONE, id), id, rating = ContentRating.GENERAL,
+    )
+
+    private fun dlsiteWork(number: String, date: String): DlsiteFollowWork = DlsiteFollowWork(
+        workNumber = number,
+        title = number,
+        releaseDate = date,
+        url = "https://www.dlsite.com/home/work/=/product_id/$number.html",
+        rating = ContentRating.GENERAL,
+    )
+}

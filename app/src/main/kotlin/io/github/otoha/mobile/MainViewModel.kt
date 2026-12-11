@@ -168,6 +168,15 @@ class MainViewModel internal constructor(
     private val facetCache = mutableMapOf<Pair<SourceId, FacetKind>, List<FacetValue>>()
     private val recommendationsVisible = MutableStateFlow(false)
     private val recommendationCatalog = RecommendationCatalog(sourceFor, ::revision)
+    private val followChecker = FollowUpdateChecker(
+        store = store,
+        loadSource = { facet, page -> sourceFor(facet.source).followedWorks(facet, page) },
+        loadDlsite = { facet -> app.http.getDlsiteFollowWorks(facet) },
+        ioDispatcher = Dispatchers.IO,
+    )
+    internal val followCheck = followChecker.state
+    private var followCheckJob: Job? = null
+    private var checkNewFollows = false
     private var facetJob: Job? = null
     private var facetGeneration = 0
     private val browseRequests = CatalogRequestGate()
@@ -341,6 +350,49 @@ class MainViewModel internal constructor(
         closeDetail()
         switchCatalog(catalogFor(value.source).withFacet(value), resetPage = true)
     }
+
+    /** Opens a followed archive independently of existing filters. */
+    internal fun browseFollow(facet: FacetValue) {
+        closeDetail()
+        switchCatalog(catalogFor(facet.source).cleared().withFacet(facet), resetPage = true)
+    }
+
+    /** Persists the selection and initializes both feeds for a new follow. */
+    internal fun setFollowed(facet: FacetValue, followed: Boolean) {
+        try {
+            store.setFollowed(facet, followed)
+            if (followed) {
+                if (followCheckJob?.isActive == true) checkNewFollows = true
+                else checkFollowUpdates()
+            }
+        } catch (error: IOException) {
+            Log.w("FollowUpdates", "Could not save follow (${error.javaClass.simpleName})")
+            message("无法保存关注，请重试")
+        }
+    }
+
+    /** Runs foreground checks once at a time, with an immediate manual refresh. */
+    internal fun checkFollowUpdates(force: Boolean = false) {
+        if (followCheckJob?.isActive == true || store.data.value.follows.isEmpty()) return
+        followCheckJob = viewModelScope.launch {
+            followChecker.check(force)
+            while (checkNewFollows) {
+                checkNewFollows = false
+                followChecker.check(force = false)
+            }
+        }
+    }
+
+    /** Dismisses the displayed notifications without clearing alerts added in the meantime. */
+    internal fun acknowledgeFollowUpdates(updates: List<FollowUpdate>) {
+        try {
+            store.acknowledgeFollowUpdates(updates)
+        } catch (error: IOException) {
+            Log.w("FollowUpdates", "Could not mark updates as read (${error.javaClass.simpleName})")
+            message("无法保存已读状态，请重试")
+        }
+    }
+
     fun removeFacet(value: FacetValue) {
         val current = selection()
         val next = current.without(value)

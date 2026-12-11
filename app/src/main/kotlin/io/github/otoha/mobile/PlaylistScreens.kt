@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -53,19 +54,20 @@ import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkSummary
 
-internal enum class LibrarySection { FAVORITES, PLAYLISTS }
+internal enum class LibrarySection { FAVORITES, PLAYLISTS, FOLLOWS }
 
+/** Switches between the collections in the library tab. */
 @Composable
 internal fun LibrarySectionHeader(
     selected: LibrarySection,
     playlistCount: Int,
     onSelect: (LibrarySection) -> Unit,
     modifier: Modifier = Modifier,
+    followUpdateCount: Int = 0,
 ) {
-    Row(
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         OtohaFilterChip(
             selected = selected == LibrarySection.FAVORITES,
@@ -77,6 +79,12 @@ internal fun LibrarySectionHeader(
             selected = selected == LibrarySection.PLAYLISTS,
             onClick = { onSelect(LibrarySection.PLAYLISTS) },
             label = playlistLabel,
+        )
+        val followLabel = if (followUpdateCount > 0) "关注 · $followUpdateCount" else "关注"
+        OtohaFilterChip(
+            selected = selected == LibrarySection.FOLLOWS,
+            onClick = { onSelect(LibrarySection.FOLLOWS) },
+            label = followLabel,
         )
     }
 }
@@ -92,6 +100,8 @@ internal fun PlaylistsOverviewScreen(
     onRenamePlaylist: (WorkPlaylist, String) -> Unit,
     onDeletePlaylist: (WorkPlaylist) -> Unit,
     onDisplaySettings: () -> Unit,
+    onSelectSection: (LibrarySection) -> Unit,
+    followUpdateCount: Int = 0,
 ) {
     var createOpen by rememberSaveable { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<WorkPlaylist?>(null) }
@@ -106,7 +116,8 @@ internal fun PlaylistsOverviewScreen(
             LibrarySectionHeader(
                 selected = LibrarySection.PLAYLISTS,
                 playlistCount = playlists.size,
-                onSelect = { if (it == LibrarySection.FAVORITES) onSelectPlaylist("") },
+                onSelect = onSelectSection,
+                followUpdateCount = followUpdateCount,
             )
         }
         item(key = "heading") {

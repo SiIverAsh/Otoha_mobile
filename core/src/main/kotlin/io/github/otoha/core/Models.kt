@@ -148,6 +148,10 @@ interface SourceClient {
         return browse(page, category, order)
     }
 
+    /** Lists a followed circle or actor's works by newest addition to this source. */
+    suspend fun followedWorks(facet: FacetValue, page: Int = 1): CatalogPage =
+        throw SourceException("此音源不支持关注更新")
+
     /** Rechecks unresolved members using the same filters that produced the page. */
     suspend fun retrySeriesMembers(previous: CatalogPage, filters: BrowseFilters): CatalogPage {
         require(previous.seriesRetry == null) { "此音源不支持重试系列成员" }

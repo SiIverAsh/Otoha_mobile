@@ -13,7 +13,7 @@ internal data class DlsiteSeriesPage(val workNumbers: List<String>, val hasMore:
 private val seriesIdPattern = Regex("SRI[0-9]+")
 private val seriesStorefronts = setOf("home", "maniax", "books", "soft", "pro")
 // DLsite otherwise restricts the archive to Japanese and language-independent editions.
-private val editionLanguages = listOf(
+internal val dlsiteEditionLanguages = listOf(
     "JPN", "ENG", "CHI_HANS", "CHI_HANT", "KO_KR", "SPA", "GER", "FRE",
     "IND", "ITA", "POR", "SWE", "THA", "VIE", "OTL", "NM",
 )
@@ -64,7 +64,7 @@ internal fun dlsiteSeriesUrl(series: FacetValue, page: Int, order: ReleaseOrder)
     }
     val url = "https://www.dlsite.com".toHttpUrl().newBuilder()
         .addPathSegments("${series.queryValue}/fsr/=/title_id/${series.id}/order/$sort/ana_flg/all")
-    editionLanguages.forEachIndexed { index, language ->
+    dlsiteEditionLanguages.forEachIndexed { index, language ->
         url.addEncodedPathSegment("options%5B$index%5D").addPathSegment(language)
     }
     return url.addPathSegments("from/work.series/page/$page/").build()
