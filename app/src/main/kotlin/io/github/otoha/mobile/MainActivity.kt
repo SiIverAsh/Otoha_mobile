@@ -177,6 +177,7 @@ private const val PLAYER_SEEK_STEP_MS = 5_000L
 private const val WORK_GRID_COLUMNS = 2
 private const val WORK_COVER_ASPECT_RATIO = 4f / 3f
 private const val WORK_CARD_MEASUREMENT_TEXT = "Agあ声"
+private const val WEEKLY_LIST_KEY = "tab-2-weekly"
 private val HeaderCoverWidth = 112.dp
 private val RecommendationCardWidth = 144.dp
 private val WorkCardPadding = 12.dp
@@ -277,6 +278,11 @@ private fun OtohaAppContent(vm: MainViewModel) {
         if (it != LibrarySection.PLAYLISTS) selectedPlaylistId = null
     }
     var selectedListeningDayKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var weeklyListeningOpen by rememberSaveable { mutableStateOf(false) }
+    val closeListeningStats: () -> Unit = {
+        selectedListeningDayKey = null
+        weeklyListeningOpen = false
+    }
     var playlistTarget by remember { mutableStateOf<WorkSummary?>(null) }
     val today = rememberLocalDate()
     val selectedListeningDay = remember(selectedListeningDayKey, today) {
@@ -332,6 +338,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
         searchOpen -> "search"
         tab == 1 && librarySection == LibrarySection.PLAYLISTS -> "tab-1-playlists-${selectedPlaylist?.id.orEmpty()}"
         tab == 1 && librarySection == LibrarySection.FOLLOWS -> "tab-1-follows"
+        tab == 2 && weeklyListeningOpen -> WEEKLY_LIST_KEY
         tab == 2 && selectedListeningDay != null -> "tab-2-day-$selectedListeningDay"
         else -> "tab-$tab"
     }
@@ -339,7 +346,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
     val isDetailDismissing = !inDetail && closingDetail != null
     val inPlaylistDetail = tab == 1 && !inDetail && !searchOpen &&
         librarySection == LibrarySection.PLAYLISTS && selectedPlaylist != null
-    val inListeningDay = tab == 2 && !inDetail && !searchOpen && selectedListeningDay != null
+    val inListeningStats = tab == 2 && !inDetail && !searchOpen && (weeklyListeningOpen || selectedListeningDay != null)
     val navigateBack: () -> Unit = {
         if (inDetail) {
             closingDetail = detail
@@ -347,7 +354,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
         } else if (!isDetailDismissing) {
             if (searchOpen) searchOpen = false
             else if (inPlaylistDetail) selectedPlaylistId = null
-            else if (inListeningDay) selectedListeningDayKey = null
+            else if (inListeningStats) closeListeningStats()
         }
     }
     val isDiscoveryVisible = tab == 0 && !inDetail && !searchOpen
@@ -355,7 +362,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
         state.filters.isEmpty && state.category == "allages"
     val active = playbackShell.work?.takeIf(vm::visible)
     var hasRenderedInitialPage by remember { mutableStateOf(false) }
-    val pageMotion = remember(inDetail, searchOpen, tab, inListeningDay) {
+    val pageMotion = remember(inDetail, searchOpen, tab, inListeningStats) {
         Animatable(if (hasRenderedInitialPage) 0f else 1f)
     }
 
@@ -391,7 +398,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
             onDispose { vm.setRecommendationsVisible(false) }
         }
     }
-    BackHandler(inDetail || searchOpen || isDetailDismissing || inPlaylistDetail || inListeningDay, onBack = navigateBack)
+    BackHandler(inDetail || searchOpen || isDetailDismissing || inPlaylistDetail || inListeningStats, onBack = navigateBack)
 
     Scaffold(
         topBar = {
@@ -474,7 +481,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                             onClick = {
                                 vm.closeDetail()
                                 searchOpen = false
-                                if (index == 2 && tab == 2) selectedListeningDayKey = null
+                                if (index == 2 && tab == 2) closeListeningStats()
                                 tab = index
                             },
                             modifier = press.modifier.padding(vertical = 2.dp),
@@ -653,6 +660,12 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 )
                             }
                         }
+                        tab == 2 && weeklyListeningOpen -> WeeklyListeningScreen(
+                            history = personal,
+                            today = today,
+                            onBack = closeListeningStats,
+                            onDisplaySettings = { tab = 3 },
+                        )
                         tab == 2 -> {
                             if (selectedListeningDay != null) {
                                 ListeningDayScreen(
@@ -660,7 +673,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                     today = today,
                                     history = personal,
                                     onSelectDate = { selectedListeningDayKey = it.toString() },
-                                    onBack = { selectedListeningDayKey = null },
+                                    onBack = closeListeningStats,
                                     onOpenWork = vm::open,
                                     onDisplaySettings = { tab = 3 },
                                     withKnownSeries = vm::withKnownSeries,
@@ -733,6 +746,10 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                             today = today,
                                             onOpenWork = vm::open,
                                             onOpenDay = { selectedListeningDayKey = it.toString() },
+                                            onOpenWeek = {
+                                                listStates.removeState(WEEKLY_LIST_KEY)
+                                                weeklyListeningOpen = true
+                                            },
                                             onDisplaySettings = { tab = 3 },
                                         )
                                     })
@@ -1900,7 +1917,7 @@ private fun SettingsScreen(restricted: Boolean, incognito: Boolean, onRestricted
             color = MaterialTheme.colorScheme.secondary)
     }
     if (clearOpen) AlertDialog(onDismissRequest = { clearOpen = false }, title = { Text("清除收听记录？") },
-        text = { Text("最近收听、续播位置、每日作品明细和点过的标签会被清除，每日和累计时长也会归零。收藏与播放列表会保留。") },
+        text = { Text("最近收听、续播位置、每日作品明细、收听周榜和点过的标签会被清除，每日和累计时长也会归零。收藏与播放列表会保留。") },
         confirmButton = { OtohaTextButton(onClick = { onClear(); clearOpen = false }, label = "清除") },
         dismissButton = { OtohaTextButton(onClick = { clearOpen = false }, label = "取消") })
 }

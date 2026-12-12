@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.node.RootForTest
@@ -65,6 +68,131 @@ class ListeningActivityInteractionTest {
         assertEquals(LocalDate.of(2025, 1, 1), nonNullDays.first())
         assertEquals(LocalDate.of(2025, 12, 31), nonNullDays.last())
         assertEquals(365, nonNullDays.size)
+    }
+
+    @Test
+    fun weeklyShortcutOpensRankingsAndFollowsMondayUntilBrowsingPastWeeks() {
+        val sunday = LocalDate.of(2026, 1, 4)
+        var today by mutableStateOf(sunday)
+        val work = WorkSummary(
+            ref = WorkRef(SourceId.ASMR_ONE, "1"),
+            title = "雨声",
+            circle = "雨社",
+            actors = listOf("小雨"),
+            rating = ContentRating.GENERAL,
+        )
+        val hidden = work.copy(
+            ref = WorkRef(SourceId.ASMR_ONE, "2"),
+            actors = listOf("隐藏声优"),
+            rating = ContentRating.UNKNOWN,
+        )
+        val history = PersonalData(
+            dailyListeningMs = mapOf(sunday.toString() to 180_000L),
+            listeningWorkIndex = ListeningWorkIndex(
+                works = listOf(work, hidden).associateBy { it.ref.key },
+                byDay = mapOf(sunday.toString() to mapOf(work.ref.key to 120_000L, hidden.ref.key to 60_000L)),
+            ),
+        )
+        var showWeekly by mutableStateOf(false)
+        var root: RootForTest? = null
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        try {
+            ComposeTestFrames(controller.get()) {
+                val view = LocalView.current
+                SideEffect { root = view as? RootForTest }
+                MaterialTheme {
+                    if (showWeekly) {
+                        WeeklyListeningScreen(history, today, onBack = { showWeekly = false }, onDisplaySettings = {})
+                    } else {
+                        ListeningActivityChart(history, today, onOpenWork = {}, onOpenWeek = { showWeekly = true })
+                    }
+                }
+            }.use { frames ->
+                frames.advance(24)
+                val chart = checkNotNull(root)
+                val shortcut = chart.nodes().single { it.hasText("声优与社团周榜 ›") }
+                assertTrue(shortcut.hasText("本周收听 · 3:00"))
+                shortcut.click()
+                frames.advance(24)
+
+                val actors = chart.nodes()
+                assertTrue(actors.any { it.hasText("2025年12月29日 – 2026年1月4日") })
+                assertTrue(actors.any { it.hasText("小雨") && it.hasText("2:00") })
+                assertTrue(actors.none { it.hasText("隐藏声优") })
+                assertTrue(actors.any { it.containsText("1:00 已按分级隐藏") })
+                assertTrue(SemanticsProperties.Disabled in actors.single { it.hasText("下一周 ›") }.config)
+                actors.single { it.hasText("社团") }.click()
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("雨社") && it.hasText("2:00") })
+                assertTrue(chart.nodes().none { it.hasText("小雨") })
+
+                today = sunday.plusDays(1)
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("该周没有收听记录") })
+                chart.nodes().single { it.hasText("‹ 上一周") }.click()
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("雨社") })
+                today = today.plusWeeks(1)
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("整周收听 · 3:00") })
+                chart.nodes().single { it.hasText("下一周 ›") }.click()
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("2026年1月5日 – 1月11日") })
+                chart.nodes().single { it.hasText("回到本周") }.click()
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("本周已听 · 0:00") })
+                chart.nodes().single { it.hasText("‹ 最近收听") }.click()
+                frames.advance(24)
+                assertTrue(chart.nodes().any { it.hasText("本周收听 · 0:00") })
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun openWeeklyRankingRespondsToNewPlaybackAndClearingHistory() {
+        val today = LocalDate.of(2026, 3, 4)
+        val day = today.toString()
+        val work = WorkSummary(
+            ref = WorkRef(SourceId.ASMR_ONE, "1"),
+            title = "雨声",
+            actors = listOf("小雨"),
+            rating = ContentRating.GENERAL,
+        )
+        var history by mutableStateOf(PersonalData(dailyListeningMs = mapOf(day to 60_000L)))
+        var root: RootForTest? = null
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        try {
+            ComposeTestFrames(controller.get()) {
+                val view = LocalView.current
+                SideEffect { root = view as? RootForTest }
+                MaterialTheme {
+                    WeeklyListeningScreen(history, today, onBack = {}, onDisplaySettings = {})
+                }
+            }.use { frames ->
+                frames.advance(24)
+                val screen = checkNotNull(root)
+                assertTrue(screen.nodes().any { it.containsText("1:00 缺少作品明细或声优署名") })
+                history = history.copy(
+                    dailyListeningMs = mapOf(day to 90_000L),
+                    listeningWorkIndex = ListeningWorkIndex(
+                        works = mapOf(work.ref.key to work),
+                        byDay = mapOf(day to mapOf(work.ref.key to 30_000L)),
+                    ),
+                )
+                frames.advance(24)
+                assertTrue(screen.nodes().any { it.hasText("本周已听 · 1:30") })
+                assertTrue(screen.nodes().any { it.hasText("小雨") && it.hasText("0:30") })
+
+                history = PersonalData()
+                frames.advance(24)
+                assertTrue(screen.nodes().none { it.hasText("小雨") })
+                assertTrue(screen.nodes().any { it.hasText("该周没有收听记录") })
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 
     @Test

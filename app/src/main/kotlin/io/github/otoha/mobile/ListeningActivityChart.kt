@@ -164,7 +164,7 @@ internal fun availableListeningYears(dailyListeningMs: Map<String, Long>, today:
     return (recordedYears + today.year).distinct().sortedDescending()
 }
 
-private fun listeningDurationLabel(ms: Long): String =
+internal fun listeningDurationLabel(ms: Long): String =
     if (ms in 1L..999L) "不足1秒" else PlayerInfo.formatDuration(ms)
 
 internal fun ListeningBand.summaryLabel(): String = when (this) {
@@ -198,6 +198,7 @@ internal fun ListeningActivityChart(
     onOpenDay: ((LocalDate) -> Unit)? = null,
     onDisplaySettings: () -> Unit = {},
     initiallyExpanded: Boolean = false,
+    onOpenWeek: (() -> Unit)? = null,
 ) {
     val dailyListeningMs = history.dailyListeningMs
     val darkTheme = history.themeMode.usesDarkColors(isSystemInDarkTheme())
@@ -398,6 +399,30 @@ internal fun ListeningActivityChart(
                         )
                         HeatmapLegend(darkTheme)
                     }
+                }
+            }
+            if (onOpenWeek != null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                val weekMs = remember(dailyListeningMs, today) { currentWeekTotal(dailyListeningMs, today) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClick = onOpenWeek)
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "本周收听 · ${listeningDurationLabel(weekMs)}",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "声优与社团周榜 ›",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
         }
