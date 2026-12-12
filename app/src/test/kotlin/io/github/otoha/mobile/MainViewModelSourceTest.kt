@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import io.github.otoha.core.AsmrOneParser
 import io.github.otoha.core.AudioTrack
 import io.github.otoha.core.BrowseFilters
 import io.github.otoha.core.CatalogPage
@@ -724,6 +725,55 @@ class MainViewModelSourceTest {
         assertThrows(CancellationException::class.java) {
             runBlocking { viewModel.loadWorkMetadata(one.work) }
         }
+    }
+
+    @Test
+    fun recommendationsResolveOldFavoritesByIdAndSkipAnAlreadySavedArchivePage() {
+        val application = RuntimeEnvironment.getApplication()
+        shadowOf(application).declareComponentUnbindable(ComponentName(application, PlaybackService::class.java))
+        val oldTag = one.tag.copy(id = "496", name = "旧名称", queryValue = "环绕音")
+        val currentTag = AsmrOneParser.options(
+            FacetKind.TAG,
+            """[{"id":496,"name":"环绕音","i18n":{"ja-jp":{"name":"バイノーラル/ダミヘ"}}}]""",
+        ).single()
+        val url = "https://asmr18.fans/genre/binaural/"
+        val archive = eighteen.tag.copy(id = url, name = "バイノーラル/ダミヘ", queryValue = url)
+        one.tagOptions = listOf(currentTag)
+        one.taggedPages = mapOf(1 to emptyList())
+        eighteen.tagOptions = listOf(archive)
+        val unseen = eighteen.work.copy(
+            ref = WorkRef(SourceId.ASMR18, "allages/rj234567"), workNumber = "RJ234567",
+        )
+        eighteen.taggedPages = mapOf(1 to listOf(eighteen.work), 2 to listOf(unseen))
+        viewModel.store.toggleFavorite(one.work.copy(facets = listOf(oldTag)))
+        viewModel.setRecommendationsVisible(visible = true)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(listOf(currentTag), one.filteredRequests.single().values)
+        assertEquals(listOf(1, 2), eighteen.pagesRequested)
+        assertEquals(listOf(unseen), viewModel.state.value.recommendations)
+        assertTrue(eighteen.detailRequests.isEmpty())
+    }
+
+    @Test
+    fun recommendationsUseLocalTagFrequencyBeforeChoosingThreeQueries() {
+        val application = RuntimeEnvironment.getApplication()
+        shadowOf(application).declareComponentUnbindable(ComponentName(application, PlaybackService::class.java))
+        val interests = listOf("ASMR", "音楽", "環境音", "雨").map { one.tag.copy(id = it, name = it, queryValue = it) }
+        one.tagOptions = interests
+        one.pageWorks = List(16) { index ->
+            val id = (123456 + index).toString()
+            one.work.copy(ref = one.work.ref.copy(id = id), workNumber = "RJ$id", facets = interests.take(3))
+        }
+        one.taggedPages = mapOf(1 to emptyList())
+        val saved = one.work.copy(ref = one.work.ref.copy(id = "234567"), workNumber = "RJ234567", facets = interests)
+        viewModel.store.toggleFavorite(saved)
+        viewModel.setRecommendationsVisible(visible = true)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(3, one.filteredRequests.size)
+        assertEquals(interests.last(), one.filteredRequests.first().values.single())
+        assertEquals(one.pageWorks.take(15), viewModel.state.value.recommendations)
     }
 
     @Test

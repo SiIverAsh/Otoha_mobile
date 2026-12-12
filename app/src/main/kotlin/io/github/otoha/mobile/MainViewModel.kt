@@ -49,7 +49,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val RECOMMENDATION_LIMIT = 8
+private const val RECOMMENDATION_LIMIT = 15
 private const val RECOMMENDATION_REFERENCE_LIMIT = 200
 private const val MAX_KNOWN_WORKS = 600
 private const val SERIES_LOOKUP_CONCURRENCY = 3
@@ -220,27 +220,40 @@ class MainViewModel internal constructor(
 
     private suspend fun loadRecommendations(preferences: RecommendationPreferences) {
         val favorites = CatalogVisibility.from(preferences.favorites, preferences.showRestricted).visible
-        val interests = WorkRecommendations.interests(
-            favorites, preferences.tagClicks, System.currentTimeMillis(),
-        )
-        if (interests.isEmpty()) return
-
+        if (favorites.isEmpty() && preferences.tagClicks.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
         val referenceWorks = knownWorks.values.toList().takeLast(RECOMMENDATION_REFERENCE_LIMIT).filter(::visible)
         val localCandidates = referenceWorks.map { RecommendationCandidate(it) }
-        val tagsByInterest = interests.entries.sortedByDescending { it.value }.map { it.key }
-        val knownTags = (favorites + referenceWorks).flatMap { it.facets } +
-            preferences.tagClicks.map { it.tag }
-        val localResults = rankRecommendations(preferences, interests, localCandidates)
+        val excluded = preferences.favorites + preferences.recent
+        val localTags = ((favorites + referenceWorks).flatMap { it.facets } + preferences.tagClicks.map { it.tag })
+            .filter { it.kind == FacetKind.TAG && it.queryValue.isNotBlank() }
+        val localResults = withContext(recommendationDispatcher) {
+            val local = WorkRecommendations(localTags, referenceWorks, excluded)
+            val interests = local.interests(favorites, preferences.tagClicks, nowMs)
+            if (interests.isEmpty()) return@withContext null
+            local.rank(interests, localCandidates).take(RECOMMENDATION_LIMIT)
+        } ?: return
         if (!canPublishRecommendations(preferences)) return
         mutableState.value = state.value.copy(recommendations = localResults)
 
+        // Resolve saved tag IDs before choosing either query set.
+        val options = coroutineScope {
+            SourceId.entries.map { source -> async { recommendationTagOptions(source) } }.awaitAll().flatten()
+        } + localTags
+        val (recommendations, interests, queries) = withContext(recommendationDispatcher) {
+            val ranking = WorkRecommendations(options, referenceWorks, excluded)
+            val weights = ranking.interests(favorites, preferences.tagClicks, nowMs)
+            Triple(ranking, weights, ranking.queryTags(weights))
+        }
         val remote = recommendationCatalog.load(
-            tagsByInterest,
-            knownTags.filter { it.kind == FacetKind.TAG && it.queryValue.isNotBlank() },
+            recommendations,
+            queries,
             showRestricted = preferences.showRestricted,
-            loadTagOptions = ::recommendationTagOptions,
         )
-        val results = rankRecommendations(preferences, interests, localCandidates + remote)
+        val results = withContext(recommendationDispatcher) {
+            val visible = remote.filter { preferences.showRestricted || it.work.rating == ContentRating.GENERAL }
+            recommendations.rank(interests, localCandidates + visible).take(RECOMMENDATION_LIMIT)
+        }
         if (canPublishRecommendations(preferences)) {
             mutableState.value = state.value.copy(recommendations = results)
         }
@@ -248,18 +261,6 @@ class MainViewModel internal constructor(
 
     private fun canPublishRecommendations(preferences: RecommendationPreferences): Boolean =
         recommendationsVisible.value && !store.incognito.value && preferences == RecommendationPreferences.from(store.data.value)
-
-    private suspend fun rankRecommendations(
-        preferences: RecommendationPreferences,
-        interests: Map<String, Double>,
-        candidates: List<RecommendationCandidate>,
-    ): List<WorkSummary> {
-        val visibleCandidates = candidates.filter { preferences.showRestricted || it.work.rating == ContentRating.GENERAL }
-        return withContext(recommendationDispatcher) {
-            WorkRecommendations.rank(interests, visibleCandidates, preferences.favorites + preferences.recent)
-                .take(RECOMMENDATION_LIMIT)
-        }
-    }
 
     private suspend fun recommendationTagOptions(source: SourceId): List<FacetValue> {
         val key = source to FacetKind.TAG

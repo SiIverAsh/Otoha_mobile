@@ -146,6 +146,7 @@ object Asmr18Parser {
 
     fun parseFacetCatalog(facet: FacetValue, page: Int, html: String): CatalogPage {
         val url = facetArchiveUrl(facet, page)
+        if (facet.kind == FacetKind.TAG) return parseCatalog(null, page, html, url, CatalogKind.TAG_ARCHIVE)
         if (facet.kind != FacetKind.SERIES) return parseCatalog(null, page, html, url)
         val archive = parseCatalog(null, page, html, url, CatalogKind.FACET_ARCHIVE)
         return archive.copy(works = archive.works.map { it.copy(facets = listOf(facet)) })
@@ -162,7 +163,7 @@ object Asmr18Parser {
     internal fun parseTagIntersection(page: Int, html: String, documentUrl: String): CatalogPage =
         parseCatalog(null, page, html, documentUrl, CatalogKind.TAG_INTERSECTION)
 
-    private enum class CatalogKind { ARCHIVE, FACET_ARCHIVE, SEARCH, TAG_INTERSECTION }
+    private enum class CatalogKind { ARCHIVE, FACET_ARCHIVE, SEARCH, TAG_ARCHIVE, TAG_INTERSECTION }
 
     private fun parseCatalog(
         category: String?, page: Int, html: String, documentUrl: String, kind: CatalogKind = CatalogKind.ARCHIVE,
@@ -174,6 +175,14 @@ object Asmr18Parser {
             CatalogKind.ARCHIVE -> main
             CatalogKind.FACET_ARCHIVE -> main.selectFirst(".post-list")
                 ?: throw SourceException("ASMR18 作品目录结构已变化")
+            CatalogKind.TAG_ARCHIVE -> {
+                // Sidebar links do not confirm membership of this tag.
+                val posts = main.selectFirst(".post-list")
+                if ((posts ?: main).selectFirst(".no-results, .not-found") != null) {
+                    return CatalogPage(emptyList(), page, false)
+                }
+                posts ?: throw SourceException("ASMR18 标签页结构已变化")
+            }
             CatalogKind.SEARCH -> {
                 if (document.body().hasClass("search-no-results")) return CatalogPage(emptyList(), page, false)
                 if (!document.body().hasClass("search-results"))

@@ -30,6 +30,8 @@ data class FacetValue(
     val name: String,
     // Original name, DLsite storefront for a series, or canonical ASMR18 archive URL.
     val queryValue: String = name,
+    // ASMR.one's query name can differ from its Japanese label.
+    val japaneseTagName: String = "",
 ) {
     val key: String get() = "${source.name}:${kind.name}:$id"
 }

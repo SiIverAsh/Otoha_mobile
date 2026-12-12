@@ -210,13 +210,18 @@ object AsmrOneParser {
         val original = item.string("name").trim()
         if (id.isBlank() || original.isBlank() || original.equals("N/A", true)) return null
         if (kind != FacetKind.ACTOR && id.toLongOrNull()?.let { it > 0 } != true) return null
-        val display = if (kind == FacetKind.TAG) tagDisplayName(item) else original
-        return FacetValue(SourceId.ASMR_ONE, kind, id, display, queryValue = original)
+        if (kind != FacetKind.TAG) return FacetValue(SourceId.ASMR_ONE, kind, id, original)
+        return FacetValue(
+            SourceId.ASMR_ONE, kind, id, tagDisplayName(item), queryValue = original,
+            japaneseTagName = localizedTagName(item, "ja-jp"),
+        )
     }
 
     private fun tagDisplayName(tag: JsonObject): String =
-        ((tag["i18n"] as? JsonObject)?.get("zh-cn") as? JsonObject)?.string("name").orEmpty().trim()
-            .ifBlank { tag.string("name").trim() }
+        localizedTagName(tag, "zh-cn").ifBlank { tag.string("name").trim() }
+
+    private fun localizedTagName(tag: JsonObject, locale: String): String =
+        ((tag["i18n"] as? JsonObject)?.get(locale) as? JsonObject)?.string("name").orEmpty().trim()
 
     private fun firstMediaUrl(node: JsonObject, vararg fields: String): String = fields.asSequence()
         .map { node.string(it).trim() }.map { if (it.startsWith("//")) "https:$it" else it }

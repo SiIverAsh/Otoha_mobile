@@ -58,6 +58,24 @@ class Asmr18FacetTest {
         expectFailure<SourceException> { Asmr18Parser.parseFacetOptions(FacetKind.TAG, "<title>Just a moment...</title>") }
     }
 
+    @Test fun tagArchiveExcludesUnrelatedLinksOutsideTheResults() {
+        val html = """
+            <div id="main">
+                <div class="post-list"><a href="/allages/rj123456/">Match</a></div>
+                <aside><a href="/allages/rj999999/">Unrelated</a></aside>
+            </div>
+        """.trimIndent()
+
+        val page = Asmr18Parser.parseFacetCatalog(tag("asmr"), 1, html)
+
+        assertEquals(listOf("RJ123456"), page.works.map { it.workNumber })
+    }
+
+    @Test fun tagArchiveStillAcceptsAnExplicitEmptyPageWithoutAList() {
+        val html = """<main id="main"><div class="no-results">None</div></main>"""
+        assertEquals(CatalogPage(emptyList(), 1, false), Asmr18Parser.parseFacetCatalog(tag("rain"), 1, html))
+    }
+
     @Test fun taxonomyArchiveRetainsPerWorkRatingAndRemotePagination() {
         val page = Asmr18Parser.parseFacetCatalog(actor, 2, archive)
         assertEquals(2, page.page)

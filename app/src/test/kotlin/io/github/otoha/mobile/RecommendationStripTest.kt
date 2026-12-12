@@ -67,7 +67,7 @@ class RecommendationStripTest {
             actors = listOf("Mio"),
             rating = ContentRating.GENERAL,
         )
-        val works = listOf(ratedWork) + (1..4).map { index ->
+        val works = listOf(ratedWork) + (1..14).map { index ->
             WorkSummary(WorkRef(SourceId.ASMR_ONE, (123456 + index).toString()), "Sparse work $index")
         }
         val marker = "Content below the recommendations"

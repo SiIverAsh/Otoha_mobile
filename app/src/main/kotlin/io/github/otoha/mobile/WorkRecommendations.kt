@@ -17,24 +17,71 @@ internal data class RecommendationCandidate(
     val archiveTags: Set<String> = emptySet(),
 )
 
-/** Scores works against a local interest vector built from their tag metadata. */
-internal object WorkRecommendations {
-    private const val FAVORITE_WEIGHT = 3.0
-    private const val CLICK_HALF_LIFE_MS = 14 * 24 * 60 * 60 * 1_000.0
-    private val whitespace = Regex("[\\p{Z}\\s]+")
-    private val aliases = mapOf("掏耳" to "耳かき", "耳语" to "ささやき", "耳語" to "ささやき")
+/** Uses the same tag identities for retrieval and ranking. */
+internal class WorkRecommendations(
+    private val knownTags: List<FacetValue> = emptyList(),
+    referenceWorks: List<WorkSummary> = emptyList(),
+    excludedWorks: List<WorkSummary> = emptyList(),
+) {
+    private companion object {
+        const val FAVORITE_WEIGHT = 3.0
+        const val CLICK_HALF_LIFE_MS = 14 * 24 * 60 * 60 * 1_000.0
+        const val MAX_TAGS_PER_SOURCE = 3
+        val whitespace = Regex("[\\p{Z}\\s]+")
+        val aliases = mapOf("掏耳" to "耳かき", "耳语" to "ささやき", "耳語" to "ささやき")
+    }
 
-    private data class TaggedWork(val work: WorkSummary, val tags: Set<String>)
+    private data class TaggedWork(val work: WorkSummary, val tags: Set<String>, val archiveOnly: Boolean)
 
-    /** Uses the original ASMR.one name or the ASMR18 archive label. */
-    fun tagKey(tag: FacetValue): String =
-        normalizeTag(if (tag.source == SourceId.ASMR_ONE) tag.queryValue else tag.name)
+    // Older saves have IDs but no Japanese labels.
+    private val oneTags = knownTags.filter { it.source == SourceId.ASMR_ONE && it.kind == FacetKind.TAG }
+    private val namesById = oneTags.sortedBy { it.japaneseTagName.isBlank() }
+        .distinctBy { it.id }
+        .associate { it.id to normalizeTag(it.japaneseTagName.ifBlank { it.queryValue }) }
+    private val legacyNames by lazy {
+        // Ignore translations shared by unrelated tags.
+        oneTags.flatMap { tag ->
+            val key = tagKey(tag)
+            listOf(normalizeTag(tag.name) to key, normalizeTag(tag.queryValue) to key)
+        }.groupBy({ it.first }, { it.second }).mapValues { (_, keys) -> keys.distinct().singleOrNull() }
+    }
+    private val excluded = excludedWorks.flatMapTo(mutableSetOf()) {
+        listOfNotNull(it.ref.key, workIdentity(it), editionNumber(it))
+    }
+    private val referenceIdf = inverseDocumentFrequency(
+        groupByOriginal(referenceWorks) { it }.map { copies -> copies.flatMapTo(mutableSetOf(), ::tagKeys) },
+    )
+
+    /** Matches labels without changing query names or URLs. */
+    fun tagKey(tag: FacetValue): String = when (tag.source) {
+        SourceId.ASMR_ONE -> namesById[tag.id] ?: normalizeTag(tag.japaneseTagName.ifBlank { tag.queryValue })
+        SourceId.ASMR18 -> normalizeTag(tag.name)
+    }
+
+    /** Checks both the listed edition and the linked original. */
+    fun isExcluded(work: WorkSummary): Boolean =
+        work.ref.key in excluded || workIdentity(work) in excluded || editionNumber(work) in excluded
+
+    /** Chooses distinctive interests within each source's limit. */
+    fun queryTags(interests: Map<String, Double>): List<FacetValue> {
+        val order = interests.keys.sortedByDescending { tag -> interests.getValue(tag) * referenceIdf.getValue(tag) }
+        return SourceId.entries.flatMap { source ->
+            val options = mutableMapOf<String, FacetValue>()
+            for (tag in knownTags) {
+                if (tag.source == source) options.putIfAbsent(tagKey(tag), tag)
+            }
+            order.mapNotNull(options::get).take(MAX_TAGS_PER_SOURCE)
+        }
+    }
 
     /** Uses legacy display tags when the saved work has no tag facets. */
     fun tagKeys(work: WorkSummary): Set<String> {
         val facets = work.facets.filter { it.kind == FacetKind.TAG }
-        val tags = if (facets.isEmpty()) work.tags.map(::normalizeTag) else facets.map(::tagKey)
-        return tags.filter(String::isNotEmpty).toSet()
+        if (facets.isNotEmpty()) return facets.map(::tagKey).filter(String::isNotEmpty).toSet()
+        return work.tags.map { raw ->
+            val label = normalizeTag(raw)
+            if (work.ref.source == SourceId.ASMR_ONE) legacyNames[label] ?: label else label
+        }.filter(String::isNotEmpty).toSet()
     }
 
     /** Weighs saved favorites and explicit clicks before applying corpus IDF. */
@@ -43,7 +90,7 @@ internal object WorkRecommendations {
         recentTagClicks: List<TagClick>,
         nowMs: Long,
     ): Map<String, Double> = buildMap {
-        for (copies in favorites.groupBy(::workIdentity).values) {
+        for (copies in groupByOriginal(favorites) { it }) {
             for (tag in copies.flatMapTo(mutableSetOf(), ::tagKeys)) {
                 put(tag, getOrDefault(tag, 0.0) + FAVORITE_WEIGHT)
             }
@@ -62,41 +109,40 @@ internal object WorkRecommendations {
     fun rank(
         interests: Map<String, Double>,
         candidates: List<RecommendationCandidate>,
-        excludedWorks: List<WorkSummary>,
-        referenceWorks: List<WorkSummary> = emptyList(),
     ): List<WorkSummary> {
         if (interests.isEmpty() || candidates.isEmpty()) return emptyList()
-        val documents = candidates.groupBy { it.work.ref.key }.values.map { matches ->
-            val tags = matches.flatMapTo(mutableSetOf()) { tagKeys(it.work) + it.archiveTags }
-            TaggedWork(matches.first().work, tags)
-        }
-        val idf = inverseDocumentFrequency(documents, referenceWorks)
+        val documents = groupByOriginal(candidates) { it.work }
+            .filterNot { copies -> copies.any { isExcluded(it.work) } }
+            .map(::combineCopies)
+        val detailed = documents.filterNot { it.archiveOnly }
+        // Targeted pages overrepresent the tags we searched for.
+        val idf = referenceIdf.ifEmpty { inverseDocumentFrequency(detailed.map { it.tags }) }
         val profile = interests.mapValues { (tag, weight) -> weight * idf.getValue(tag) }
         val profileNorm = sqrt(profile.values.sumOf { it * it })
-        val excluded = excludedWorks.flatMapTo(mutableSetOf()) { listOf(it.ref.key, workIdentity(it)) }
+        val norms = detailed.map { norm(it.tags, idf) }.sorted()
+        val typicalNorm = norms.getOrNull(norms.size / 2) ?: 0.0
         return documents.asSequence()
-            .filterNot { it.work.ref.key in excluded || workIdentity(it.work) in excluded }
-            .map { it.work to cosineSimilarity(it.tags, profile, profileNorm, idf) }
+            .map { it.work to cosineSimilarity(it, profile, profileNorm, idf, typicalNorm) }
             .filter { (_, similarity) -> similarity > 0.0 }
             .sortedByDescending { (_, similarity) -> similarity }
             .map { (work, _) -> work }
-            .distinctBy(::workIdentity)
             .toList()
     }
 
-    private fun inverseDocumentFrequency(
-        candidates: List<TaggedWork>,
-        referenceWorks: List<WorkSummary>,
-    ): Map<String, Double> {
-        val corpus = mutableMapOf<String, MutableSet<String>>()
-        for (candidate in candidates) {
-            corpus.getOrPut(workIdentity(candidate.work)) { mutableSetOf() }.addAll(candidate.tags)
+    private fun combineCopies(copies: List<RecommendationCandidate>): TaggedWork {
+        val tags = mutableSetOf<String>()
+        var detailed: WorkSummary? = null
+        for (copy in copies) {
+            val labels = tagKeys(copy.work)
+            if (detailed == null && labels.isNotEmpty()) detailed = copy.work
+            tags.addAll(labels)
+            tags.addAll(copy.archiveTags)
         }
-        for (work in referenceWorks) {
-            corpus.getOrPut(workIdentity(work)) { mutableSetOf() }.addAll(tagKeys(work))
-        }
-        // Sparse results contribute only observed archive links or previously read tags.
-        val taggedDocuments = corpus.values.filter { it.isNotEmpty() }
+        return TaggedWork(detailed ?: copies.first().work, tags, archiveOnly = detailed == null)
+    }
+
+    private fun inverseDocumentFrequency(corpus: List<Set<String>>): Map<String, Double> {
+        val taggedDocuments = corpus.filter { it.isNotEmpty() }
         val frequencies = mutableMapOf<String, Int>()
         for (tags in taggedDocuments) {
             for (tag in tags) frequencies[tag] = frequencies.getOrDefault(tag, 0) + 1
@@ -107,20 +153,26 @@ internal object WorkRecommendations {
             .withDefault { unseenWeight }
     }
 
+    private fun norm(tags: Set<String>, idf: Map<String, Double>): Double =
+        sqrt(tags.sumOf { tag -> idf.getValue(tag).let { it * it } })
+
     private fun cosineSimilarity(
-        document: Set<String>,
+        document: TaggedWork,
         profile: Map<String, Double>,
         profileNorm: Double,
         idf: Map<String, Double>,
+        typicalNorm: Double,
     ): Double {
-        var dotProduct = 0.0
-        var documentNormSquared = 0.0
-        for (tag in document) {
-            val weight = idf.getValue(tag)
-            dotProduct += weight * profile.getOrDefault(tag, 0.0)
-            documentNormSquared += weight * weight
+        val dotProduct = document.tags.sumOf { tag -> idf.getValue(tag) * profile.getOrDefault(tag, 0.0) }
+        if (dotProduct <= 0.0) return 0.0
+        val documentNorm = norm(document.tags, idf)
+        // One archive hit gives no estimate of total tag count.
+        val adjustedNorm = if (document.archiveOnly && document.tags.size == 1) {
+            maxOf(documentNorm, typicalNorm)
+        } else {
+            documentNorm
         }
-        return if (dotProduct > 0.0) dotProduct / (profileNorm * sqrt(documentNormSquared)) else 0.0
+        return dotProduct / (profileNorm * adjustedNorm)
     }
 
     private fun normalizeTag(value: String): String {
@@ -131,4 +183,25 @@ internal object WorkRecommendations {
 
     private fun workIdentity(work: WorkSummary): String =
         work.canonicalWorkNumber.takeIf { it.startsWith("RJ") } ?: work.ref.key
+
+    private fun editionNumber(work: WorkSummary): String? =
+        AsmrOneParser.canonicalWorkNumber(work.workNumber).takeIf { it.startsWith("RJ") }
+
+    // Only one source may know the original RJ for an edition.
+    private fun <T> groupByOriginal(items: List<T>, workOf: (T) -> WorkSummary): Collection<List<T>> {
+        val identities = mutableMapOf<String, String>()
+        for (item in items) {
+            val work = workOf(item)
+            val identity = workIdentity(work)
+            if (identity == work.ref.key) continue
+            identities[work.ref.key] = identity
+            val edition = editionNumber(work)
+            if (edition != null && edition != identity) identities[edition] = identity
+        }
+        return items.groupBy { item ->
+            val ref = workOf(item).ref.key
+            val number = identities[ref] ?: ref
+            identities[number] ?: number
+        }.values
+    }
 }
