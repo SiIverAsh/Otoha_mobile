@@ -1,100 +1,138 @@
-"""Select a release comparison tag and render its feat and fix commits as Markdown."""
+"""Select the previous published release and summarize its successor."""
 
 import argparse
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from typing import Final
 
-FEAT_HEADING: Final = "## 新增功能"
-FEAT_START: Final = "<!-- otoha:features:start -->"
-FEAT_END: Final = "<!-- otoha:features:end -->"
-FEAT_SUBJECT: Final = re.compile(r"^feat(?:\([^()]+\))?!?:[ \t]+\S")
-MANUAL_FEAT_HEADING: Final = re.compile(r"^##[ \t]+(?:新增功能|新功能)[ \t]*\r?$", re.MULTILINE)
-MANAGED_FEAT_SECTION: Final = re.compile(
-    rf"^{re.escape(FEAT_START)}\r?\n.*?^{re.escape(FEAT_END)}(?=\r?$)",
-    re.MULTILINE | re.DOTALL,
+
+@dataclass(frozen=True)
+class _Section:
+    marker: str
+    title: str
+    empty_message: str = ""
+
+
+FEATURES: Final = _Section("features", "新增功能", "本次未识别到新增功能。")
+FIXES: Final = _Section("bug-fixes", "Bug 修复", "本次未识别到问题修复。")
+OTHER: Final = _Section("other", "其他更新")
+CONVENTIONAL: Final = re.compile(
+    r"^(?P<kind>feat|feature|fix|bugfix|hotfix|perf|refactor|docs|ci|test|build|chore|style|revert)"
+    r"(?:\((?P<scope>[^()]+)\))?(?P<breaking>!)?"
+    r"[:：]\s*(?P<description>\S.*)$",
+    re.IGNORECASE,
+)
+FEATURE_TITLE: Final = re.compile(
+    r"^(?:(?:add|introduce|implement|support|enable)\b|新增|添加|增加|支持)",
+    re.IGNORECASE,
+)
+FIX_TITLE: Final = re.compile(
+    r"^(?:(?:fix|fixes|fixed|resolve|resolved)\b|修复|修正|解决)", re.IGNORECASE
+)
+AUTOMATED_TITLE: Final = re.compile(
+    r"^(?:Release v\d+\.\d+\.\d+$|Merge (?:pull request|branch|remote-tracking branch) )"
 )
 
-HEADING: Final = "## Bug 修复"
-START: Final = "<!-- otoha:bug-fixes:start -->"
-END: Final = "<!-- otoha:bug-fixes:end -->"
-FIX_SUBJECT: Final = re.compile(r"^fix(?:\([^()]+\))?!?:[ \t]+\S")
-MANUAL_HEADING: Final = re.compile(r"^##[ \t]+Bug 修复[ \t]*\r?$", re.MULTILINE)
-MANAGED_SECTION: Final = re.compile(
-    rf"^{re.escape(START)}\r?\n.*?^{re.escape(END)}(?=\r?$)",
-    re.MULTILINE | re.DOTALL,
-)
+
+def _conventional_change(match: re.Match[str]) -> tuple[_Section, str]:
+    kind = match["kind"].lower()
+    if kind in {"feat", "feature"}:
+        section = FEATURES
+    elif kind in {"fix", "bugfix", "hotfix"}:
+        section = FIXES
+    else:
+        return OTHER, match[0]
+
+    description = match["description"]
+    if match["scope"]:
+        description = f"**{match['scope']}** · {description}"
+    if match["breaking"]:
+        description = f"**不兼容变更** · {description}"
+    return section, description
 
 
-def _render_section(
-    start: str,
-    end: str,
-    heading: str,
-    items: list[str],
-    empty_message: str,
+def _classify(title: str) -> tuple[_Section, str]:
+    if match := CONVENTIONAL.fullmatch(title):
+        return _conventional_change(match)
+    if FEATURE_TITLE.match(title):
+        return FEATURES, title
+    if FIX_TITLE.match(title):
+        return FIXES, title
+    return OTHER, title
+
+
+def _collect_changes(messages: list[str]) -> dict[_Section, list[str]]:
+    changes: dict[_Section, list[str]] = {FEATURES: [], FIXES: [], OTHER: []}
+    for message in messages:
+        title, _, body = message.strip().partition("\n")
+        if title and not AUTOMATED_TITLE.match(title):
+            section, description = _classify(title)
+            changes[section].append(description)
+
+        # Squash commits can list several changes. Keep prose and Git
+        # trailers (including author email addresses) out of the notes.
+        for line in body.splitlines():
+            item = line.strip().removeprefix("- ").removeprefix("* ")
+            if match := CONVENTIONAL.fullmatch(item):
+                section, description = _conventional_change(match)
+                changes[section].append(description)
+    return changes
+
+
+def _update_section(
+    body: str, section: _Section, changes: list[str], insert_at: int
 ) -> str:
-    lines = items or [empty_message]
-    return "\n".join([start, heading, "", *lines, end])
+    start = f"<!-- otoha:{section.marker}:start -->"
+    end = f"<!-- otoha:{section.marker}:end -->"
+    heading = f"## {section.title}"
+    items = "\n".join(f"- {item}" for item in dict.fromkeys(changes))
+    contents = items or section.empty_message
+    block = f"{start}\n{heading}\n\n{contents}\n{end}" if contents else ""
 
-
-def build_release_body(existing_body: str, subjects: list[str]) -> str:
-    """Update the managed feat and fix sections while preserving manually written notes."""
-    feats = [f"- {subject}" for subject in subjects if FEAT_SUBJECT.match(subject)]
-    fixes = [f"- {subject}" for subject in subjects if FIX_SUBJECT.match(subject)]
-
-    feat_section = _render_section(
-        FEAT_START,
-        FEAT_END,
-        FEAT_HEADING,
-        feats,
-        "此版本没有标记为 `feat` 的提交。",
+    managed = re.search(
+        rf"^{start}\r?\n.*?^{end}(?=\r?$)", body, re.MULTILINE | re.DOTALL
     )
-    fix_section = _render_section(
-        START,
-        END,
-        HEADING,
-        fixes,
-        "此版本没有标记为 `fix` 的提交。",
-    )
+    if managed:
+        return body[: managed.start()] + block + body[managed.end() :]
 
+    titles = "新增功能|新功能" if section == FEATURES else section.title
+    manual = re.search(rf"^##[ \t]+(?:{titles})[ \t]*(?=\r?$)", body, re.MULTILINE)
+    if manual:
+        rest = re.sub(r"<!--.*?-->", "", body[manual.end() :], flags=re.DOTALL)
+        rest = rest.lstrip()
+        if not block or (
+            rest and not rest.startswith(("# ", "## ", "**Full Changelog**"))
+        ):
+            return body
+        return body[: manual.start()] + block + body[manual.end() :]
+
+    if not block:
+        return body
+    if insert_at:
+        return body[:insert_at] + "\n\n" + block + body[insert_at:]
+    return block + ("\n\n" + body if body else "\n")
+
+
+def build_release_body(existing_body: str, messages: list[str]) -> str:
+    """Refresh automatic sections without replacing handwritten notes."""
     body = existing_body
-    managed_feat = MANAGED_FEAT_SECTION.search(body)
-    manual_feat = not managed_feat and bool(MANUAL_FEAT_HEADING.search(body))
-
-    managed_fix = MANAGED_SECTION.search(body)
-    manual_fix = not managed_fix and bool(MANUAL_HEADING.search(body))
-
-    prepend_blocks: list[str] = []
-
-    if managed_feat:
-        body = MANAGED_FEAT_SECTION.sub(lambda _: feat_section, body, count=1)
-    elif not manual_feat:
-        prepend_blocks.append(feat_section)
-
-    if managed_fix:
-        body = MANAGED_SECTION.sub(lambda _: fix_section, body, count=1)
-    elif not manual_fix:
-        if MANAGED_FEAT_SECTION.search(body):
-            body = MANAGED_FEAT_SECTION.sub(
-                lambda m: m.group(0) + "\n\n" + fix_section, body, count=1
-            )
-        else:
-            prepend_blocks.append(fix_section)
-
-    if prepend_blocks:
-        prefix = "\n\n".join(prepend_blocks)
-        body = prefix + ("\n\n" + body if body else "\n")
-
+    insert_at = 0
+    for section, changes in _collect_changes(messages).items():
+        body = _update_section(body, section, changes, insert_at)
+        end = f"<!-- otoha:{section.marker}:end -->"
+        position = body.find(end)
+        if position >= 0:
+            insert_at = position + len(end)
     return body
 
 
-def previous_tag(revision: str, published_tags: set[str]) -> str:
-    """Return the highest versioned, reachable prior release tag, if any."""
-    reachable = subprocess.check_output(
-        ["git", "tag", "--merged", revision, "--sort=-version:refname"], text=True
-    )
-    return next((tag for tag in reachable.splitlines() if tag in published_tags), "")
+def previous_tag(revision: str, published_tags: list[str]) -> str:
+    """Pick the first reachable tag in newest-first publication order."""
+    reachable = subprocess.check_output(["git", "tag", "--merged", revision], text=True)
+    ancestors = set(reachable.splitlines())
+    return next((tag for tag in published_tags if tag in ancestors), "")
 
 
 def main() -> None:
@@ -108,17 +146,17 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "previous-tag":
-        print(previous_tag(args.revision, set(sys.stdin.read().splitlines())))
+        print(previous_tag(args.revision, sys.stdin.read().splitlines()))
         return
 
     revisions = [args.revision]
     if args.previous_tag:
         revisions.append(f"^refs/tags/{args.previous_tag}")
-    subjects = subprocess.check_output(
-        ["git", "log", "--format=%s", *revisions, "--"], text=True
-    ).splitlines()
+    messages = subprocess.check_output(
+        ["git", "log", "-z", "--format=%B", *revisions, "--"], text=True
+    ).split("\0")
     existing = sys.stdin.buffer.read().decode("utf-8")
-    sys.stdout.write(build_release_body(existing, subjects))
+    sys.stdout.write(build_release_body(existing, messages))
 
 
 if __name__ == "__main__":

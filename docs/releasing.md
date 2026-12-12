@@ -12,7 +12,27 @@
 
 三种选择都会将 Android `versionCode` 加 1。工作流固定使用 dispatch 时的提交和同一版本计算结果进行测试、Lint、模拟器回归及签名构建，再读取 APK 的 `output-metadata.json` 核对版本名和 versionCode。
 
-所有检查通过后，工作流自动提交新的 `versionName` / `versionCode` 到默认分支，Release 及其内部版本 tag 指向这个版本提交，供下次发布继续递增。发布说明默认逐条列出自上一版以来的 `feat`（`## 新增功能`）与 `fix`（`## Bug 修复`）提交并附带 GitHub 自动生成的变更说明；也可提前提交 `docs/releases/vX.Y.Z.md` 使用自定义说明，文件不是必需项。
+所有检查通过后，工作流自动提交新的 `versionName` / `versionCode` 到默认分支，Release 及其内部版本 tag 指向这个版本提交，供下次发布继续递增。
+
+## 发布说明
+
+工作流按 GitHub 实际发布时间倒序选择当前提交历史中最近一次发布的 Release，包含预发布版，跳过草稿和未发布的 tag。
+同一秒发布时优先选择 ID 较大的 Release。
+扫描范围为上次发布之后到本次版本之间的所有提交，包含合入分支上的提交。
+首次发布或没有可达的历史 Release 时扫描全部提交。
+
+- **新增功能**列出 `feat`、`feature` 和以“新增”、`Add` 等开头的标题。
+- **Bug 修复**列出 `fix`、`bugfix`、`hotfix` 和以“修复”、`Fix` 等开头的标题。
+- **其他更新**收录性能优化、重构和无法归类的标题，跳过自动生成的版本提交和常规合并标题。
+
+前两栏始终显示，没有识别到对应改动时会明确说明。
+脚本沿用提交描述的原文，保留作用域和不兼容变更标记，兼容 `feat(tags):记住已选标签` 这样的无空格写法。
+一个提交包含多项改动时，可以在正文中逐行写 `feat: ...` 和 `fix: ...`，相同条目只显示一次。
+
+默认附上 GitHub 自动生成的变更说明，也可提前提交 `docs/releases/vX.Y.Z.md` 自定义说明。
+手写的非空二级标题段落（`## 新增功能` 或 `## 新功能`、`## Bug 修复`、`## 其他更新`）优先，缺少的栏目和空标题由脚本补齐。
+要重新生成已发布版本的说明，在 **Update release notes** 中指定对应 tag。
+该操作只刷新自动区块，补写旧版本时不会混入后续版本的提交。
 
 ## 签名配置
 
@@ -33,7 +53,7 @@
 
 选择 `patch`、`minor` 或 `major`，保留或取消 `prerelease` 后运行工作流。发布前必须通过：
 
-1. 版本递增脚本的离线单元测试、Core JVM 单元测试、Android app JVM/Robolectric 测试及 `lintRelease`。
+1. 版本递增和发布说明脚本的离线单元测试、Core JVM 单元测试、Android app JVM/Robolectric 测试及 `lintRelease`。
 2. 使用主机 ICU 实际编译源码正则的回归检查。
 3. Android 36、`google_apis`、x86_64 模拟器上的三个 `AndroidParserCompatibilityTest` 测试。模拟器启动或测试失败会阻止发布；仅编译 instrumentation APK 不算通过。
 4. Release APK 构建、`apksigner` 签名校验、自动版本与 APK 元数据核对及 SHA-256 校验。

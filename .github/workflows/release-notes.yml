@@ -43,10 +43,13 @@ jobs:
             const {data: target} = await github.rest.repos.getReleaseByTag({owner, repo, tag});
             if (target.draft) throw new Error(`Release ${tag} is still a draft`);
             const releases = await github.paginate(github.rest.repos.listReleases, {owner, repo, per_page: 100});
-            const earlierTags = releases.filter(release => !release.draft && (
-              release.published_at < target.published_at ||
-              (release.published_at === target.published_at && release.id < target.id)
-            )).map(release => release.tag_name);
+            const earlierTags = releases
+              .filter(release => !release.draft && (
+                release.published_at < target.published_at ||
+                (release.published_at === target.published_at && release.id < target.id)
+              ))
+              .sort((a, b) => b.published_at.localeCompare(a.published_at) || b.id - a.id)
+              .map(release => release.tag_name);
             const ref = `refs/tags/${tag}`;
             const runHelper = async (args, input) => {
               const result = await exec.getExecOutput('python3', ['scripts/release_bug_notes.py', ...args], {

@@ -69,16 +69,17 @@ jobs:
             const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
             // Include prereleases: /releases/latest excludes development releases.
             const releases = await github.paginate(github.rest.repos.listReleases, {owner, repo, per_page: 100});
-            const publishedTags = [];
-            for (const release of releases) {
+            const published = releases
+              .filter(release => !release.draft)
+              .sort((a, b) => b.published_at.localeCompare(a.published_at) || b.id - a.id);
+            for (const release of published) {
               const match = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(release.tag_name);
-              if (release.draft || !match) continue;
+              if (!match) continue;
               if (compare(match.slice(1).map(Number), current) > 0) {
                 throw new Error(`Source version is behind ${release.tag_name}; synchronize the version and versionCode first`);
               }
-              publishedTags.push(release.tag_name);
             }
-            core.setOutput('published_tags', publishedTags.join('\n'));
+            core.setOutput('published_tags', published.map(release => release.tag_name).join('\n'));
             const tag = process.env.TAG;
             for (const [lookup, message] of [
               [() => github.rest.git.getRef({owner, repo, ref: `tags/${tag}`}), 'Tag already exists'],
@@ -105,7 +106,7 @@ jobs:
         env:
           RELEASE_BUMP: ${{ inputs.bump }}
         run: python3 scripts/bump-release-version.py "$RELEASE_BUMP"
-      - name: Test release version increments
+      - name: Test release version increments and release notes
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - uses: actions/setup-java@v5
         with:
