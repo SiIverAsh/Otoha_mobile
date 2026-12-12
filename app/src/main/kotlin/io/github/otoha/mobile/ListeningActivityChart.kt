@@ -126,7 +126,7 @@ internal fun listeningCalendarWeeks(month: YearMonth): List<List<LocalDate?>> {
 }
 
 /**
- * Builds Monday-first week columns like GitHub's contribution graph.
+ * Builds Monday-first week columns for the listening heatmap.
  * When [year] is null, shows the trailing [recentWeeks] ending on the week containing [today].
  * When [year] is specified, shows every week overlapping that calendar year (up to [today] for the current year).
  */
@@ -186,7 +186,7 @@ private fun DayOfWeek.chineseLabel(): String = when (this) {
 }
 
 /**
- * Compact GitHub-style listening activity button and expandable contribution heatmap.
+ * Compact listening activity button and expandable heatmap.
  * Collapsed by default so the Recent page stays clean; tapping a day cell navigates to [ListeningDayScreen]
  * when [onOpenDay] is provided, or manages an internal subpage when used standalone.
  */
@@ -297,7 +297,7 @@ internal fun ListeningActivityChart(
                     val subtitle = if (todayMs > 0L) {
                         "今天收听 ${listeningDurationLabel(todayMs)} · 点右侧活动图查看每日记录"
                     } else {
-                        "点右侧日历格展开 GitHub 风格收听热力图"
+                        "点「活动图」查看每日收听记录"
                     }
                     Text(
                         subtitle,
@@ -417,7 +417,7 @@ internal fun ListeningActivityChart(
     }
 }
 
-/** Miniature 4x3 GitHub-style matrix inside the calendar toggle button, reflecting recent days. */
+/** Shows the last twelve days in the calendar button's 4×3 grid. */
 @Composable
 private fun MiniContributionBadge(
     dailyListeningMs: Map<String, Long>,

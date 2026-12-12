@@ -110,7 +110,6 @@ class ListeningActivityInteractionTest {
                 assertEquals("已折叠", toggle.config.getOrNull(SemanticsProperties.StateDescription))
                 assertFalse(chart.nodes().any { it.describes("2026年3月4日，今天") })
 
-                // Tap the GitHub-style calendar button to expand the contribution graph.
                 toggle.click()
                 frames.advance(36)
                 assertEquals("已展开", chart.nodes().single { it.describes("收听活动日历") }
@@ -174,6 +173,8 @@ class ListeningActivityInteractionTest {
             }.use { frames ->
                 frames.advance(24)
                 val chart = checkNotNull(root)
+
+                assertTrue(chart.nodes().any { it.hasText("点「活动图」查看每日收听记录") })
 
                 // Open empty today, then jump directly to the previous active day (2025-12-08).
                 chart.nodes().single { it.describes("2026年1月3日，今天，收听 0:00") }.click()
