@@ -72,10 +72,12 @@ data class CatalogUi(
     val hasMore: Boolean = false,
     val request: Request? = null,
     val seriesRetry: SeriesMemberRetry? = null,
+    val totalPages: Int? = null,
 ) {
     data class Request(val page: Int, val error: String? = null)
 
     val loading: Boolean get() = request != null && request.error == null
+    internal val lastPage: Int? get() = if (hasMore) totalPages else page
 
     internal fun canLoad(target: Int): Boolean = !loading && target > 0 &&
         (target == page || target == page - 1 || target == request?.page ||
@@ -84,7 +86,8 @@ data class CatalogUi(
     /** Allows a direct jump from a loaded page while no request is in flight. */
     internal fun canJumpTo(target: Int): Boolean {
         if (loading || page <= 0 || target <= 0) return false
-        return target < page || (target > page && hasMore)
+        val limit = lastPage
+        return target != page && (limit == null || target <= limit)
     }
 
     internal fun searchStatus(showRestricted: Boolean): String? = when {

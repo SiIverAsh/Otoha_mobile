@@ -237,7 +237,8 @@ class AsmrOneClient internal constructor(
             return "order=release&sort=$direction&page=$page&pageSize=$CATALOG_PAGE_SIZE"
         }
 
-        private const val CATALOG_PAGE_SIZE = 30
+        /** Page size shared by the ASMR.one catalog and favorites. */
+        const val CATALOG_PAGE_SIZE = 30
         private val archiveIdSegment = Regex("[A-Za-z0-9_-]+")
         private const val SERIES_MEMBER_CONCURRENCY = 4
         private const val FALLBACK_MIRROR_TIMEOUT_MS = 3_500L

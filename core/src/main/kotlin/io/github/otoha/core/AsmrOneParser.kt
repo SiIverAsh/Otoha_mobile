@@ -18,7 +18,7 @@ object AsmrOneParser {
     private val workNumberPattern = Regex("[RBV]J(?:[0-9]{8}|[0-9]{6})", RegexOption.IGNORE_CASE)
     private val subtitleExtensions = setOf("lrc", "srt", "vtt", "ass", "ssa")
 
-    fun catalog(body: String, page: Int, pageSize: Int = 30): CatalogPage = parse {
+    fun catalog(body: String, page: Int, pageSize: Int = AsmrOneClient.CATALOG_PAGE_SIZE): CatalogPage = parse {
         val root = json.parseToJsonElement(body).jsonObject
         val items = root["works"] as? JsonArray ?: throw SourceException("ASMR.one 目录响应缺少 works")
         val works = items.mapNotNull { item -> (item as? JsonObject)?.let { toWork(it) } }

@@ -564,6 +564,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                     onOpen = vm::open,
                                     order = favoriteOrder,
                                     onReleaseOrder = { favoriteOrder = it },
+                                    pageSize = AsmrOneClient.CATALOG_PAGE_SIZE,
                                     topBar = {
                                         LibrarySectionHeader(
                                             selected = LibrarySection.FAVORITES,
@@ -1159,7 +1160,6 @@ private fun PagedWorkList(
     workItems: LazyGridScope.(List<WorkSummary>) -> Unit, header: LazyGridScope.() -> Unit = {},
 ) {
     val visibility = remember(catalog.works, restricted) { CatalogVisibility.from(catalog.works, restricted) }
-    var pageJumpOpen by remember(gridState) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         WorkGrid(gridState, Modifier.weight(1f)) {
             header()
@@ -1198,34 +1198,40 @@ private fun PagedWorkList(
         }
         if (catalog.page > 0) {
             catalog.request?.let { PageLoadStatus(it, onPage) }
-            HorizontalDivider()
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    OtohaTextButton(
-                        onClick = { onPage(catalog.page - 1) },
-                        label = "上一页",
-                        enabled = catalog.canLoad(catalog.page - 1),
-                    )
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    OtohaTextButton(
-                        onClick = { pageJumpOpen = true },
-                        label = "第 ${catalog.page} 页",
-                        modifier = Modifier.semantics { stateDescription = "点击输入页码" },
-                        enabled = !catalog.loading,
-                    )
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    OtohaTextButton(
-                        onClick = { onPage(catalog.page + 1) },
-                        label = "下一页",
-                        enabled = catalog.canLoad(catalog.page + 1),
-                    )
-                }
-            }
+            WorkPageControls(catalog, gridState, onPage)
+        }
+    }
+}
+
+@Composable
+private fun WorkPageControls(catalog: CatalogUi, gridState: LazyGridState, onPage: (Int) -> Unit) {
+    var pageJumpOpen by remember(gridState, catalog.page) { mutableStateOf(false) }
+    HorizontalDivider()
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            OtohaTextButton(
+                onClick = { onPage(catalog.page - 1) },
+                label = "上一页",
+                enabled = catalog.canLoad(catalog.page - 1),
+            )
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            OtohaTextButton(
+                onClick = { pageJumpOpen = true },
+                label = "第 ${catalog.page} 页",
+                modifier = Modifier.semantics { stateDescription = "点击输入页码" },
+                enabled = !catalog.loading,
+            )
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            OtohaTextButton(
+                onClick = { onPage(catalog.page + 1) },
+                label = "下一页",
+                enabled = catalog.canLoad(catalog.page + 1),
+            )
         }
     }
     if (pageJumpOpen) {
@@ -1240,17 +1246,18 @@ private fun PagedWorkList(
     }
 }
 
-/** Lets the user enter a page for the current source and query. */
+/** Lets the user enter a page within the known bounds of the list. */
 @Composable
 internal fun PageJumpDialog(catalog: CatalogUi, onDismiss: () -> Unit, onJump: (Int) -> Unit) {
     var input by rememberSaveable { mutableStateOf("") }
     val target = input.trim().toIntOrNull()
     val jumpTarget = target?.takeIf(catalog::canJumpTo)
+    val lastPage = catalog.lastPage
     val error = when {
         input.isBlank() -> null
         target == null || target < 1 -> "请输入大于 0 的整数"
         target == catalog.page -> "当前已在第 ${catalog.page} 页"
-        target > catalog.page && !catalog.hasMore -> "最后一页是第 ${catalog.page} 页"
+        lastPage != null && target > lastPage -> "最后一页是第 $lastPage 页"
         else -> null
     }
     val submit: () -> Unit = { jumpTarget?.let(onJump) }
@@ -1716,25 +1723,41 @@ private fun rememberLocalDate(): LocalDate {
     return date
 }
 
-/** Displays a personal library and preserves its original order by default. */
+/** Sorts the full library before splitting it into pages. */
 @Composable
 internal fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
     gridState: LazyGridState, onOpen: (WorkSummary) -> Unit,
     order: ReleaseOrder?, onReleaseOrder: (ReleaseOrder?) -> Unit,
+    pageSize: Int? = null,
     topBar: (@Composable () -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null) {
     val orderedWorks = remember(works, order) { works.sortedByReleaseDate(order) }
-    WorkGrid(gridState) {
-        if (topBar != null) fullWidthItem { topBar() }
-        fullWidthItem {
-            WorkListHeading(title, order, onReleaseOrder,
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold))
+    var requestedPage by rememberSaveable(order) { mutableIntStateOf(1) }
+    val catalog = pageSize?.let { orderedWorks.localPage(requestedPage, it) }
+    val onPage: (Int) -> Unit = { page ->
+        requestedPage = page
+        gridState.requestScrollToItem(0)
+    }
+    val currentPage = catalog?.page?.coerceAtLeast(1)
+    if (currentPage != null && currentPage != requestedPage) {
+        LaunchedEffect(currentPage) { onPage(currentPage) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        WorkGrid(gridState, Modifier.weight(1f)) {
+            if (topBar != null) fullWidthItem { topBar() }
+            fullWidthItem {
+                WorkListHeading(title, order, onReleaseOrder,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold))
+            }
+            if (leading != null) fullWidthItem {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { leading() }
+            }
+            individualWorkItems(catalog?.works ?: orderedWorks, onOpen)
+            if (works.isEmpty()) fullWidthItem { EmptyState(empty) }
         }
-        if (leading != null) fullWidthItem {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { leading() }
+        if (catalog != null && catalog.page > 0) {
+            WorkPageControls(catalog, gridState, onPage)
         }
-        individualWorkItems(orderedWorks, onOpen)
-        if (works.isEmpty()) fullWidthItem { EmptyState(empty) }
     }
 }
 

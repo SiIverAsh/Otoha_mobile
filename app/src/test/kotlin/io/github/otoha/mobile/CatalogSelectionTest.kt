@@ -33,6 +33,24 @@ class CatalogSelectionTest {
         assertEquals(listOf(newer, sameDay, oldest, missing, alsoMissing), works.sortedByReleaseDate(ReleaseOrder.DESCENDING))
     }
 
+    @Test fun `local pages include every work once and disappear when empty`() {
+        val works = (1..5).map { WorkSummary(WorkRef(SourceId.ASMR_ONE, "$it"), "作品$it") }
+        val pages = (1..3).map { works.localPage(it, pageSize = 2) }
+        assertEquals(listOf(2, 2, 1), pages.map { it.works.size })
+        assertEquals(works, pages.flatMap { it.works })
+        assertTrue(pages.first().canJumpTo(3))
+        assertFalse(pages.first().canJumpTo(4))
+        assertFalse(pages.last().hasMore)
+
+        val shortened = works.take(4).localPage(requestedPage = 3, pageSize = 2)
+        assertEquals(2, shortened.page)
+        assertEquals(works.subList(2, 4), shortened.works)
+        assertFalse(shortened.hasMore)
+        val empty = emptyList<WorkSummary>().localPage(requestedPage = 2, pageSize = 2)
+        assertTrue(empty.works.isEmpty())
+        assertFalse(empty.canJumpTo(1))
+    }
+
     @Test fun `ASMRone replaces one category while retaining the other two AND conditions`() {
         val tag = facet(FacetKind.TAG, "t1")
         val actor = facet(FacetKind.ACTOR, "a1")

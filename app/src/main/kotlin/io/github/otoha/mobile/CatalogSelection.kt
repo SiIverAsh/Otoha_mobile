@@ -78,6 +78,20 @@ internal fun List<WorkSummary>.sortedByReleaseDate(order: ReleaseOrder?): List<W
     return sortedWith(compareBy<WorkSummary> { it.releaseDate.isEmpty() }.then(byDate))
 }
 
+/** Slices the visible, sorted list and clamps a page lost to removals. */
+internal fun List<WorkSummary>.localPage(requestedPage: Int, pageSize: Int): CatalogUi {
+    if (isEmpty()) return CatalogUi()
+    val totalPages = lastIndex / pageSize + 1
+    val page = requestedPage.coerceIn(1, totalPages)
+    val start = (page - 1) * pageSize
+    return CatalogUi(
+        works = subList(start, if (page == totalPages) size else start + pageSize),
+        page = page,
+        hasMore = page < totalPages,
+        totalPages = totalPages,
+    )
+}
+
 internal data class CatalogVisibility(val visible: List<WorkSummary>, val loadedCount: Int, val hiddenCount: Int) {
     companion object {
         fun from(works: List<WorkSummary>, showRestricted: Boolean): CatalogVisibility {
