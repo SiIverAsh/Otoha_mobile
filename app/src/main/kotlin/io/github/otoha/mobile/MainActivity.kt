@@ -259,7 +259,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
     var searchDraft by rememberSaveable { mutableStateOf("") }
     var searchSource by rememberSaveable { mutableStateOf(SourceId.ASMR_ONE) }
     // Keep grid positions alive while the detail screen replaces the grid.
-    val catalogGridState = key(state.source, state.category, state.filters, state.releaseOrder, state.catalog.page) {
+    val catalogGridState = key(state.catalogSelection, state.catalog.page) {
         rememberLazyGridState()
     }
     val searchGridStates = SourceId.entries.associateWith { source ->
@@ -356,7 +356,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
         }
     }
     val isDiscoveryVisible = tab == 0 && !inDetail && !searchOpen
-    val showRecommendations = isDiscoveryVisible && !incognito &&
+    val showRecommendations = isDiscoveryVisible && !incognito && state.pendingFacet == null &&
         state.filters.isEmpty && state.category == "allages"
     val active = playbackShell.work?.takeIf(vm::visible)
     var hasRenderedInitialPage by remember { mutableStateOf(false) }
@@ -555,7 +555,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 recommendations = recommendations, onReleaseOrder = vm::selectReleaseOrder,
                                 onRetrySeriesMembers = { vm.retrySeriesMembers(key, displayedPage) },
                                 followActions = {
-                                    FollowFacetActions(selection.filters.values, followedFacetKeys, vm::setFollowed)
+                                    FollowFacetActions(selection.localFacets, followedFacetKeys, vm::setFollowed)
                                 },
                             )
                         }
@@ -828,7 +828,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                 },
                 onFacet = { facet ->
                     playerOpen = false
-                    vm.selectDetailFacet(active, facet)
+                    vm.selectPlayerFacet(active, facet)
                     searchOpen = false
                     tab = 0
                 },
@@ -961,8 +961,14 @@ internal fun CatalogScreen(
     followActions: (@Composable () -> Unit)? = null,
 ) {
     val selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }
+    val visibleFacets = state.catalogSelection.visibleFacets
+    val emptyMessage = when {
+        state.pendingFacet != null -> "此音源无法确定与「${state.pendingFacet.name}」对应的${state.pendingFacet.kind.title()}"
+        visibleFacets.isEmpty() -> "音源暂未返回作品"
+        else -> "本页没有符合当前条件的作品"
+    }
     PagedWorkList(state.catalog, gridState, restricted, onPage, onDisplaySettings,
-        if (state.filters.isEmpty) "音源暂未返回作品" else "本页没有符合当前条件的作品",
+        emptyMessage,
         state.source.other(), onSource,
         workItems = { workGridItems(WorkLanguageEditions.mergeCatalogWorks(it), onOpen, selectedSeries) }) {
         fullWidthItem {
@@ -990,17 +996,18 @@ internal fun CatalogScreen(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FacetKind.entries.forEach { kind ->
                     OtohaFilterChip(
-                        selected = state.filters.values.any { it.kind == kind },
+                        selected = visibleFacets.any { it.kind == kind },
                         onClick = { onPickFacet(kind) },
+                        enabled = state.pendingFacet == null || !state.catalog.loading,
                         label = kind.title(),
                     )
                 }
             }
         }
-        if (!state.filters.isEmpty) fullWidthItem {
+        if (visibleFacets.isNotEmpty()) fullWidthItem {
             Column {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.filters.values.forEach { value ->
+                    visibleFacets.forEach { value ->
                         val press = rememberButtonPress()
                         InputChip(
                             selected = true,
@@ -1020,7 +1027,7 @@ internal fun CatalogScreen(
                 followActions?.invoke()
             }
         }
-        if (state.source == SourceId.ASMR18 && state.filters.isEmpty) fullWidthItem {
+        if (state.source == SourceId.ASMR18 && visibleFacets.isEmpty()) fullWidthItem {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val categories = if (restricted) listOf("allages" to "全年龄", "boys" to "男性向", "girls" to "女性向")
                     else listOf("allages" to "全年龄")

@@ -7,6 +7,7 @@ import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,6 +16,50 @@ class FacetDiscoveryTest {
     private val tag = FacetValue(SourceId.ASMR18, FacetKind.TAG, "tag-1", "已知标签", "https://asmr18.fans/tag/tag-1/")
     private val detail = WorkSummary(WorkRef(SourceId.ASMR18, "allages/rj123456"), "详情标题",
         coverUrl = "https://example.org/old.jpg", rating = ContentRating.GENERAL, facets = listOf(tag))
+
+    @Test fun `matching localized tags in either direction preserves the destination query`() {
+        val one = FacetValue(SourceId.ASMR_ONE, FacetKind.TAG, "496", "双声道立体声", "环绕音", "バイノーラル")
+        val url = "https://asmr18.fans/genre/binaural/"
+        for (label in listOf(one.name, one.queryValue, one.japaneseTagName)) {
+            val archive = FacetValue(SourceId.ASMR18, FacetKind.TAG, url, label, url)
+            assertSame(archive, FacetDiscovery.match(one, listOf(archive, archive.copy())))
+            assertSame(one, FacetDiscovery.match(archive, listOf(one)))
+        }
+    }
+
+    @Test fun `creator names ignore width case and repeated spaces but keep facet kinds distinct`() {
+        val actor = FacetValue(SourceId.ASMR_ONE, FacetKind.ACTOR, "abc", " ＡＳＭＲ　 Voice ")
+        val circle = actor.copy(kind = FacetKind.CIRCLE, id = "28")
+        val cvUrl = "https://asmr18.fans/cv/voice/"
+        val circleUrl = "https://asmr18.fans/circle/voice/"
+        val voice = FacetValue(SourceId.ASMR18, FacetKind.ACTOR, cvUrl, "asmr voice", cvUrl)
+        val group = FacetValue(SourceId.ASMR18, FacetKind.CIRCLE, circleUrl, "asmr voice", circleUrl)
+
+        assertSame(voice, FacetDiscovery.match(actor, listOf(actor, group, voice)))
+        assertSame(circle, FacetDiscovery.match(group, listOf(actor, circle)))
+        assertNull(FacetDiscovery.match(actor, listOf(group)))
+    }
+
+    @Test fun `tag aliases apply only to tags and never match an archive URL`() {
+        val one = FacetValue(SourceId.ASMR_ONE, FacetKind.TAG, "123", "掏耳")
+        val archive = tag.copy(name = "耳かき")
+        val actor = archive.copy(kind = FacetKind.ACTOR)
+        val unrelated = one.copy(name = archive.queryValue, queryValue = "雨")
+
+        assertSame(archive, FacetDiscovery.match(one, listOf(archive)))
+        assertNull(FacetDiscovery.match(one.copy(kind = FacetKind.ACTOR), listOf(actor)))
+        assertNull(FacetDiscovery.match(archive, listOf(unrelated)))
+    }
+
+    @Test fun `a series requires one distinct name match and cannot match a storefront`() {
+        val url = "https://asmr18.fans/series/night/"
+        val archive = FacetValue(SourceId.ASMR18, FacetKind.SERIES, url, "夜航", url)
+        val one = FacetValue(SourceId.ASMR_ONE, FacetKind.SERIES, "SRI001", archive.name, "home")
+        assertSame(one, FacetDiscovery.match(archive, listOf(one)))
+        assertNull(FacetDiscovery.match(archive, listOf(one, one.copy(id = "SRI002"))))
+        assertNull(FacetDiscovery.match(archive.copy(name = "home"), listOf(one)))
+        assertNull(FacetDiscovery.match(archive, emptyList()))
+    }
 
     @Test fun `sparse catalog refresh retains detail facets while updating all other summary fields`() {
         val incoming = detail.copy(title = "新目录标题", coverUrl = "https://example.org/new.jpg",

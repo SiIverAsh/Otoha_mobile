@@ -49,23 +49,33 @@ internal data class CatalogSelection(
     val category: String = "allages",
     val filters: BrowseFilters = BrowseFilters(),
     val releaseOrder: ReleaseOrder? = null,
+    val pendingFacet: FacetValue? = null,
 ) {
-    val key: CatalogKey get() = CatalogKey(source, category, filters.values.sortedBy { it.key }, releaseOrder)
+    // Keep the local choice until the other source confirms a match.
+    val localFacets: List<FacetValue>
+        get() = if (pendingFacet == null) filters.values else filters.values.filterNot { it.kind == pendingFacet.kind }
+    val visibleFacets: List<FacetValue> get() = pendingFacet?.let { localFacets + it } ?: filters.values
+    val key: CatalogKey get() = CatalogKey(source, category, visibleFacets.sortedBy { it.key }, releaseOrder)
 
     fun withFacet(value: FacetValue): CatalogSelection {
         require(value.source == source) { "筛选条件不属于当前音源" }
-        return copy(filters = filters.with(value))
+        return copy(filters = filters.with(value), pendingFacet = pendingFacet?.takeUnless { it.kind == value.kind })
     }
 
     /** Apply the whole tag selection in one catalog change. */
     fun withTags(tags: List<FacetValue>): CatalogSelection {
         require(tags.all { it.kind == FacetKind.TAG && it.source == source }) { "标签不属于当前音源" }
         val retained = filters.values.filterNot { it.kind == FacetKind.TAG }
-        return copy(filters = BrowseFilters(retained + tags))
+        return copy(
+            filters = BrowseFilters(retained + tags),
+            pendingFacet = pendingFacet?.takeUnless { it.kind == FacetKind.TAG },
+        )
     }
 
-    fun without(value: FacetValue): CatalogSelection = copy(filters = filters.without(value))
-    fun cleared(): CatalogSelection = copy(filters = BrowseFilters())
+    fun without(value: FacetValue): CatalogSelection =
+        copy(filters = filters.without(value), pendingFacet = pendingFacet?.takeUnless { it.key == value.key })
+
+    fun cleared(): CatalogSelection = copy(filters = BrowseFilters(), pendingFacet = null)
 }
 
 /** Sorts saved ISO dates, preserving the original order for ties and missing dates. */

@@ -5,8 +5,6 @@ import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkSummary
-import java.text.Normalizer
-import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -27,8 +25,6 @@ internal class WorkRecommendations(
         const val FAVORITE_WEIGHT = 3.0
         const val CLICK_HALF_LIFE_MS = 14 * 24 * 60 * 60 * 1_000.0
         const val MAX_TAGS_PER_SOURCE = 3
-        val whitespace = Regex("[\\p{Z}\\s]+")
-        val aliases = mapOf("掏耳" to "耳かき", "耳语" to "ささやき", "耳語" to "ささやき")
     }
 
     private data class TaggedWork(val work: WorkSummary, val tags: Set<String>, val archiveOnly: Boolean)
@@ -173,12 +169,6 @@ internal class WorkRecommendations(
             documentNorm
         }
         return dotProduct / (profileNorm * adjustedNorm)
-    }
-
-    private fun normalizeTag(value: String): String {
-        val normalized = Normalizer.normalize(value, Normalizer.Form.NFKC)
-            .trim().lowercase(Locale.ROOT).replace(whitespace, " ")
-        return aliases.getOrDefault(normalized, normalized)
     }
 
     private fun workIdentity(work: WorkSummary): String =

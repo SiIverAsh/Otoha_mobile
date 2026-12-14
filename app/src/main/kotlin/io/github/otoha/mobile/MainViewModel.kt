@@ -28,6 +28,7 @@ import java.io.IOException
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -58,6 +59,11 @@ private const val METADATA_CACHE_SIZE = 64
 private const val RELEASE_DATE_CACHE_SIZE = 256
 private const val RELEASE_DATE_TIMEOUT_MS = 6_000L
 private data class CachedReleaseDate(val value: String?)
+
+/** A detail facet and its match on the other source. */
+private data class DetailFilter(val work: WorkSummary, val origin: FacetValue, val match: FacetValue? = null) {
+    fun forSource(source: SourceId): FacetValue? = if (origin.source == source) origin else match
+}
 
 /** The outcome of a card lookup, independent of playback and detail navigation. */
 internal sealed interface WorkMetadataResult {
@@ -121,9 +127,11 @@ data class MainUi(
     val clearingCoverCache: Boolean = false,
     val recommendations: List<WorkSummary> = emptyList(),
     val asmrOneReleaseOrder: ReleaseOrder? = null,
+    val pendingFacet: FacetValue? = null,
 ) {
     val releaseOrder: ReleaseOrder? get() = if (source == SourceId.ASMR_ONE) asmrOneReleaseOrder else null
-    internal val catalogSelection: CatalogSelection get() = CatalogSelection(source, category, filters, releaseOrder)
+    internal val catalogSelection: CatalogSelection
+        get() = CatalogSelection(source, category, filters, releaseOrder, pendingFacet)
 }
 
 data class FacetPickerUi(
@@ -139,7 +147,7 @@ data class FacetPickerUi(
 class MainViewModel internal constructor(
     private val app: OtohaApplication,
     private val sourceFor: (SourceId) -> SourceClient,
-    private val recommendationDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val fetchWorkMetadata: suspend (WorkSummary) -> WorkMetadata? = app::fetchWorkMetadata,
     deferPlayerConnect: Boolean = false,
     private val fetchWorkReleaseDate: suspend (WorkSummary) -> String? = { null },
@@ -157,6 +165,7 @@ class MainViewModel internal constructor(
     val state = mutableState.asStateFlow()
     private val catalogs = CatalogPageCache<CatalogKey>(capacity = 12)
     private val catalogFiltersBySource = mutableMapOf<SourceId, BrowseFilters>()
+    private var detailFilter: DetailFilter? = null
     private val searchPages = CatalogPageCache<SourceId>(capacity = 8)
     private val knownWorks = object : LinkedHashMap<String, WorkSummary>(256, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WorkSummary>?): Boolean =
@@ -230,7 +239,7 @@ class MainViewModel internal constructor(
         val excluded = preferences.favorites + preferences.recent
         val localTags = ((favorites + referenceWorks).flatMap { it.facets } + preferences.tagClicks.map { it.tag })
             .filter { it.kind == FacetKind.TAG && it.queryValue.isNotBlank() }
-        val localResults = withContext(recommendationDispatcher) {
+        val localResults = withContext(computationDispatcher) {
             val local = WorkRecommendations(localTags, referenceWorks, excluded)
             val interests = local.interests(favorites, preferences.tagClicks, nowMs)
             if (interests.isEmpty()) return@withContext null
@@ -243,7 +252,7 @@ class MainViewModel internal constructor(
         val options = coroutineScope {
             SourceId.entries.map { source -> async { recommendationTagOptions(source) } }.awaitAll().flatten()
         } + localTags
-        val (recommendations, interests, queries) = withContext(recommendationDispatcher) {
+        val (recommendations, interests, queries) = withContext(computationDispatcher) {
             val ranking = WorkRecommendations(options, referenceWorks, excluded)
             val weights = ranking.interests(favorites, preferences.tagClicks, nowMs)
             Triple(ranking, weights, ranking.queryTags(weights))
@@ -253,7 +262,7 @@ class MainViewModel internal constructor(
             queries,
             showRestricted = preferences.showRestricted,
         )
-        val results = withContext(recommendationDispatcher) {
+        val results = withContext(computationDispatcher) {
             val visible = remote.filter { preferences.showRestricted || it.work.rating == ContentRating.GENERAL }
             recommendations.rank(interests, localCandidates + visible).take(RECOMMENDATION_LIMIT)
         }
@@ -283,15 +292,20 @@ class MainViewModel internal constructor(
 
     private fun selection(): CatalogSelection = state.value.catalogSelection
 
-    private fun catalogFor(source: SourceId): CatalogSelection = CatalogSelection(
-        source = source,
-        filters = catalogFiltersBySource[source] ?: BrowseFilters(),
-        releaseOrder = if (source == SourceId.ASMR_ONE) state.value.asmrOneReleaseOrder else null,
-    )
+    private fun catalogFor(source: SourceId): CatalogSelection {
+        val local = catalogFiltersBySource[source] ?: BrowseFilters()
+        val carried = detailFilter?.forSource(source)
+        return CatalogSelection(
+            source = source,
+            filters = if (carried == null) local else BrowseFilters(local.values + carried),
+            releaseOrder = if (source == SourceId.ASMR_ONE) state.value.asmrOneReleaseOrder else null,
+        )
+    }
 
     fun selectSource(source: SourceId) {
         if (source == state.value.source) return
-        switchCatalog(catalogFor(source))
+        val pending = detailFilter?.takeIf { it.forSource(source) == null }?.origin
+        switchCatalog(catalogFor(source).copy(pendingFacet = pending))
     }
 
     /** Restarts discovery at the first page in the selected order, keeping all filters. */
@@ -312,8 +326,12 @@ class MainViewModel internal constructor(
         closeFacetPicker()
         val key = next.key
         if (resetPage) catalogs.invalidate { it == key }
-        catalogFiltersBySource[next.source] = next.filters
+        // Keep the shared choice out of both sources' local filters.
+        val carried = detailFilter?.forSource(next.source)?.takeIf { it in next.filters.values }
+        if (next.pendingFacet == null && carried == null) detailFilter = null
+        catalogFiltersBySource[next.source] = carried?.let(next.filters::without) ?: next.filters
         mutableState.value = state.value.copy(source = next.source, category = next.category, filters = next.filters,
+            pendingFacet = next.pendingFacet,
             asmrOneReleaseOrder = if (next.source == SourceId.ASMR_ONE) next.releaseOrder else state.value.asmrOneReleaseOrder,
             catalog = catalogs.latest(key)?.withKnownSeries() ?: CatalogUi(), message = null)
         if (state.value.catalog.page == 0) loadCatalogPage(1)
@@ -341,22 +359,31 @@ class MainViewModel internal constructor(
         closeDetail()
         switchCatalog(next, resetPage = true)
     }
-    /** Browse a detail or player tag using the source that owns the displayed work. */
+    /** Carries the clicked detail facet across source changes. */
     internal fun selectDetailFacet(work: WorkSummary, value: FacetValue) {
-        val source = work.ref.source
-        if (value.source != source) return
+        if (value.source != work.ref.source) return
+        store.recordTagClick(value)
+        browseFacet(value, detailWork = work)
+    }
+
+    /** Player tags keep the usual source-local browsing behavior. */
+    internal fun selectPlayerFacet(work: WorkSummary, value: FacetValue) {
+        if (value.source != work.ref.source) return
         store.recordTagClick(value)
         browseFacet(value)
     }
 
     /** Applies a work's facet within the filters for its own source. */
-    internal fun browseFacet(value: FacetValue) {
+    internal fun browseFacet(value: FacetValue, detailWork: WorkSummary? = null) {
+        val next = catalogFor(value.source).withFacet(value)
+        detailFilter = detailWork?.let { DetailFilter(it, value) }
         closeDetail()
-        switchCatalog(catalogFor(value.source).withFacet(value), resetPage = true)
+        switchCatalog(next, resetPage = true)
     }
 
     /** Opens a followed archive independently of existing filters. */
     internal fun browseFollow(facet: FacetValue) {
+        detailFilter = null
         closeDetail()
         switchCatalog(catalogFor(facet.source).cleared().withFacet(facet), resetPage = true)
     }
@@ -429,8 +456,17 @@ class MainViewModel internal constructor(
         }
         val source = requestedSelection.source
         val requestToken = browseRequests.begin(key, revision(source))
-        val client = sourceFor(source)
         mutableState.value = state.value.copy(catalog = old.copy(request = CatalogUi.Request(page)))
+        if (requestedSelection.pendingFacet != null) {
+            // A cached match may start the page request immediately.
+            val lookup = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                resolveDetailFilter(requestedSelection, requestToken, reload = refresh || old.request?.error != null)
+            }
+            browseJob = lookup
+            lookup.start()
+            return
+        }
+        val client = sourceFor(source)
         browseJob = viewModelScope.launch {
             val locallyFiltered = (source == SourceId.ASMR_ONE &&
                 requestedSelection.filters.values.any { it.kind == FacetKind.SERIES }) ||
@@ -450,6 +486,51 @@ class MainViewModel internal constructor(
             }
             mutableState.value = state.value.copy(catalog = result.withKnownSeries())
         }
+    }
+
+    private suspend fun resolveDetailFilter(
+        target: CatalogSelection,
+        token: CatalogRequestGate.Token,
+        reload: Boolean,
+    ) {
+        val detail = checkNotNull(detailFilter)
+        val source = target.source
+        val match = try {
+            matchDetailFacet(source, detail, reload = reload)
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            val request = CatalogUi.Request(1, error.message ?: "无法读取音源筛选选项，请重试")
+            mutableState.value = state.value.copy(catalog = CatalogUi(request = request))
+            return
+        }
+        if (!browseRequests.accepts(token, selection().key, revision(source))) return
+        if (match == null) {
+            mutableState.value = state.value.copy(catalog = CatalogUi(page = 1))
+            return
+        }
+        detailFilter = detail.copy(match = match)
+        browseJob = null
+        switchCatalog(target.withFacet(match))
+    }
+
+    private suspend fun matchDetailFacet(source: SourceId, detail: DetailFilter, reload: Boolean): FacetValue? {
+        val kind = detail.origin.kind
+        val known = discovered(source, kind) + state.value.filters.values.filter { it.kind == kind }
+        if (source == SourceId.ASMR_ONE && kind == FacetKind.SERIES) {
+            // ASMR.one uses DLsite's series ID for this edition.
+            val work = detail.work
+            val ref = WorkRef(source, work.workNumber)
+            val edition = WorkSummary(ref, work.title, work.workNumber, rating = work.rating)
+            val series = sourceFor(source).lookupSeries(edition)
+            return FacetDiscovery.match(detail.origin, listOfNotNull(series) + known)
+        }
+        val key = source to kind
+        val cached = facetCache[key]?.takeUnless { reload }
+        val options = cached ?: withContext(computationDispatcher) { fetchFacetOptions(source, kind) }
+        val match = withContext(computationDispatcher) { FacetDiscovery.match(detail.origin, options + known) }
+        currentCoroutineContext().ensureActive()
+        facetCache[key] = options
+        return match
     }
 
     fun search(raw: String) {

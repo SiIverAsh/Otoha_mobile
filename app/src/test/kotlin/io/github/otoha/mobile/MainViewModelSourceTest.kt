@@ -2,6 +2,14 @@ package io.github.otoha.mobile
 
 import android.content.ComponentName
 import android.os.Looper
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.core.view.descendants
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
@@ -40,10 +48,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -462,6 +472,217 @@ class MainViewModelSourceTest {
     }
 
     @Test
+    @Config(qualifiers = "w412dp-h1200dp")
+    @LooperMode(LooperMode.Mode.PAUSED)
+    fun detailActorChipStaysOnDiscoveryWhileSwitchingSources() {
+        val app = checkNotNull(RuntimeEnvironment.getApplication() as? OtohaApplication)
+        shadowOf(app).declareComponentUnbindable(ComponentName(app, PlaybackService::class.java))
+        val actor = one.tag.copy(kind = FacetKind.ACTOR, name = "Alice")
+        val archiveUrl = "https://asmr18.fans/cv/alice/"
+        val archive = FacetValue(eighteen.source, FacetKind.ACTOR, archiveUrl, actor.name, archiveUrl)
+        one.loadDetail = { one.detail.copy(summary = one.work.copy(facets = listOf(actor))) }
+        eighteen.tagOptions = listOf(archive)
+        fetchMetadata = { null }
+        fetchReleaseDate = { null }
+        viewModel.open(one.work)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        try {
+            val activity = controller.get()
+            ComposeTestFrames(activity) { OtohaApp(viewModel) }.use { frames ->
+                frames.advance(24)
+                val content = activity.requireViewById<ViewGroup>(android.R.id.content)
+                val root = content.descendants.filterIsInstance<RootForTest>().single()
+                fun node(label: String) = root.semanticsOwner.getAllSemanticsNodes(
+                    mergingEnabled = true, skipDeactivatedNodes = true,
+                ).single { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == label } == true }
+                fun click(label: String) {
+                    assertTrue(checkNotNull(node(label).config[SemanticsActions.OnClick].action)())
+                    frames.advance(24)
+                }
+
+                click(actor.name)
+                node("声优：Alice")
+                click("ASMR18")
+                node("声优：Alice")
+                assertEquals(listOf(archive), eighteen.filteredRequests.single().values)
+                click("ASMR.one")
+                click("声优：Alice")
+                assertTrue(viewModel.state.value.filters.isEmpty)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun detailTagUsesTheOtherSitesArchiveAndRestoresEachPageOnReturn() {
+        val tag = one.tag.copy(name = "掏耳", queryValue = "Ear cleaning", japaneseTagName = "耳かき")
+        val url = "https://asmr18.fans/genre/ear-cleaning/"
+        val archive = FacetValue(eighteen.source, FacetKind.TAG, url, "耳かき", url)
+        eighteen.tagOptions = listOf(archive)
+        val actor = eighteen.tag.copy(kind = FacetKind.ACTOR, name = "Actor")
+        viewModel.selectSource(eighteen.source)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.ACTOR)
+        viewModel.selectFacet(actor)
+        viewModel.selectDetailFacet(one.work, tag)
+        viewModel.loadCatalogPage(viewModel.state.value.catalogSelection.key, 2)
+
+        viewModel.selectSource(eighteen.source)
+
+        val combined = BrowseFilters(listOf(actor, archive))
+        assertEquals(combined, viewModel.state.value.filters)
+        assertEquals(combined, eighteen.filteredRequests.last())
+        viewModel.loadCatalogPage(viewModel.state.value.catalogSelection.key, 2)
+        assertEquals(combined, eighteen.filteredRequests.last())
+        val requests = eighteen.pagesRequested.toList()
+        viewModel.selectSource(one.source)
+        assertEquals(2, viewModel.state.value.catalog.page)
+        assertEquals(listOf(tag), viewModel.state.value.filters.values)
+        viewModel.selectSource(eighteen.source)
+        assertEquals(2, viewModel.state.value.catalog.page)
+        assertEquals(requests, eighteen.pagesRequested)
+        assertEquals(listOf(tag), viewModel.store.data.value.recentTagClicks.map { it.tag })
+    }
+
+    @Test
+    fun removingTheCarriedActorStopsCrossSourceFiltering() {
+        val actor = eighteen.tag.copy(kind = FacetKind.ACTOR, id = "archive", name = "Alice")
+        val other = one.tag.copy(kind = FacetKind.ACTOR, id = "va-id", name = "Alice")
+        one.tagOptions = listOf(other)
+        viewModel.selectDetailFacet(eighteen.work, actor)
+        viewModel.selectSource(one.source)
+        assertEquals(listOf(other), viewModel.state.value.filters.values)
+        viewModel.removeFacet(other)
+        viewModel.selectSource(eighteen.source)
+        assertTrue(viewModel.state.value.filters.isEmpty)
+    }
+
+    @Test
+    fun anotherDetailFacetKeepsThePreviousKindLocalAndOnlyCarriesTheLatestClick() {
+        val actor = one.tag.copy(kind = FacetKind.ACTOR, name = "Alice")
+        val circle = one.tag.copy(kind = FacetKind.CIRCLE, name = "Night")
+        val archive = circle.copy(source = eighteen.source, id = "archive")
+        eighteen.tagOptions = listOf(archive)
+        viewModel.selectDetailFacet(one.work, actor)
+        viewModel.selectDetailFacet(one.work, circle)
+        assertEquals(listOf(actor, circle), viewModel.state.value.filters.values)
+        viewModel.selectSource(eighteen.source)
+        assertEquals(listOf(archive), viewModel.state.value.filters.values)
+        viewModel.selectSource(one.source)
+        assertEquals(listOf(actor, circle), viewModel.state.value.filters.values)
+    }
+
+    @Test
+    fun unmatchedFacetDoesNotEraseTheManualSelectionOnTheOtherSource() {
+        val localActor = eighteen.tag.copy(kind = FacetKind.ACTOR)
+        viewModel.selectSource(eighteen.source)
+        viewModel.openFacetPicker(eighteen.source, FacetKind.ACTOR)
+        viewModel.selectFacet(localActor)
+        val actor = one.tag.copy(kind = FacetKind.ACTOR, name = "Missing")
+        viewModel.selectDetailFacet(one.work, actor)
+        viewModel.selectSource(eighteen.source)
+        assertEquals(listOf(actor), viewModel.state.value.catalogSelection.visibleFacets)
+        viewModel.selectSource(one.source)
+        viewModel.removeFacet(actor)
+        viewModel.selectSource(eighteen.source)
+        assertEquals(listOf(localActor), viewModel.state.value.filters.values)
+    }
+
+    @Test
+    fun unmatchedDetailFacetRemainsVisibleAndRefreshCanFindANewArchive() {
+        val circle = one.tag.copy(kind = FacetKind.CIRCLE, name = "Night studio")
+        val url = "https://asmr18.fans/circle/night/"
+        val archive = FacetValue(eighteen.source, FacetKind.CIRCLE, url, circle.name, url)
+        viewModel.selectDetailFacet(one.work, circle)
+        viewModel.selectSource(eighteen.source)
+
+        val unmatched = viewModel.state.value
+        assertEquals(eighteen.source, unmatched.source)
+        assertEquals(listOf(circle), unmatched.catalogSelection.visibleFacets)
+        assertTrue(unmatched.filters.isEmpty)
+        assertTrue(unmatched.catalog.works.isEmpty())
+        assertTrue(eighteen.pagesRequested.isEmpty())
+
+        eighteen.tagOptions = listOf(archive)
+        viewModel.loadCatalogPage(unmatched.catalogSelection.key, 1)
+        assertNull(viewModel.state.value.pendingFacet)
+        assertEquals(listOf(archive), eighteen.filteredRequests.single().values)
+    }
+
+    @Test
+    fun cancelledLookupCannotReplaceTheOriginalCatalogOrPoisonTheNextLookup() {
+        var pending: Continuation<List<FacetValue>>? = null
+        eighteen.loadOptions = { suspendCoroutine { pending = it } }
+        viewModel.selectDetailFacet(one.work, one.tag)
+        val original = viewModel.state.value.catalog
+        viewModel.selectSource(eighteen.source)
+        assertTrue(viewModel.state.value.catalog.loading)
+        assertEquals(listOf(one.tag), viewModel.state.value.catalogSelection.visibleFacets)
+
+        viewModel.selectSource(one.source)
+        checkNotNull(pending).resume(listOf(eighteen.tag.copy(id = "stale")))
+
+        assertEquals(original, viewModel.state.value.catalog)
+        assertEquals(one.source, viewModel.state.value.source)
+        assertTrue(eighteen.pagesRequested.isEmpty())
+        eighteen.loadOptions = { listOf(eighteen.tag) }
+        viewModel.selectSource(eighteen.source)
+        assertEquals(listOf(eighteen.tag), eighteen.filteredRequests.single().values)
+    }
+
+    @Test
+    fun failedLookupCanBeRetriedAndClearingWhilePendingEndsTheDetailFilter() {
+        eighteen.loadOptions = { throw IOException("offline") }
+        viewModel.selectDetailFacet(one.work, one.tag)
+        viewModel.selectSource(eighteen.source)
+        val failed = viewModel.state.value
+        assertEquals("offline", failed.catalog.request?.error)
+        assertEquals(one.tag, failed.pendingFacet)
+        assertTrue(eighteen.pagesRequested.isEmpty())
+
+        var pending: Continuation<List<FacetValue>>? = null
+        eighteen.loadOptions = { suspendCoroutine { pending = it } }
+        viewModel.loadCatalogPage(failed.catalogSelection.key, 1)
+        assertTrue(viewModel.state.value.catalog.loading)
+        viewModel.clearFacets()
+        checkNotNull(pending).resume(listOf(eighteen.tag))
+        assertTrue(viewModel.state.value.catalogSelection.visibleFacets.isEmpty())
+        assertTrue(eighteen.filteredRequests.isEmpty())
+        viewModel.selectSource(one.source)
+        assertTrue(viewModel.state.value.filters.isEmpty)
+    }
+
+    @Test
+    fun seriesUsesTheSameEditionToResolveTheDlsiteIdOnAsmrOne() {
+        val archive = eighteen.tag.copy(kind = FacetKind.SERIES, name = "夜航")
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI123", archive.name, "home")
+        one.seriesFor = { edition ->
+            assertEquals(one.source, edition.ref.source)
+            assertEquals(eighteen.work.workNumber, edition.workNumber)
+            assertNull(edition.series)
+            series
+        }
+        viewModel.selectDetailFacet(eighteen.work.copy(facets = listOf(archive)), archive)
+        viewModel.selectSource(one.source)
+
+        assertEquals(listOf(series), one.filteredRequests.single().values)
+        assertEquals(series, viewModel.state.value.filters.values.single())
+    }
+
+    @Test
+    fun playerAndFollowEntriesDoNotCarryTheirFiltersAcrossSources() {
+        viewModel.selectPlayerFacet(one.work, one.tag)
+        viewModel.selectSource(eighteen.source)
+        assertTrue(viewModel.state.value.filters.isEmpty)
+        val actor = eighteen.tag.copy(kind = FacetKind.ACTOR)
+        viewModel.browseFollow(actor)
+        viewModel.selectSource(one.source)
+        assertEquals(listOf(one.tag), viewModel.state.value.filters.values)
+        viewModel.selectSource(eighteen.source)
+        assertEquals(listOf(actor), viewModel.state.value.filters.values)
+    }
+
+    @Test
     fun thePreviousCatalogsNextPageCannotLoadOnTheNewSource() {
         val oneKey = CatalogSelection(SourceId.ASMR_ONE).key
         val eighteenKey = CatalogSelection(SourceId.ASMR18).key
@@ -865,6 +1086,7 @@ class MainViewModelSourceTest {
         val detail = WorkDetail(work, listOf(AudioTrack("audio", "Track", audioUrl)))
         val tag = FacetValue(source, FacetKind.TAG, "1", "Tag")
         var tagOptions = listOf(tag)
+        var loadOptions: suspend (FacetKind) -> List<FacetValue> = { kind -> tagOptions.map { it.copy(kind = kind) } }
         var taggedPages = mapOf(1 to listOf(work), 2 to listOf(work))
         var partialPages = emptyMap<Int, CatalogPage>()
         var retryMembers: suspend (CatalogPage, BrowseFilters) -> CatalogPage =
@@ -905,7 +1127,7 @@ class MainViewModelSourceTest {
             return browse(page, order = order)
         }
 
-        override suspend fun facetOptions(kind: FacetKind): List<FacetValue> = tagOptions.map { it.copy(kind = kind) }
+        override suspend fun facetOptions(kind: FacetKind): List<FacetValue> = loadOptions(kind)
 
         override suspend fun detail(ref: WorkRef): WorkDetail {
             detailRequests += ref
