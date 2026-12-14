@@ -70,7 +70,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.HorizontalDivider
@@ -120,7 +119,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -1112,47 +1110,16 @@ private fun SearchScreen(
     onReleaseOrder: (ReleaseOrder?) -> Unit,
 ) {
     val order = search.releaseOrder.takeIf { source == SourceId.ASMR_ONE }
-    val focus = LocalFocusManager.current
-    val submit = {
-        if (draft.isNotBlank()) {
-            focus.clearFocus()
-            onSearch(draft)
-        }
-    }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(value = draft, onValueChange = onDraft, modifier = Modifier.weight(1f),
-                    singleLine = true, label = { Text("作品关键词") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { submit() }))
-                OtohaButton(onClick = submit, label = "搜索", enabled = draft.isNotBlank())
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SourceId.entries.forEach { option ->
-                    val status = search.pages[option]?.searchStatus(restricted)
-                    val press = rememberButtonPress()
-                    FilterChip(
-                        selected = source == option,
-                        onClick = { onSource(option) },
-                        modifier = Modifier.weight(1f).then(press.modifier),
-                        interactionSource = press.interactionSource,
-                        label = {
-                            Column(Modifier.padding(vertical = 4.dp)) {
-                                ButtonLabel(option.displayName(), maxLines = 1)
-                                status?.let {
-                                    Text(it, Modifier.clipToBounds(), style = MaterialTheme.typography.labelSmall, maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        },
-                    )
-                }
-            }
+            SearchQueryField(draft, onDraft, onSearch)
+            SearchSourceSelector(search, restricted, source, onSource)
             if (search.keyword.isNotEmpty()) {
                 WorkListHeading(
                     title = "“${search.keyword}”的搜索结果", order = order,
                     onReleaseOrder = onReleaseOrder.takeIf { source == SourceId.ASMR_ONE },
+                    // Keep the results level when the sort button disappears.
+                    modifier = Modifier.heightIn(min = 48.dp),
                     style = MaterialTheme.typography.titleSmall,
                 )
             }
