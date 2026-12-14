@@ -571,7 +571,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                     onOpen = vm::open,
                                     order = favoriteOrder,
                                     onReleaseOrder = { favoriteOrder = it },
-                                    pageSize = AsmrOneClient.CATALOG_PAGE_SIZE,
                                     topBar = {
                                         LibrarySectionHeader(
                                             selected = LibrarySection.FAVORITES,
@@ -1740,23 +1739,22 @@ private fun rememberLocalDate(): LocalDate {
     return date
 }
 
-/** Sorts the full library before splitting it into pages. */
+/** Sorts and paginates favorites and recent works independently. */
 @Composable
 internal fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
     gridState: LazyGridState, onOpen: (WorkSummary) -> Unit,
     order: ReleaseOrder?, onReleaseOrder: (ReleaseOrder?) -> Unit,
-    pageSize: Int? = null,
     topBar: (@Composable () -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null) {
     val orderedWorks = remember(works, order) { works.sortedByReleaseDate(order) }
     var requestedPage by rememberSaveable(order) { mutableIntStateOf(1) }
-    val catalog = pageSize?.let { orderedWorks.localPage(requestedPage, it) }
+    val catalog = orderedWorks.localPage(requestedPage, AsmrOneClient.CATALOG_PAGE_SIZE)
     val onPage: (Int) -> Unit = { page ->
         requestedPage = page
         gridState.requestScrollToItem(0)
     }
-    val currentPage = catalog?.page?.coerceAtLeast(1)
-    if (currentPage != null && currentPage != requestedPage) {
+    val currentPage = catalog.page.coerceAtLeast(1)
+    if (currentPage != requestedPage) {
         LaunchedEffect(currentPage) { onPage(currentPage) }
     }
     Column(Modifier.fillMaxSize()) {
@@ -1769,10 +1767,10 @@ internal fun LocalWorks(title: String, works: List<WorkSummary>, empty: String,
             if (leading != null) fullWidthItem {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { leading() }
             }
-            individualWorkItems(catalog?.works ?: orderedWorks, onOpen)
+            individualWorkItems(catalog.works, onOpen)
             if (works.isEmpty()) fullWidthItem { EmptyState(empty) }
         }
-        if (catalog != null && catalog.page > 0) {
+        if (catalog.page > 0) {
             WorkPageControls(catalog, gridState, onPage)
         }
     }
