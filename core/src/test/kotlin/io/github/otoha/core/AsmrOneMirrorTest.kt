@@ -1,11 +1,13 @@
 package io.github.otoha.core
 
+import java.net.SocketTimeoutException
 import java.net.URI
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AsmrOneMirrorTest {
@@ -62,6 +64,7 @@ class AsmrOneMirrorTest {
 
         val error = assertThrows(SourceException::class.java) { runBlocking { client.browse(1) } }
         assertEquals("ASMR.one 请求超时，请重试", error.message)
+        assertTrue(error.cause is SocketTimeoutException)
         assertEquals(listOf("first.test", "second.test"), hosts)
     }
 

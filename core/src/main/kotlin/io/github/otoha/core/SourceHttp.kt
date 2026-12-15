@@ -261,29 +261,31 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
         return withContext(Dispatchers.Default) { parseDlsiteSeriesPage(html, page) }
     }
 
-    /** Reads the latest released works credited to a followed DLsite maker or performer. */
-    suspend fun getDlsiteFollowWorks(facet: FacetValue): List<DlsiteFollowWork> {
-        val profileWorks = dlsiteMakerId(facet)?.let { getDlsiteCircleProfileWorks(facet, it) }
-        val works = profileWorks ?: dlsiteFollowUrls(facet).flatMap { url ->
+    /**
+     * Reads releases for [facet] on [storefront], newest first.
+     * @throws IOException if the page cannot be read or parsed.
+     */
+    suspend fun getDlsiteFollowWorks(
+        facet: FacetValue,
+        storefront: DlsiteStorefront,
+    ): List<DlsiteFollowWork> {
+        val profileWorks = dlsiteMakerId(facet)?.let { makerId ->
+            getDlsiteCircleProfileWorks(facet, dlsiteCircleProfileUrl(makerId, storefront))
+        }
+        val works = profileWorks ?: run {
+            val url = dlsiteFollowUrl(facet, storefront)
             val html = fetchDlsitePage(url)
             withContext(Dispatchers.Default) { parseDlsiteFollowWorks(html, url, facet) }
         }
-        return works.sortedByDescending { it.releaseDate }.distinctBy { it.workNumber }
+        return works.sortedByDescending { it.releaseDate }
     }
 
     private suspend fun getDlsiteCircleProfileWorks(
         facet: FacetValue,
-        makerId: String,
+        url: HttpUrl,
     ): List<DlsiteFollowWork>? {
-        val collected = mutableListOf<DlsiteFollowWork>()
-        for (url in dlsiteCircleProfileUrls(makerId)) {
-            val html = readPublishedPage { fetchDlsitePage(url) } ?: return null
-            val pageWorks = withContext(Dispatchers.Default) {
-                parseDlsiteCircleProfileWorks(html, url, facet)
-            } ?: return null
-            collected += pageWorks
-        }
-        return collected
+        val html = readPublishedPage { fetchDlsitePage(url) } ?: return null
+        return withContext(Dispatchers.Default) { parseDlsiteCircleProfileWorks(html, url, facet) }
     }
 
     private suspend fun fetchDlsitePage(url: HttpUrl): String {

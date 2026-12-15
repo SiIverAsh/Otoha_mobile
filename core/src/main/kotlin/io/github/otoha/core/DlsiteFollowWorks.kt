@@ -8,6 +8,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
+/** A DLsite section checked independently for new releases. */
+@Serializable
+enum class DlsiteStorefront(val path: String) {
+    MANIAX("maniax"),
+    GIRLS("girls"),
+    BL("bl"),
+}
+
 /** A released voice or ASMR work found in the official DLsite catalog. */
 @Serializable
 data class DlsiteFollowWork(
@@ -21,7 +29,7 @@ data class DlsiteFollowWork(
 private const val MAX_FIVE_DIGIT_MAKER_ID = 99_999L
 private const val MIN_EIGHT_DIGIT_MAKER_ID = 1_000_000L
 private const val MAX_EIGHT_DIGIT_MAKER_ID = 99_999_999L
-private val followStorefronts = listOf("maniax", "girls", "bl")
+private val followStorefronts = DlsiteStorefront.entries.map { it.path }
 private val adultFollowStorefronts = setOf("maniax", "girls", "bl")
 private val japaneseDate = Regex("""販売日:\s*([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日""")
 
@@ -35,16 +43,17 @@ internal fun dlsiteMakerId(facet: FacetValue): String? {
     }
 }
 
-internal fun dlsiteCircleProfileUrls(makerId: String): List<HttpUrl> = followStorefronts.map { storefront ->
+internal fun dlsiteCircleProfileUrl(makerId: String, storefront: DlsiteStorefront): HttpUrl {
     val url = "https://www.dlsite.com".toHttpUrl().newBuilder()
-        .addPathSegments("$storefront/circle/profile/=/order/release_d/work_type/SOU/ana_flg/off/show_type/1/per_page/50")
+        .addPathSegment(storefront.path)
+        .addPathSegments("circle/profile/=/order/release_d/work_type/SOU/ana_flg/off/show_type/1/per_page/50")
     dlsiteEditionLanguages.forEachIndexed { index, language ->
         url.addEncodedPathSegment("options%5B$index%5D").addPathSegment(language)
     }
-    url.addPathSegments("maker_id/$makerId.html").build()
+    return url.addPathSegments("maker_id/$makerId.html").build()
 }
 
-internal fun dlsiteFollowUrls(facet: FacetValue): List<HttpUrl> {
+internal fun dlsiteFollowUrl(facet: FacetValue, storefront: DlsiteStorefront): HttpUrl {
     val searchField = when (facet.kind) {
         FacetKind.ACTOR -> "keyword_creater"
         FacetKind.CIRCLE -> "keyword"
@@ -54,16 +63,15 @@ internal fun dlsiteFollowUrls(facet: FacetValue): List<HttpUrl> {
     require(name.isNotEmpty()) { "DLsite 关注名称不能为空" }
     // DLsite rejects %20 in fsr keyword path segments with HTTP 403; use + for spaces.
     val encodedKeyword = URLEncoder.encode("\"$name\"", "UTF-8")
-    return followStorefronts.map { storefront ->
-        val url = "https://www.dlsite.com".toHttpUrl().newBuilder()
-            .addPathSegments("$storefront/fsr/=/$searchField")
-            .addEncodedPathSegment(encodedKeyword)
-            .addPathSegments("work_type/SOU/order/release_d/ana_flg/off/show_type/1/per_page/50")
-        dlsiteEditionLanguages.forEachIndexed { index, language ->
-            url.addEncodedPathSegment("options%5B$index%5D").addPathSegment(language)
-        }
-        url.build()
+    val url = "https://www.dlsite.com".toHttpUrl().newBuilder()
+        .addPathSegment(storefront.path)
+        .addPathSegments("fsr/=/$searchField")
+        .addEncodedPathSegment(encodedKeyword)
+        .addPathSegments("work_type/SOU/order/release_d/ana_flg/off/show_type/1/per_page/50")
+    dlsiteEditionLanguages.forEachIndexed { index, language ->
+        url.addEncodedPathSegment("options%5B$index%5D").addPathSegment(language)
     }
+    return url.build()
 }
 
 /**

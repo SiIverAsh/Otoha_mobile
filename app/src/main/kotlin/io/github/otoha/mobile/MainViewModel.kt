@@ -183,7 +183,7 @@ class MainViewModel internal constructor(
     private val followChecker = FollowUpdateChecker(
         store = store,
         loadSource = { facet, page -> sourceFor(facet.source).followedWorks(facet, page) },
-        loadDlsite = { facet -> app.http.getDlsiteFollowWorks(facet) },
+        loadDlsite = { facet, storefront -> app.http.getDlsiteFollowWorks(facet, storefront) },
         ioDispatcher = Dispatchers.IO,
     )
     internal val followCheck = followChecker.state

@@ -194,7 +194,7 @@ class AsmrOneClient internal constructor(
                 // Keep the original network cause across the timeout coroutine boundary.
                 Result.failure(error)
             }
-        } ?: throw SourceException("ASMR.one 请求超时，请重试")
+        } ?: throw SourceException("ASMR.one 请求超时，请重试").apply { initCause(SocketTimeoutException()) }
         return outcome.getOrThrow()
     }
 

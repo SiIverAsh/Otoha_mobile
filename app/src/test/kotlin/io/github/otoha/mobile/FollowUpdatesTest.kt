@@ -4,13 +4,16 @@ import android.content.ContextWrapper
 import io.github.otoha.core.CatalogPage
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.DlsiteFollowWork
+import io.github.otoha.core.DlsiteStorefront
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.SourceException
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
 import java.io.File
 import java.io.IOException
+import java.net.SocketTimeoutException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -32,6 +35,25 @@ class FollowUpdatesTest {
     private val circle = FacetValue(SourceId.ASMR_ONE, FacetKind.CIRCLE, "1", "Circle")
     private val actor = FacetValue(SourceId.ASMR_ONE, FacetKind.ACTOR, "2", "Actor")
 
+    @Test fun `a temporary timeout retries only the failed archive page`() = runBlocking {
+        val store = openStore()
+        store.setFollowed(circle, true)
+        val pages = mutableListOf<Int>()
+        val checker = FollowUpdateChecker(
+            store = store,
+            loadSource = { _, page ->
+                pages += page
+                if (page == 2 && pages.size == 2) throw SocketTimeoutException()
+                CatalogPage(if (page == 1) emptyList() else listOf(sourceWork("old")), page, hasMore = page == 1)
+            },
+            loadDlsite = { _, _ -> emptyList() },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        checker.check(force = true)
+        assertEquals(listOf(1, 2, 2), pages)
+        assertEquals(0, checker.state.value.failedCount)
+    }
+
     @Test fun `successful feed advances while the other retries and baselines independently`() = runBlocking {
         File(temporary.root, "personal-data.json").writeText("""{"showRestricted":true}""")
         val store = openStore()
@@ -42,7 +64,7 @@ class FollowUpdatesTest {
         val checker = FollowUpdateChecker(
             store = store,
             loadSource = { _, page -> CatalogPage(sourceWorks, page, hasMore = false) },
-            loadDlsite = { dlsiteWorks ?: throw IOException("offline") },
+            loadDlsite = { _, _ -> dlsiteWorks ?: throw IOException("offline") },
             ioDispatcher = Dispatchers.Unconfined,
         )
 
@@ -67,7 +89,7 @@ class FollowUpdatesTest {
         val reopenedChecker = FollowUpdateChecker(
             store = restored,
             loadSource = { _, page -> CatalogPage(sourceWorks, page, hasMore = false) },
-            loadDlsite = {
+            loadDlsite = { _, _ ->
                 listOf(
                     dlsiteWork("RJ98765432", "2026-12-10"),
                     dlsiteWork("RJ55555555", "2026-12-09"),
@@ -93,7 +115,7 @@ class FollowUpdatesTest {
                 val works = archive.drop((page - 1) * 2).take(2).map(::sourceWork)
                 CatalogPage(works, page, hasMore = archive.size > page * 2)
             },
-            loadDlsite = { emptyList() },
+            loadDlsite = { _, _ -> emptyList() },
             ioDispatcher = Dispatchers.Unconfined,
         )
         checker.check(force = true)
@@ -105,6 +127,57 @@ class FollowUpdatesTest {
 
         assertEquals(listOf(1, 2), pages)
         assertEquals(listOf("new-a", "new-b"), store.data.value.followUpdates.map { it.title })
+    }
+
+    @Test fun `a failed storefront keeps its legacy progress and catches up without duplicate alerts`() = runBlocking {
+        File(temporary.root, "personal-data.json").writeText(
+            """
+            {"follows":[{
+              "id":"old","facet":{"source":"ASMR_ONE","kind":"CIRCLE","id":"1","name":"Circle"},
+              "checkpoints":{"DLSITE":{
+                "checkedAtMs":0,"windowKeys":["DLSITE:RJ100000"],"seenKeys":["DLSITE:RJ100000"],
+                "latestReleaseDate":"2026-12-01"
+              }}
+            }]}
+            """.trimIndent(),
+        )
+        val shared = dlsiteWork("RJ100001", "2026-12-08")
+        val store = openStore()
+        val checker = FollowUpdateChecker(
+            store = store,
+            loadSource = { _, page -> CatalogPage(emptyList(), page, hasMore = false) },
+            loadDlsite = { _, storefront ->
+                when (storefront) {
+                    DlsiteStorefront.MANIAX -> listOf(shared, dlsiteWork("RJ100000", "2026-12-01"))
+                    DlsiteStorefront.GIRLS -> throw SourceException("unreadable")
+                    DlsiteStorefront.BL -> listOf(dlsiteWork("RJ100002", "2026-12-09"), shared)
+                }
+            },
+            ioDispatcher = Dispatchers.Unconfined,
+            now = { FOLLOW_CHECK_INTERVAL_MS },
+        )
+        checker.check(force = false)
+        assertEquals(1, checker.state.value.failedCount)
+        val updates = store.data.value.followUpdates
+        assertEquals(listOf("RJ100002", "RJ100001"), updates.map { it.title })
+        store.acknowledgeFollowUpdates(updates)
+
+        val restored = openStore()
+        val requested = mutableListOf<DlsiteStorefront>()
+        val retry = FollowUpdateChecker(
+            store = restored,
+            loadSource = { _, _ -> error("Archive already checked") },
+            loadDlsite = { _, storefront ->
+                requested += storefront
+                listOf(shared, dlsiteWork("RJ100003", "2026-12-03"))
+            },
+            ioDispatcher = Dispatchers.Unconfined,
+            now = { FOLLOW_CHECK_INTERVAL_MS + 1 },
+        )
+        retry.check(force = false)
+        assertEquals(listOf(DlsiteStorefront.GIRLS), requested)
+        assertEquals("RJ100003", restored.data.value.followUpdates.single().title)
+        assertEquals(0, retry.state.value.failedCount)
     }
 
     @Test fun `acknowledging a displayed notice retains matches added while it was open`() {

@@ -16,14 +16,15 @@ class DlsiteFollowWorksTest {
 
     @Test fun usesTheSearchFieldForTheFollowedCreditAndOrdersByRelease() {
         val namedCircle = circle.copy(name = "雨音 / 音声")
-        val urls = dlsiteFollowUrls(namedCircle)
+        val urls = DlsiteStorefront.entries.map { dlsiteFollowUrl(namedCircle, it) }
         assertEquals(listOf("maniax", "girls", "bl"), urls.map { it.pathSegments.first() })
         assertEquals(
             listOf("maniax", "fsr", "=", "keyword", "%22%E9%9B%A8%E9%9F%B3+%2F+%E9%9F%B3%E5%A3%B0%22", "work_type", "SOU", "order", "release_d"),
             urls.first().encodedPathSegments.take(9),
         )
         assertFalse(urls.first().toString().contains("%20"))
-        assertEquals(listOf("keyword_creater", "\"雨音\""), dlsiteFollowUrls(actor).first().pathSegments.subList(3, 5))
+        val actorUrl = dlsiteFollowUrl(actor, DlsiteStorefront.MANIAX)
+        assertEquals(listOf("keyword_creater", "\"雨音\""), actorUrl.pathSegments.subList(3, 5))
     }
 
     @Test fun independentlyChecksTheMakerAndCastAndSkipsAnnouncements() {
@@ -33,7 +34,7 @@ class DlsiteFollowWorksTest {
                 row("RJ123459", maker = "雨音アーカイブ", voice = "雨音アーカイブ") +
                 row("RJ123458", maker = "雨音", voice = "雨音", expected = true),
         )
-        val url = dlsiteFollowUrls(circle).first()
+        val url = dlsiteFollowUrl(circle, DlsiteStorefront.MANIAX)
         val circleWorks = parseDlsiteFollowWorks(html, url, circle)
         val actorWorks = parseDlsiteFollowWorks(html, url, actor)
 
@@ -43,30 +44,29 @@ class DlsiteFollowWorksTest {
     }
 
     @Test fun distinguishesARecognizedEmptySearchFromAnUnreadableResponse() {
-        val url = dlsiteFollowUrls(circle).first()
+        val url = dlsiteFollowUrl(circle, DlsiteStorefront.MANIAX)
         val noMatches = """<div id="search_result_list" class="loading_display_open"><div class="work_not_found"></div></div>"""
         assertEquals(emptyList(), parseDlsiteFollowWorks(noMatches, url, circle))
         assertFailsWith<SourceException> { parseDlsiteFollowWorks("<div>Unavailable</div>", url, circle) }
     }
 
-    @Test fun mergesStorefrontsInLatestReleaseOrder() = runBlocking {
+    @Test fun readsOnlyTheRequestedStorefrontAndOrdersUniqueWorksByRelease() = runBlocking {
+        val requested = mutableListOf<String>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             assertEquals("www.dlsite.com", request.url.host)
             assertEquals("locale=ja-jp; adultchecked=1", request.header("Cookie"))
             val storefront = request.url.pathSegments.first()
-            val rows = when (storefront) {
-                "maniax" -> row("RJ123456") + row("RJ123457", day = 2)
-                "girls" -> row("RJ123457", day = 2, storefront = storefront) +
-                    row("RJ123458", day = 3, storefront = storefront)
-                "bl" -> row("RJ123460", day = 4, storefront = storefront)
-                else -> error("Unexpected storefront $storefront")
-            }
+            requested += storefront
+            val rows = row("RJ123456", storefront = storefront) +
+                row("RJ123460", day = 4, storefront = storefront) +
+                row("RJ123456", storefront = storefront)
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
                 .message("OK").body(results(rows).toResponseBody()).build()
         }.build()
-        val works = SourceHttp(client).getDlsiteFollowWorks(circle)
-        assertEquals(listOf("RJ123460", "RJ123458", "RJ123457", "RJ123456"), works.map { it.workNumber })
+        val works = SourceHttp(client).getDlsiteFollowWorks(circle, DlsiteStorefront.BL)
+        assertEquals(listOf("bl"), requested)
+        assertEquals(listOf("RJ123460", "RJ123456"), works.map { it.workNumber })
         assertEquals("https://www.dlsite.com/bl/work/=/product_id/RJ123460.html", works.first().url)
         assertEquals(ContentRating.R18, works.first().rating)
     }
@@ -82,31 +82,28 @@ class DlsiteFollowWorksTest {
             val segments = request.url.pathSegments
             assertEquals("circle", segments[1])
             assertEquals("RG63018.html", segments.last())
-            val body = when (segments.first()) {
-                "maniax" -> profile("Alma", row("RJ01448507", maker = "Alma", day = 6))
-                "girls", "bl" -> """<div class="prof_maker_name">Alma</div>"""
-                else -> error("Unexpected storefront ${segments.first()}")
-            }
+            val body = profile("Alma", row("RJ01448507", maker = "Alma", day = 6))
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
                 .message("OK").body(body.toResponseBody()).build()
         }.build()
-        val profileWorks = SourceHttp(verifiedClient).getDlsiteFollowWorks(alma)
+        val profileWorks = SourceHttp(verifiedClient).getDlsiteFollowWorks(alma, DlsiteStorefront.MANIAX)
         assertEquals(listOf("RJ01448507"), profileWorks.map { it.workNumber })
 
+        val requests = mutableListOf<List<String>>()
         val fallbackClient = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val segments = request.url.pathSegments
+            requests += segments.take(2)
             val body = if (segments[1] == "circle") {
                 """<div class="prof_maker_name">Different Circle</div>"""
-            } else if (segments.first() == "maniax") {
-                results(row("RJ01167735", maker = "Do", day = 5))
             } else {
-                """<div id="search_result_list" class="loading_display_open"><div class="work_not_found"></div></div>"""
+                results(row("RJ01167735", maker = "Do", day = 5, storefront = "girls"))
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
                 .message("OK").body(body.toResponseBody()).build()
         }.build()
-        val fallbackWorks = SourceHttp(fallbackClient).getDlsiteFollowWorks(renamed)
+        val fallbackWorks = SourceHttp(fallbackClient).getDlsiteFollowWorks(renamed, DlsiteStorefront.GIRLS)
+        assertEquals(listOf(listOf("girls", "circle"), listOf("girls", "fsr")), requests)
         assertEquals(listOf("RJ01167735"), fallbackWorks.map { it.workNumber })
     }
 
