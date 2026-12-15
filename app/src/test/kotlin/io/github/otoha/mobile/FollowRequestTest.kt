@@ -1,14 +1,27 @@
 package io.github.otoha.mobile
 
+import io.github.otoha.core.AsmrOneParser
 import io.github.otoha.core.SourceException
 import java.io.IOException
+import java.net.SocketTimeoutException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FollowRequestTest {
+    @Test fun `mirror failures identify the underlying cause without echoing private messages`() {
+        val challenge = SourceException("private URL", 503, challenge = true)
+        assertEquals("访问验证（HTTP 503）", IOException(challenge).followFailureReason())
+        assertEquals("请求超时", IOException(SocketTimeoutException("private host")).followFailureReason())
+
+        val malformed = assertThrows(SourceException::class.java) { AsmrOneParser.catalog("{}", 1) }
+        val reason = IOException(malformed).followFailureReason()
+        assertTrue(reason.startsWith("音源数据异常（AsmrOneParser.kt:"))
+    }
+
     @Test fun `wrapped rate limits respect Retry-After and stop after two retries`() {
         val waits = mutableListOf<Long>()
         var attempts = 0

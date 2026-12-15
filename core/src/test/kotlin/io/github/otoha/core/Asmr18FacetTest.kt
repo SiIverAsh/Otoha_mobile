@@ -1,5 +1,6 @@
 package io.github.otoha.core
 
+import java.net.SocketTimeoutException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -220,6 +221,50 @@ class Asmr18FacetTest {
         assertTrue(result.hasMore)
         assertEquals(setOf("${seriesUrl}page/2/", "https://asmr18.fans/allages/rj01752865/",
             "https://asmr18.fans/boys/rj123456/"), requests.toSet())
+    }
+
+    @Test fun combinedFilterKeepsMatchesWhenOneDetailTimesOut() = runBlocking {
+        val selectedTag = tag("asmr")
+        val filters = BrowseFilters(listOf(actor, selectedTag))
+        val requests = mutableListOf<String>()
+        val firstUrl = "https://asmr18.fans/allages/rj01752865/"
+        val client = Asmr18Client(request = { url, _ ->
+            requests += url
+            when {
+                url == "${actorUrl}page/2/" -> archive
+                url == firstUrl && requests.count { it == firstUrl } == 1 -> throw SocketTimeoutException()
+                url.endsWith("/rj654321/") -> "<h1>Other</h1><div id='post-tag'></div>"
+                else -> "<h1>Match</h1><div id='post-tag'><a href='${selectedTag.queryValue}'>ASMR</a></div>"
+            }
+        })
+        val partial = client.filteredBrowse(2, filters = filters)
+        assertEquals(listOf("RJ123456"), partial.works.map { it.workNumber })
+        assertEquals(listOf(firstUrl), partial.filterRetry?.failedWorks?.map { it.ref.pageUrl })
+        assertEquals(2, partial.page)
+        assertTrue(partial.hasMore)
+
+        val initialRequests = requests.size
+        val complete = client.retryFilterMembers(partial)
+        assertEquals(listOf("RJ01752865", "RJ123456"), complete.works.map { it.workNumber })
+        assertNull(complete.filterRetry)
+        assertEquals(2, complete.page)
+        assertTrue(complete.hasMore)
+        assertEquals(complete, client.retryFilterMembers(complete))
+        assertEquals(listOf(firstUrl), requests.drop(initialRequests))
+    }
+
+    @Test fun combinedFilterRetainsAllRateLimitedWorksButPropagatesChallenges() = runBlocking {
+        val filters = BrowseFilters(listOf(actor, tag("asmr")))
+        var failure = SourceException("Rate limited", 429)
+        val client = Asmr18Client(request = { url, _ ->
+            if (url == "${actorUrl}page/2/") archive else throw failure
+        })
+        val partial = client.filteredBrowse(2, filters = filters)
+        assertTrue(partial.works.isEmpty())
+        assertEquals(3, partial.filterRetry?.failedWorks?.size)
+        failure = SourceException("Verification required", 403, challenge = true)
+        expectSuspendFailure<SourceException> { client.retryFilterMembers(partial) }
+        Unit
     }
 
     @Test fun combinedFilterKeepsEmptyFinalPageAndReportsMissingMetadata() = runBlocking {

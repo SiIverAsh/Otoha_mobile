@@ -6,11 +6,13 @@ import android.os.Looper
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.exoplayer.ExoPlayer
 import io.github.otoha.core.AudioTrack
+import io.github.otoha.core.SourceException
 import io.github.otoha.core.SourceId
 import io.github.otoha.core.Subtitle
 import io.github.otoha.core.SubtitleCue
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
+import java.net.SocketTimeoutException
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
@@ -66,6 +68,58 @@ class PlaybackSubtitlesTest {
             assertEquals("Voice\n翻译", subtitles.state.value.text)
         }
         assertEquals(PlaybackSubtitleFrame(), subtitles.state.value)
+    }
+
+    @Test fun transientSubtitleFailureRetriesWithoutChangingTracks() {
+        var attempts = 0
+        val cues = listOf(SubtitleCue(0, 10_000, "Restored"))
+        val subtitles = PlaybackSubtitles { _, _ ->
+            attempts++
+            if (attempts == 1) throw SocketTimeoutException()
+            cues
+        }
+        player.setMediaItems(playbackMediaItems(work, listOf(track), null))
+        subtitles.attach(player).use {
+            main.idle()
+            assertEquals(1, attempts)
+            main.idleFor(Duration.ofSeconds(1))
+            assertEquals(2, attempts)
+            assertEquals(cues, subtitles.state.value.cues)
+        }
+    }
+
+    @Test fun reconnectRestoresAnExhaustedSubtitleButNeverRepeatsSuccessfulOrPermanentReads() {
+        var attempts = 0
+        val cues = listOf(SubtitleCue(0, 10_000, "Restored"))
+        val subtitles = PlaybackSubtitles { subtitle, _ ->
+            attempts++
+            if (subtitle == second.subtitle) throw SourceException("Missing", 404)
+            if (attempts <= 3) throw SocketTimeoutException()
+            cues
+        }
+        player.setMediaItems(playbackMediaItems(work, listOf(track, second), null))
+        subtitles.attach(player).use { session ->
+            main.idleFor(Duration.ofSeconds(5))
+            assertEquals(3, attempts)
+            assertEquals("字幕暂不可用", subtitles.state.value.error)
+            session.onNetworkChanged(available = false)
+            session.onNetworkChanged(available = true)
+            main.idle()
+            assertEquals(cues, subtitles.state.value.cues)
+            session.onNetworkChanged(available = true)
+            assertEquals(4, attempts)
+
+            session.onNetworkChanged(available = false)
+            player.seekToNextMediaItem()
+            main.idleFor(Duration.ofSeconds(5))
+            assertEquals(4, attempts)
+            session.onNetworkChanged(available = true)
+            main.idleFor(Duration.ofSeconds(5))
+            session.onNetworkChanged(available = true)
+            main.idle()
+            assertEquals(5, attempts)
+            assertEquals("字幕暂不可用", subtitles.state.value.error)
+        }
     }
 
     @Test fun replacingTrackWhileLoadingDiscardsTheOldTranscript() {

@@ -4,6 +4,9 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
+import java.util.logging.Level
+import java.util.logging.Logger
+import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -165,23 +168,34 @@ class AsmrOneClient internal constructor(
         return fillAsmrOneTrackTitles(detail, requestTrackPage)
     }
 
-    /** Queries public ASMR.one track timings for an RJ edition without failing ASMR18 playback on errors. */
-    internal suspend fun candidateTrackListsByWorkNumber(workNumber: String): List<CandidateTrackList> {
+    /** Looks up optional timings within ASMR18's remaining wait. */
+    internal suspend fun candidateTrackListsByWorkNumber(
+        workNumber: String,
+        timeout: Duration = TRACK_LOOKUP_TIMEOUT,
+    ): List<CandidateTrackList> {
         val canonical = AsmrOneParser.canonicalWorkNumber(workNumber)
         if (!canonical.startsWith("RJ")) return emptyList()
         val numericId = canonical.drop(2).toIntOrNull()?.takeIf { it > 0 } ?: return emptyList()
         return try {
-            val tracks = withTimeoutOrNull(FALLBACK_TRACKS_TIMEOUT_MS) {
+            val tracks = withTimeoutOrNull(timeout) {
                 acrossMirrors("/api/tracks/$numericId", perMirrorTimeoutMs = FALLBACK_MIRROR_TIMEOUT_MS) {
                     AsmrOneParser.tracks(it, WorkRef(source, numericId.toString()))
                 }
-            } ?: return emptyList()
+            }
+            if (tracks == null) {
+                logger.log(Level.WARNING, "ASMR.one timing lookup timed out for {0}", canonical)
+                return emptyList()
+            }
             withContext(Dispatchers.Default) { candidateTrackListsFromAsmrOneTracks(tracks) }
         } catch (error: CancellationException) {
             throw error
-        } catch (_: IOException) {
+        } catch (error: IOException) {
+            logger.log(Level.WARNING, "ASMR.one timing lookup failed for {0}: {1}",
+                arrayOf(canonical, error.javaClass.simpleName))
             emptyList()
-        } catch (_: RuntimeException) {
+        } catch (error: RuntimeException) {
+            logger.log(Level.WARNING, "ASMR.one timings could not be parsed for {0}: {1}",
+                arrayOf(canonical, error.javaClass.simpleName))
             emptyList()
         }
     }
@@ -241,8 +255,9 @@ class AsmrOneClient internal constructor(
         const val CATALOG_PAGE_SIZE = 30
         private val archiveIdSegment = Regex("[A-Za-z0-9_-]+")
         private const val SERIES_MEMBER_CONCURRENCY = 4
-        private const val FALLBACK_MIRROR_TIMEOUT_MS = 3_500L
-        private const val FALLBACK_TRACKS_TIMEOUT_MS = 16_000L
+        private val logger: Logger = Logger.getLogger(AsmrOneClient::class.java.name)
+        // Leave time for another mirror and the playlist length check.
+        private const val FALLBACK_MIRROR_TIMEOUT_MS = 1_500L
         val DEFAULT_MIRRORS = listOf("https://api.asmr-200.com", "https://api.asmr.one", "https://api.asmr-100.com", "https://api.asmr-300.com")
 
         internal fun filterKeyword(filters: BrowseFilters): String {

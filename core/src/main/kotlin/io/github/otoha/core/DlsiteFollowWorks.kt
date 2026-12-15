@@ -29,8 +29,10 @@ data class DlsiteFollowWork(
 private const val MAX_FIVE_DIGIT_MAKER_ID = 99_999L
 private const val MIN_EIGHT_DIGIT_MAKER_ID = 1_000_000L
 private const val MAX_EIGHT_DIGIT_MAKER_ID = 99_999_999L
-private val followStorefronts = DlsiteStorefront.entries.map { it.path }
-private val adultFollowStorefronts = setOf("maniax", "girls", "bl")
+// Maniax can link to AIX products without a separate AIX search.
+private const val AIX_STOREFRONT = "aix"
+private val productStorefronts = DlsiteStorefront.entries.map { it.path } + AIX_STOREFRONT
+private val adultFollowStorefronts = setOf("maniax", "girls", "bl", AIX_STOREFRONT)
 private val japaneseDate = Regex("""販売日:\s*([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日""")
 
 internal fun dlsiteMakerId(facet: FacetValue): String? {
@@ -137,7 +139,7 @@ private fun parseDlsiteFollowCard(
     val storefront = productPath.firstOrNull()
     if (workNumber.isEmpty() || title.isEmpty() || releaseDate.isEmpty() ||
         productUrl == null || !productUrl.isHttps || productUrl.host != url.host ||
-        productUrl.port != 443 || storefront !in followStorefronts ||
+        productUrl.port != 443 || storefront !in productStorefronts ||
         productPath.drop(1) != listOf("work", "=", "product_id", "$workNumber.html")
     ) {
         throw SourceException("DLsite 关注搜索的作品资料已变化，请稍后重试")

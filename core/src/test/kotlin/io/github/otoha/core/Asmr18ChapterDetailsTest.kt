@@ -1,7 +1,9 @@
 package io.github.otoha.core
 
 import java.util.concurrent.ConcurrentLinkedQueue
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -46,6 +48,31 @@ class Asmr18ChapterDetailsTest {
     fun playlistFailureKeepsThatVersionPlayableAndOtherVersionSplits() = runBlocking {
         val detail = client(noBgmPlaylist = null).detail(Asmr18Parser.ref(WORK_URL))
 
+        assertEquals(6, detail.tracks.count { it.url == BGM_URL && it.clipStartMs != null })
+        assertNull(detail.tracks.single { it.url == NO_BGM_URL }.clipStartMs)
+    }
+
+    @Test
+    fun stalledPlaylistPreservesCompletedChaptersAndReleaseDateWithinBudget() = runBlocking {
+        val date = "<table id='work_outline'><tr><th>販売日</th><td>2024年2月29日</td></tr></table>"
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals(DLSITE_URL, request.url.toString())
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body((date + TRACK_LIST).toResponseBody()).build()
+        }.build()
+        val source = Asmr18Client(SourceHttp(transport), request = { url, _ ->
+            when (url) {
+                WORK_URL -> WORK_PAGE
+                BGM_URL -> playlist("5164.440")
+                NO_BGM_URL -> awaitCancellation()
+                else -> error("Unexpected request $url")
+            }
+        })
+
+        val detail = withTimeout(6_000L) { source.detail(Asmr18Parser.ref(WORK_URL)) }
+
+        assertEquals("2024-02-29", detail.summary.releaseDate)
         assertEquals(6, detail.tracks.count { it.url == BGM_URL && it.clipStartMs != null })
         assertNull(detail.tracks.single { it.url == NO_BGM_URL }.clipStartMs)
     }

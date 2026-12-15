@@ -4,6 +4,8 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlin.time.Duration
+import kotlin.time.TimeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -12,6 +14,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+private const val FILTER_MEMBER_CONCURRENCY = 4
 
 /** Public-page adapter; adapted from SiIverAsh/Otoha internal/asmr18 (GPL-3.0). */
 class Asmr18Client(
@@ -50,32 +54,61 @@ class Asmr18Client(
             Asmr18Parser.parseTagIntersection(page, request(url, source), url)
         }
         val remaining = filters.values.filterNot { it in anchorFacets }
-        if (remaining.isEmpty()) return catalog
-        val permits = Semaphore(4)
-        val works = coroutineScope {
-            catalog.works.map { work ->
-                async {
-                    permits.withPermit {
-                        val facets = try {
-                            Asmr18Parser.parseWorkFacets(work.ref.pageUrl, request(work.ref.pageUrl, source))
-                        } catch (error: SourceException) {
-                            if (!error.challenge && (error.status == 404 || error.status == 410)) return@withPermit null
-                            throw error
-                        }
-                        if (remaining.all { selected -> facets.any { it.key == selected.key } }) {
-                            val merged = (work.facets + facets).distinctBy { it.key }
-                            work.copy(
-                                circle = work.circle.ifBlank { merged.firstOrNull { it.kind == FacetKind.CIRCLE }?.name.orEmpty() },
-                                actors = work.actors.ifEmpty { merged.filter { it.kind == FacetKind.ACTOR }.map { it.name } },
-                                tags = work.tags.ifEmpty { merged.filter { it.kind == FacetKind.TAG }.map { it.name } },
-                                facets = merged,
-                            )
-                        } else null
-                    }
-                }
-            }.awaitAll().filterNotNull()
+        if (remaining.isEmpty() || catalog.works.isEmpty()) return catalog
+        val pending = FilterMemberRetry(catalog.works.map { it.ref.key }, catalog.works, remaining)
+        return retryFilterMembers(catalog.copy(works = emptyList(), filterRetry = pending))
+    }
+
+    override suspend fun retryFilterMembers(previous: CatalogPage): CatalogPage {
+        val pending = previous.filterRetry ?: return previous
+        val permits = Semaphore(FILTER_MEMBER_CONCURRENCY)
+        val results = coroutineScope {
+            pending.failedWorks.map { work ->
+                async { permits.withPermit { work to filterMember(work, pending.remaining) } }
+            }.awaitAll()
         }
-        return catalog.copy(works = works)
+        val matches = previous.works.associateByTo(mutableMapOf()) { it.ref.key }
+        val failed = mutableListOf<WorkSummary>()
+        var invalidPage: SourceException? = null
+        for ((work, result) in results) {
+            val error = result.exceptionOrNull()
+            if (error != null) {
+                failed += work
+                if (error is SourceException && error.status == null) invalidPage = error
+                continue
+            }
+            val verified = result.getOrNull() ?: continue
+            matches[work.ref.key] = verified
+        }
+        // Keep the parser diagnostic when no verified match can be shown.
+        if (matches.isEmpty() && invalidPage != null) throw invalidPage
+        return previous.copy(
+            works = pending.workKeys.mapNotNull(matches::get),
+            filterRetry = if (failed.isEmpty()) null else pending.copy(failedWorks = failed),
+        )
+    }
+
+    private suspend fun filterMember(work: WorkSummary, remaining: List<FacetValue>): Result<WorkSummary?> {
+        val url = Asmr18Parser.pageUrl(work.ref.pageUrl)
+        val facets = try {
+            Asmr18Parser.parseWorkFacets(url, request(url, source))
+        } catch (error: IOException) {
+            if (error is SourceException) {
+                if (error.challenge) throw error
+                if (error.status == 404 || error.status == 410) return Result.success(null)
+                if (error.status == 401 || error.status == 403) throw error
+            }
+            return Result.failure(error)
+        }
+        if (!remaining.all { selected -> facets.any { it.key == selected.key } }) return Result.success(null)
+        val merged = (work.facets + facets).distinctBy { it.key }
+        val verified = work.copy(
+            circle = work.circle.ifBlank { merged.firstOrNull { it.kind == FacetKind.CIRCLE }?.name.orEmpty() },
+            actors = work.actors.ifEmpty { merged.filter { it.kind == FacetKind.ACTOR }.map { it.name } },
+            tags = work.tags.ifEmpty { merged.filter { it.kind == FacetKind.TAG }.map { it.name } },
+            facets = merged,
+        )
+        return Result.success(verified)
     }
 
     override suspend fun followedWorks(facet: FacetValue, page: Int): CatalogPage {
@@ -118,8 +151,13 @@ class Asmr18Client(
         val candidates = detail.tracks.filter { it.clipStartMs == null }
         if (candidates.isEmpty()) return detail
 
+        // Time each request against one deadline so a slow version
+        // cannot discard the date or other versions' verified chapters.
+        val started = TimeSource.Monotonic.markNow()
+        fun remainingTime(): Duration = TRACK_LOOKUP_TIMEOUT - started.elapsedNow()
+
         val work = detail.summary
-        val workPage = loadDlsiteWorkPage(work.workNumber) { number ->
+        val workPage = loadDlsiteWorkPage(work.workNumber, remainingTime()) { number ->
             http.getDlsiteTrackPage(number, work.rating)
         }
         val detailWithReleaseDate = if (workPage == null || workPage.releaseDate.isBlank()) detail else {
@@ -132,7 +170,7 @@ class Asmr18Client(
             japanesePageLoaded = true
             val jpNumber = workPage?.japaneseEditionWorkNumber.orEmpty()
             if (jpNumber.isBlank()) return emptyList()
-            val jpPage = loadDlsiteWorkPage(jpNumber) { number ->
+            val jpPage = loadDlsiteWorkPage(jpNumber, remainingTime()) { number ->
                 http.getDlsiteTrackPage(number, work.rating)
             } ?: return emptyList()
             return localizeCandidateTrackLists(jpPage.candidateTrackLists, untimedLists)
@@ -140,11 +178,11 @@ class Asmr18Client(
 
         var asmrOneLoaded = false
         suspend fun loadAsmrOneCandidates(): List<CandidateTrackList> {
-            if (asmrOneLoaded) return emptyList()
+            if (asmrOneLoaded || remainingTime() <= Duration.ZERO) return emptyList()
             asmrOneLoaded = true
             val asmrOne = fallbackAsmrOne() ?: return emptyList()
             return localizeCandidateTrackLists(
-                asmrOne.candidateTrackListsByWorkNumber(work.workNumber),
+                asmrOne.candidateTrackListsByWorkNumber(work.workNumber, remainingTime()),
                 untimedLists,
             )
         }
@@ -156,7 +194,7 @@ class Asmr18Client(
 
         val playlists = coroutineScope {
             candidates.map { track ->
-                async { track.id to loadMediaPlaylist(track.url, work.workNumber) }
+                async { track.id to loadMediaPlaylist(track.url, work.workNumber, remainingTime()) }
             }.awaitAll().toMap()
         }
         if (playlists.values.all { it == null }) return detailWithReleaseDate
@@ -184,8 +222,8 @@ class Asmr18Client(
         return detailWithReleaseDate.copy(tracks = detail.tracks.flatMap { splitTracks[it.id] ?: listOf(it) })
     }
 
-    private suspend fun loadMediaPlaylist(url: String, workNumber: String): String? = try {
-        val playlist = withTimeoutOrNull(PLAYLIST_TIMEOUT_MS) {
+    private suspend fun loadMediaPlaylist(url: String, workNumber: String, timeout: Duration): String? = try {
+        val playlist = withTimeoutOrNull(timeout) {
             val initial = request(url, source)
             val variantUrl = resolveAsmr18VariantPlaylistUrl(url, initial)
             if (variantUrl != null) request(variantUrl, source) else initial
@@ -202,7 +240,6 @@ class Asmr18Client(
 
     private companion object {
         const val UNSUPPORTED_RELEASE_ORDER = "ASMR18 在线列表仅支持站点默认排序"
-        const val PLAYLIST_TIMEOUT_MS = 12_000L
         val logger: Logger = Logger.getLogger(Asmr18Client::class.java.name)
     }
 }

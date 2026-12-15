@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.getOrNull
 import io.github.otoha.core.BrowseFilters
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.FilterMemberRetry
 import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SeriesMemberRetry
 import io.github.otoha.core.SourceId
@@ -62,7 +63,7 @@ class WorkSeriesAlbumTest {
                     CatalogScreen(
                         state = catalog, gridState = rememberLazyGridState(), restricted = true,
                         onSource = {}, onCategory = {}, onOpen = {}, onPage = {}, onPickFacet = {},
-                        onRemoveFacet = {}, onClearFacets = {}, onDisplaySettings = {}, onRetrySeriesMembers = {},
+                        onRemoveFacet = {}, onClearFacets = {}, onDisplaySettings = {}, onRetryMissingWorks = {},
                         recommendations = emptyList(), onReleaseOrder = {},
                     )
                 }
@@ -92,7 +93,7 @@ class WorkSeriesAlbumTest {
 
     @Test
     @Config(qualifiers = "w360dp-h1400dp")
-    fun failedSeriesMembersCanBeRetriedWithoutHidingLoadedMembersOrReloadingThePage() {
+    fun missingWorksCanBeRetriedWithoutHidingLoadedMembersOrReloadingThePage() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val loaded = first.copy(workNumber = "RJ000001")
         val missing = "RJ000002"
@@ -112,7 +113,7 @@ class WorkSeriesAlbumTest {
                         gridState = rememberLazyGridState(), restricted = true,
                         onSource = {}, onCategory = {}, onOpen = {}, onPage = { pageRequests += it },
                         onPickFacet = {}, onRemoveFacet = {}, onClearFacets = {}, onDisplaySettings = {},
-                        recommendations = emptyList(), onReleaseOrder = {}, onRetrySeriesMembers = { retries++ },
+                        recommendations = emptyList(), onReleaseOrder = {}, onRetryMissingWorks = { retries++ },
                     )
                 }
             }.use { frames ->
@@ -121,7 +122,7 @@ class WorkSeriesAlbumTest {
                 val failureMessage = "本页有 1 部系列作品加载失败"
                 val retryLabel = "重试失败作品"
                 assertTrue(grid.nodes().any { it.hasText(failureMessage) })
-                assertFalse(grid.nodes().any { it.hasText("音源没有返回符合当前条件的作品") })
+                assertFalse(grid.nodes().any { it.hasText("本页没有符合当前条件的作品") })
                 grid.node(retryLabel).click()
                 assertEquals(1, retries)
                 assertTrue(pageRequests.isEmpty())
@@ -140,6 +141,19 @@ class WorkSeriesAlbumTest {
                 catalog = catalog.copy(seriesRetry = null)
                 frames.advance(24)
                 assertFalse(grid.nodes().any { it.hasText(failureMessage) || it.hasText(retryLabel) })
+
+                val failed = single.copy(ref = WorkRef(SourceId.ASMR18, "allages/rj123456"))
+                val tag = FacetValue(SourceId.ASMR18, FacetKind.TAG, "asmr", "ASMR")
+                catalog = CatalogUi(
+                    page = 1,
+                    filterRetry = FilterMemberRetry(listOf(failed.ref.key), listOf(failed), listOf(tag)),
+                )
+                frames.advance(24)
+                assertTrue(grid.nodes().any { it.hasText("本页有 1 部作品未能完成筛选") })
+                assertFalse(grid.nodes().any { it.hasText("本页没有符合当前条件的作品") })
+                grid.node(retryLabel).click()
+                assertEquals(3, retries)
+                assertTrue(pageRequests.isEmpty())
             }
         } finally {
             controller.pause().stop().destroy()

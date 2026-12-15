@@ -26,6 +26,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -149,7 +150,7 @@ class FollowUpdatesTest {
             loadDlsite = { _, storefront ->
                 when (storefront) {
                     DlsiteStorefront.MANIAX -> listOf(shared, dlsiteWork("RJ100000", "2026-12-01"))
-                    DlsiteStorefront.GIRLS -> throw SourceException("unreadable")
+                    DlsiteStorefront.GIRLS -> throw SourceException("private response", 403)
                     DlsiteStorefront.BL -> listOf(dlsiteWork("RJ100002", "2026-12-09"), shared)
                 }
             },
@@ -158,6 +159,16 @@ class FollowUpdatesTest {
         )
         checker.check(force = false)
         assertEquals(1, checker.state.value.failedCount)
+        val warning = ShadowLog.getLogsForTag("FollowUpdates").last().msg
+        assertTrue(!warning.contains(circle.name) && !warning.contains("private response"))
+        if (BuildConfig.DEBUG) {
+            val diagnostic = checker.state.value.diagnostics.single()
+            assertEquals(circle, diagnostic.facet)
+            assertEquals("DLsite girls · HTTP 403 · 尝试 1 次", warning)
+            assertEquals("DLsite 本轮有 2/3 个分区查询成功\n$warning", diagnostic.details)
+        } else {
+            assertTrue(checker.state.value.diagnostics.isEmpty())
+        }
         val updates = store.data.value.followUpdates
         assertEquals(listOf("RJ100002", "RJ100001"), updates.map { it.title })
         store.acknowledgeFollowUpdates(updates)

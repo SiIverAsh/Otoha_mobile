@@ -12,7 +12,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-private const val RECOMMENDATION_PAGE_CACHE_SIZE = 24
+// Two sources, three tags each, at most two pages per tag.
+private const val RECOMMENDATION_PAGE_CACHE_SIZE = 12
+
+internal data class RecommendationBatch(
+    val candidates: List<RecommendationCandidate>,
+    val incomplete: Boolean,
+)
 
 /** Gets a bounded set of tagged works without downloading individual details. */
 internal class RecommendationCatalog(
@@ -29,24 +35,27 @@ internal class RecommendationCatalog(
         recommendations: WorkRecommendations,
         tags: List<FacetValue>,
         showRestricted: Boolean,
-    ): List<RecommendationCandidate> = coroutineScope {
-        tags.map { tag -> async { candidatesFor(tag, showRestricted, recommendations) } }.awaitAll().flatten()
+    ): RecommendationBatch = coroutineScope {
+        val batches = tags.map { tag -> async { candidatesFor(tag, showRestricted, recommendations) } }.awaitAll()
+        RecommendationBatch(batches.flatMap { it.candidates }, incomplete = batches.any { it.incomplete })
     }
 
     private suspend fun candidatesFor(
         tag: FacetValue,
         showRestricted: Boolean,
         recommendations: WorkRecommendations,
-    ): List<RecommendationCandidate> {
-        val first = pageFor(tag, 1) ?: return emptyList()
+    ): RecommendationBatch {
+        val first = pageFor(tag, 1) ?: return RecommendationBatch(emptyList(), incomplete = true)
         val visible = CatalogVisibility.from(first.works, showRestricted).visible
+        val needsNext = first.hasMore && visible.all(recommendations::isExcluded)
         val next = when {
             !first.hasMore -> null
-            visible.all(recommendations::isExcluded) -> pageFor(tag, 2)
+            needsNext -> pageFor(tag, 2)
             else -> pages.get(tag, 2)
         }
         val archiveTags = if (tag.source == SourceId.ASMR18) setOf(recommendations.tagKey(tag)) else emptySet()
-        return (first.works + next?.works.orEmpty()).map { RecommendationCandidate(it, archiveTags) }
+        val candidates = (first.works + next?.works.orEmpty()).map { RecommendationCandidate(it, archiveTags) }
+        return RecommendationBatch(candidates, incomplete = needsNext && next == null)
     }
 
     private suspend fun pageFor(tag: FacetValue, number: Int): CatalogUi? {
@@ -56,6 +65,7 @@ internal class RecommendationCatalog(
             val page = sourceFor(tag.source).filteredBrowse(page = number, filters = BrowseFilters(listOf(tag)))
             currentCoroutineContext().ensureActive()
             if (requestRevision != revision(tag.source)) return null
+            if (page.page != number) throw IOException("推荐页码与请求不符")
             val works = page.works.filter { it.ref.source == tag.source }
             val result = CatalogUi(works = works, page = number, hasMore = page.hasMore)
             pages.put(tag, result)

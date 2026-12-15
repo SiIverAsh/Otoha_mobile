@@ -257,7 +257,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
     var linkOpen by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchDraft by rememberSaveable { mutableStateOf("") }
-    var searchSource by rememberSaveable { mutableStateOf(SourceId.ASMR_ONE) }
     // Keep grid positions alive while the detail screen replaces the grid.
     val catalogGridState = key(state.catalogSelection, state.catalog.page) {
         rememberLazyGridState()
@@ -539,8 +538,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
                 Box(pageModifier) {
                     when {
                         inDetail -> Unit
-                        searchOpen -> SearchScreen(state.search, searchGridStates.getValue(searchSource), personal.showRestricted, searchDraft,
-                            { searchDraft = it }, vm::search, searchSource, { searchSource = it },
+                        searchOpen -> SearchScreen(state.search, searchGridStates.getValue(state.search.source),
+                            personal.showRestricted, searchDraft, { searchDraft = it }, vm::search, vm::selectSearchSource,
                             vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 }, vm::selectSearchReleaseOrder)
                         tab == 0 -> {
                             val selection = state.catalogSelection
@@ -553,7 +552,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 vm::open, { vm.loadCatalogPage(key, it) },
                                 { vm.openFacetPicker(selection.source, it) }, vm::removeFacet, vm::clearFacets, { tab = 3 },
                                 recommendations = recommendations, onReleaseOrder = vm::selectReleaseOrder,
-                                onRetrySeriesMembers = { vm.retrySeriesMembers(key, displayedPage) },
+                                onRetryMissingWorks = { vm.retryMissingWorks(key, displayedPage) },
                                 followActions = {
                                     FollowFacetActions(selection.localFacets, followedFacetKeys, vm::setFollowed)
                                 },
@@ -957,7 +956,7 @@ internal fun CatalogScreen(
     onPickFacet: (FacetKind) -> Unit, onRemoveFacet: (FacetValue) -> Unit, onClearFacets: () -> Unit,
     onDisplaySettings: () -> Unit,
     recommendations: List<WorkSummary>, onReleaseOrder: (ReleaseOrder?) -> Unit,
-    onRetrySeriesMembers: () -> Unit,
+    onRetryMissingWorks: () -> Unit,
     followActions: (@Composable () -> Unit)? = null,
 ) {
     val selectedSeries = state.filters.values.firstOrNull { it.kind == FacetKind.SERIES }
@@ -1048,12 +1047,13 @@ internal fun CatalogScreen(
                 modifier = Modifier.padding(top = 6.dp),
             )
         }
-        state.catalog.seriesRetry?.let { retry ->
+        val failureMessage = state.catalog.seriesRetry?.let { "本页有 ${it.failedWorkNumbers.size} 部系列作品加载失败" }
+            ?: state.catalog.filterRetry?.let { "本页有 ${it.failedWorks.size} 部作品未能完成筛选" }
+        if (failureMessage != null) {
             fullWidthItem {
                 Column {
-                    Text("本页有 ${retry.failedWorkNumbers.size} 部系列作品加载失败",
-                        style = MaterialTheme.typography.bodyMedium)
-                    OtohaTextButton(onClick = onRetrySeriesMembers, label = "重试失败作品",
+                    Text(failureMessage, style = MaterialTheme.typography.bodyMedium)
+                    OtohaTextButton(onClick = onRetryMissingWorks, label = "重试失败作品",
                         enabled = !state.catalog.loading)
                 }
             }
@@ -1112,11 +1112,16 @@ internal fun RecommendationStrip(works: List<WorkSummary>, onOpen: (WorkSummary)
 @Composable
 private fun SearchScreen(
     search: SearchUi, gridState: LazyGridState, restricted: Boolean, draft: String, onDraft: (String) -> Unit,
-    onSearch: (String) -> Unit, source: SourceId, onSource: (SourceId) -> Unit,
+    onSearch: (String) -> Unit, onSource: (SourceId) -> Unit,
     onPage: (SourceId, Int) -> Unit, onOpen: (WorkSummary) -> Unit, onDisplaySettings: () -> Unit,
     onReleaseOrder: (ReleaseOrder?) -> Unit,
 ) {
+    val source = search.source
     val order = search.releaseOrder.takeIf { source == SourceId.ASMR_ONE }
+    // A mirror change invalidates the old page while search may be hidden.
+    if (search.keyword.isNotEmpty() && source !in search.pages) {
+        LaunchedEffect(search.keyword, source) { onPage(source, 1) }
+    }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)) {
             SearchQueryField(draft, onDraft, onSearch)
@@ -1132,7 +1137,7 @@ private fun SearchScreen(
             }
         }
         if (search.keyword.isEmpty()) {
-            Box(Modifier.padding(horizontal = 20.dp)) { EmptyState("输入关键词，同时搜索两个音源。") }
+            Box(Modifier.padding(horizontal = 20.dp)) { EmptyState("输入关键词搜索当前音源，切换音源可查看另一边的结果。") }
         } else {
             PagedWorkList(search.pages[source] ?: CatalogUi(), gridState, restricted, { onPage(source, it) },
                 onDisplaySettings, "此音源未找到相关作品", source.other(), onSource,
@@ -1161,7 +1166,7 @@ private fun PagedWorkList(
                 }
             }
             workItems(visibility.visible)
-            val showEmptyState = visibility.visible.isEmpty() && (catalog.seriesRetry == null || visibility.hiddenCount > 0)
+            val showEmptyState = visibility.visible.isEmpty() && (!catalog.hasMissingWorks || visibility.hiddenCount > 0)
             if (catalog.page > 0 && showEmptyState) fullWidthItem {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val hidden = visibility.hiddenCount

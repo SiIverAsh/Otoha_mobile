@@ -61,6 +61,11 @@ internal class PlaybackRecovery {
         waitingForNetwork = false
     }
 
+    /** Reuse the reconnection path after a handoff without an offline gap. */
+    fun onNetworkReplaced() {
+        if (!inFlight && attempts >= ERROR_DELAYS_MS.size) waitingForNetwork = true
+    }
+
     fun update(nowMs: Long, itemKey: String?, wantsPlayback: Boolean, condition: Condition, online: Boolean?): Action {
         if (!wantsPlayback || itemKey == null || condition == Condition.IDLE || condition == Condition.OTHER) {
             reset()

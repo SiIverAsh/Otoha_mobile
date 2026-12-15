@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -241,17 +242,15 @@ internal fun FollowedCreatorsScreen(
             }
         }
         if (follows.isNotEmpty() && check.failedCount > 0) {
-            item(key = "check-status") {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                ) {
-                    Text(
-                        text = "有 ${check.failedCount} 项查询失败，稍后可再次检查。",
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+            if (BuildConfig.DEBUG && check.diagnostics.isNotEmpty()) {
+                items(check.diagnostics.filter { it.facet in follows }) { diagnostic ->
+                    val facet = diagnostic.facet
+                    val creator = "${facet.kind.title()} ${facet.name}（${facet.source.displayName()}）"
+                    SelectionContainer { FollowCheckStatus("$creator\n${diagnostic.details}") }
+                }
+            } else {
+                item(key = "check-status") {
+                    FollowCheckStatus("有 ${check.failedCount} 项查询失败，稍后可再次检查。")
                 }
             }
         }
@@ -266,6 +265,21 @@ internal fun FollowedCreatorsScreen(
                 modifier = Modifier.animateItem(),
             )
         }
+    }
+}
+
+@Composable
+private fun FollowCheckStatus(message: String) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Text(
+            text = message,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

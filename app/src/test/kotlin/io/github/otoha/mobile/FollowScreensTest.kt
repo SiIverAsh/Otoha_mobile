@@ -86,11 +86,13 @@ class FollowScreensTest {
         var updates by mutableStateOf(listOf(sourceUpdate, dlsiteUpdate))
         var browsed: FacetValue? = null
         var checks = 0
+        val details = "DLsite girls · HTTP 403 · 尝试 1 次"
+        val status = FollowCheckUi(failedCount = 1, diagnostics = listOf(FollowDiagnostic(actor, details)))
         inspect({
             FollowedCreatorsScreen(
                 follows = follows,
                 updates = updates,
-                check = FollowCheckUi(),
+                check = status,
                 onCheck = { checks++ },
                 onOpenUpdate = { opened -> updates = updates.filterNot { it.key == opened.key } },
                 onAcknowledgeUpdate = { read -> updates = updates.filterNot { it.key == read.key } },
@@ -119,6 +121,12 @@ class FollowScreensTest {
             frames.advance(24)
             assertTrue(updates.isEmpty())
             assertTrue(nodes().any { it.hasText("关注") })
+            val expected = if (BuildConfig.DEBUG) {
+                "声优 春野夕（ASMR.one）\n$details"
+            } else {
+                "有 1 项查询失败，稍后可再次检查。"
+            }
+            assertTrue(nodes().any { it.hasText(expected) })
 
             click("检查更新")
             assertEquals(1, checks)

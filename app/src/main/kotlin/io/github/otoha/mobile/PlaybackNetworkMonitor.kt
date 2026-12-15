@@ -13,10 +13,12 @@ internal class PlaybackNetworkMonitor(context: Context, private val onChanged: (
     private val mainHandler = Handler(Looper.getMainLooper())
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var defaultNetwork: Network? = null
+    private var validatedNetwork: Network? = null
     private var online: Boolean? = null
 
+    /** A validated handoff may have no intermediate offline event. */
     @MainThread
-    fun start() {
+    fun start(onNetworkReplaced: () -> Unit = {}) {
         if (callback != null) return
         val listener = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -24,7 +26,11 @@ internal class PlaybackNetworkMonitor(context: Context, private val onChanged: (
             }
 
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                if (callback === this && network == defaultNetwork) update(capabilities)
+                if (callback === this && network == defaultNetwork) {
+                    val previous = validatedNetwork
+                    update(capabilities)
+                    if (previous != null && previous != network && validatedNetwork == network) onNetworkReplaced()
+                }
             }
 
             override fun onLost(network: Network) {
@@ -45,6 +51,7 @@ internal class PlaybackNetworkMonitor(context: Context, private val onChanged: (
         val available = capabilities != null &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        validatedNetwork = if (available) defaultNetwork else null
         if (online == available) return
         online = available
         onChanged(available)
@@ -56,6 +63,7 @@ internal class PlaybackNetworkMonitor(context: Context, private val onChanged: (
         callback = null
         connectivity.unregisterNetworkCallback(previous)
         defaultNetwork = null
+        validatedNetwork = null
         online = null
     }
 }

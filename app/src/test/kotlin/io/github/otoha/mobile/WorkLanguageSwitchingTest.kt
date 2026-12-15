@@ -245,7 +245,7 @@ class WorkLanguageSwitchingTest {
                             onCategory = {},
                             onOpen = {},
                             onPage = {},
-                            onRetrySeriesMembers = {},
+                            onRetryMissingWorks = {},
                             onPickFacet = {},
                             onRemoveFacet = {},
                             onClearFacets = {},

@@ -4,57 +4,35 @@ import io.github.otoha.core.SourceException
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.ConnectException
 import java.net.SocketException
 import java.net.UnknownHostException
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
-import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.delay
 
-private val FOLLOW_BACKOFF_MS = listOf(1_000L, 2_000L)
-private const val MAX_FOLLOW_RETRY_WAIT_MS = 10_000L
-private val RETRYABLE_FOLLOW_STATUS = setOf(408, 429, 500, 502, 503, 504)
+/** Avoid exception messages, which can contain URLs or response bodies. */
+internal fun IOException.followFailureReason(): String {
+    val causes = generateSequence<Throwable>(this) { it.cause }
+    val response = causes.filterIsInstance<SourceException>().firstOrNull()
+    val status = response?.status
+    return when {
+        response?.challenge == true -> if (status == null) "访问验证" else "访问验证（HTTP $status）"
+        status != null && status !in 200..299 -> "HTTP $status"
+        causes.any { it is InterruptedIOException } -> "请求超时"
+        causes.any { it is UnknownHostException } -> "DNS 解析失败"
+        causes.any { it is SSLException } -> "TLS 连接失败"
+        causes.any { it is ConnectException } -> "无法连接服务器"
+        causes.any { it is SocketException || it is EOFException } -> "连接中断"
+        response != null -> {
+            val frame = response.stackTrace.firstOrNull { it.className.startsWith("io.github.otoha.core.") }
+            if (frame == null) "音源数据异常" else "音源数据异常（${frame.fileName}:${frame.lineNumber}）"
+        }
+        else -> javaClass.simpleName
+    }
+}
 
 /** Retries a single idempotent read, never the checkpoint write. */
 internal suspend fun <T> retryFollowRequest(
     wait: suspend (Long) -> Unit = ::delay,
     request: suspend () -> T,
-): T {
-    for (backoffMs in FOLLOW_BACKOFF_MS) {
-        try {
-            return request()
-        } catch (error: IOException) {
-            wait(error.followRetryDelay(backoffMs) ?: throw error)
-        }
-    }
-    return request()
-}
-
-private fun IOException.followRetryDelay(backoffMs: Long): Long? {
-    // ASMR.one wraps the last mirror failure in an IOException.
-    val causes = generateSequence<Throwable>(this) { it.cause }
-    val response = causes.filterIsInstance<SourceException>().firstOrNull()
-    if (response?.challenge == true) return null
-    if (response?.status != null) {
-        if (response.status !in RETRYABLE_FOLLOW_STATUS) return null
-        val header = response.retryAfter ?: return backoffMs
-        val requestedMs = retryAfterMillis(header.trim()) ?: return null
-        // Defer a long cooldown to a later check instead of retrying early.
-        return maxOf(backoffMs, requestedMs).takeIf { it <= MAX_FOLLOW_RETRY_WAIT_MS }
-    }
-    val transient = causes.any {
-        it is InterruptedIOException || it is SocketException || it is UnknownHostException || it is EOFException
-    }
-    return if (transient) backoffMs else null
-}
-
-private fun retryAfterMillis(header: String): Long? {
-    header.toLongOrNull()?.let { return TimeUnit.SECONDS.toMillis(it) }
-    return try {
-        val deadline = ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME)
-        deadline.toInstant().toEpochMilli() - System.currentTimeMillis()
-    } catch (_: DateTimeParseException) {
-        null
-    }
-}
+): T = retryIdempotentRead(wait, request)

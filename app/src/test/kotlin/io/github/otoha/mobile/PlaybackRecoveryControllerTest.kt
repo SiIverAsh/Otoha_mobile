@@ -12,6 +12,7 @@ import io.github.otoha.core.SourceId
 import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
+import java.net.SocketTimeoutException
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
@@ -153,6 +154,20 @@ class PlaybackRecoveryControllerTest {
         assertEquals(4_000L, player.currentPosition)
         assertTrue(player.playWhenReady)
         assertEquals(1, player.prepares)
+    }
+
+    @Test fun switchingValidatedNetworksGivesAnExhaustedTrackAnotherChance() {
+        player.failure = PlaybackException("timeout", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+        response.completeExceptionally(SocketTimeoutException())
+        controller.onNetworkChanged(true)
+        main.idleFor(Duration.ofSeconds(30))
+        assertEquals(3, requests.size)
+
+        // The new default network was already validated.
+        controller.onNetworkChanged(true)
+        main.idle()
+        assertEquals(4, requests.size)
+        assertEquals(0, player.prepares)
     }
 
     @Test fun aTrackThatRecoversOnItsOwnIsNotInterruptedByALateResponse() {

@@ -8,6 +8,8 @@ import java.util.Locale
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.math.abs
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -17,7 +19,8 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
 
-private const val TRACK_LIST_TIMEOUT_MS = 15_000L
+/** Total network wait for optional metadata once tracks are playable. */
+internal val TRACK_LOOKUP_TIMEOUT = 4.seconds
 private val logger: Logger = Logger.getLogger(DlsiteTrackListParser::class.java.name)
 
 /** A title and duration published in a DLsite work's track list. */
@@ -44,14 +47,15 @@ internal data class DlsiteWorkPage(
 internal suspend fun loadDlsiteTrackList(
     workNumber: String,
     requestTrackPage: suspend (String) -> String,
-): List<DlsiteTrack> = loadDlsiteWorkPage(workNumber, requestTrackPage)?.tracks.orEmpty()
+): List<DlsiteTrack> = loadDlsiteWorkPage(workNumber, TRACK_LOOKUP_TIMEOUT, requestTrackPage)?.tracks.orEmpty()
 
 /** Reads both fields without issuing a second request for the release date. */
 internal suspend fun loadDlsiteWorkPage(
     workNumber: String,
+    timeout: Duration,
     requestTrackPage: suspend (String) -> String,
 ): DlsiteWorkPage? = try {
-    val workPage = withTimeoutOrNull(TRACK_LIST_TIMEOUT_MS) {
+    val workPage = withTimeoutOrNull(timeout) {
         val page = requestTrackPage(workNumber)
         withContext(Dispatchers.Default) { DlsiteTrackListParser.parseWorkPage(page, workNumber) }
     }

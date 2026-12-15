@@ -45,6 +45,7 @@ internal class PlaybackRecoveryController(
     private var closed = false
 
     fun onNetworkChanged(online: Boolean) {
+        if (online && this.online == true && status == RecoveryStatus.EXHAUSTED) policy.onNetworkReplaced()
         this.online = online
         evaluate()
     }

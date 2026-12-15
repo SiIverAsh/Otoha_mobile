@@ -9,6 +9,7 @@ import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.WorkSummary
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -96,7 +97,13 @@ sealed interface FollowUpdate {
     }
 }
 
-internal data class FollowCheckUi(val isChecking: Boolean = false, val failedCount: Int = 0)
+internal data class FollowDiagnostic(val facet: FacetValue, val details: String)
+
+internal data class FollowCheckUi(
+    val isChecking: Boolean = false,
+    val failedCount: Int = 0,
+    val diagnostics: List<FollowDiagnostic> = emptyList(),
+)
 
 /** Keeps failed sources and storefronts at their last successful check. */
 internal class FollowUpdateChecker(
@@ -134,41 +141,62 @@ internal class FollowUpdateChecker(
                     async { checkTarget(target, personal.asmrOneApiBaseUrl, startedAt) }
                 }.awaitAll()
             }
-            mutableState.value = FollowCheckUi(failedCount = successes.count { !it })
+            mutableState.value = FollowCheckUi(
+                failedCount = successes.count { !it },
+                diagnostics = targets.mapNotNull { it.diagnostic() },
+            )
         } finally {
             mutableState.value = mutableState.value.copy(isChecking = false)
         }
     }
 
     private suspend fun checkTarget(target: Target, mirror: String, startedAt: Long): Boolean {
+        val window = when (target.feed) {
+            FollowFeed.SOURCE -> sourceWindow(target)
+            FollowFeed.DLSITE -> dlsiteWindow(target, startedAt)
+        } ?: return false
+        val (checkpoint, updates) = window.compare(target.previous, startedAt)
         try {
-            val window = when (target.feed) {
-                FollowFeed.SOURCE -> sourceWindow(target)
-                FollowFeed.DLSITE -> dlsiteWindow(target, startedAt) ?: return false
-            }
-            val (checkpoint, updates) = window.compare(target.previous, startedAt)
             withContext(ioDispatcher) {
                 store.recordFollowCheck(target.subscription, target.feed, mirror, checkpoint, updates)
             }
             return window.isComplete
         } catch (error: IOException) {
-            Log.w("FollowUpdates", "Follow check failed for ${target.feed} (${error.javaClass.simpleName})")
+            val origin = when (target.feed) {
+                FollowFeed.SOURCE -> target.subscription.facet.source.displayName()
+                FollowFeed.DLSITE -> "DLsite"
+            }
+            target.reportFailure("$origin 本地保存失败", error)
             return false
         }
     }
 
     // A slow retry must not occupy a slot while other reads are ready.
-    private suspend fun <T> readWithRetry(load: suspend () -> T): T =
-        retryFollowRequest { requestGate.withPermit { load() } }
+    private suspend fun <T> Target.readWithRetry(operation: String, load: suspend () -> T): T? {
+        var attempts = 0
+        return try {
+            retryFollowRequest {
+                requestGate.withPermit {
+                    attempts++
+                    load()
+                }
+            }
+        } catch (error: IOException) {
+            reportFailure(operation, error, attempts)
+            null
+        }
+    }
 
-    private suspend fun sourceWindow(target: Target): Window {
+    private suspend fun sourceWindow(target: Target): Window? {
         val facet = target.subscription.facet
         val previous = target.previous
         val previousKeys = previous?.windowKeys.orEmpty().toHashSet()
         val updates = mutableListOf<FollowUpdate.Source>()
         var reachedEnd = false
         for (pageNumber in 1..MAX_FOLLOW_PAGES) {
-            val page = readWithRetry { loadSource(facet, pageNumber) }
+            val page = target.readWithRetry("${facet.source.displayName()} 第 $pageNumber 页") {
+                loadSource(facet, pageNumber)
+            } ?: return null
             val entries = page.works.map { FollowUpdate.Source(listOf(facet), it) }
             updates += entries
             reachedEnd = !page.hasMore
@@ -186,23 +214,17 @@ internal class FollowUpdateChecker(
         return Window(distinct, candidates, reachedEnd = reachedEnd)
     }
 
-    private suspend fun readStorefront(
-        facet: FacetValue,
-        storefront: DlsiteStorefront,
-    ): Pair<DlsiteStorefront, List<DlsiteFollowWork>>? = try {
-        storefront to readWithRetry { loadDlsite(facet, storefront) }
-    } catch (error: IOException) {
-        Log.w("FollowUpdates", "DLsite check failed for $storefront (${error.javaClass.simpleName})")
-        null
-    }
-
     private suspend fun dlsiteWindow(target: Target, startedAt: Long): Window? {
         val facet = target.subscription.facet
         val results = coroutineScope {
             target.storefronts.map { storefront ->
-                async { readStorefront(facet, storefront) }
+                async {
+                    val works = target.readWithRetry("DLsite ${storefront.path}") { loadDlsite(facet, storefront) }
+                    works?.let { storefront to it }
+                }
             }.awaitAll().filterNotNull()
         }
+        target.successfulStorefronts = results.size
         if (results.isEmpty()) return null
 
         val progress = target.previous?.dlsiteProgress().orEmpty().toMutableMap()
@@ -227,12 +249,38 @@ internal class FollowUpdateChecker(
         )
     }
 
-    private data class Target(
+    private class Target(
         val subscription: FollowSubscription,
         val feed: FollowFeed,
         val storefronts: List<DlsiteStorefront> = emptyList(),
     ) {
         val previous: FollowCheckpoint? get() = subscription.checkpoints[feed]
+        var successfulStorefronts: Int = 0
+
+        // Storefronts finish concurrently. Keep only sanitized diagnostics.
+        private val failures = if (BuildConfig.DEBUG) ConcurrentLinkedQueue<String>() else null
+
+        fun reportFailure(operation: String, error: IOException, attempts: Int? = null) {
+            if (failures == null) {
+                Log.w("FollowUpdates", "Follow check failed for $operation (${error.javaClass.simpleName})")
+                return
+            }
+            val count = attempts?.let { " · 尝试 $it 次" }.orEmpty()
+            val detail = "$operation · ${error.followFailureReason()}$count"
+            Log.w("FollowUpdates", detail)
+            failures.add(detail)
+        }
+
+        fun diagnostic(): FollowDiagnostic? {
+            if (failures.isNullOrEmpty()) return null
+            val details = buildList {
+                if (feed == FollowFeed.DLSITE) {
+                    add("DLsite 本轮有 $successfulStorefronts/${storefronts.size} 个分区查询成功")
+                }
+                addAll(failures.sorted())
+            }
+            return FollowDiagnostic(subscription.facet, details.joinToString("\n"))
+        }
     }
 
     private data class Window(

@@ -76,7 +76,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var recovery: PlaybackRecoveryController
     private lateinit var network: PlaybackNetworkMonitor
     private lateinit var sleepController: PlaybackSleepController
-    private lateinit var subtitleBinding: AutoCloseable
+    private lateinit var subtitleBinding: PlaybackSubtitles.Session
     private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val checkpointSnapshot = PlaybackSnapshotCache()
     private val handler = Handler(Looper.getMainLooper())
@@ -151,9 +151,14 @@ class PlaybackService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = recovery.evaluate()
         })
-        network = PlaybackNetworkMonitor(this, recovery::onNetworkChanged)
-        network.start()
+        network = PlaybackNetworkMonitor(this, ::onNetworkChanged)
+        network.start { onNetworkChanged(online = true) }
         handler.postDelayed(checkpoint, 5_000)
+    }
+
+    private fun onNetworkChanged(online: Boolean) {
+        recovery.onNetworkChanged(online)
+        subtitleBinding.onNetworkChanged(online)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session

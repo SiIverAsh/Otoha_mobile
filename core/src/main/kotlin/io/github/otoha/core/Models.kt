@@ -130,11 +130,19 @@ data class WorkDetail(val summary: WorkSummary, val tracks: List<AudioTrack>) {
 /** The archive order and unresolved work numbers needed to finish a partial series page. */
 data class SeriesMemberRetry(val workNumbers: List<String>, val failedWorkNumbers: List<String>)
 
+/** Unverified archive rows and the filters requiring a detail lookup. */
+data class FilterMemberRetry(
+    val workKeys: List<String>,
+    val failedWorks: List<WorkSummary>,
+    val remaining: List<FacetValue>,
+)
+
 data class CatalogPage(
     val works: List<WorkSummary>,
     val page: Int,
     val hasMore: Boolean,
     val seriesRetry: SeriesMemberRetry? = null,
+    val filterRetry: FilterMemberRetry? = null,
 )
 
 interface SourceClient {
@@ -157,6 +165,12 @@ interface SourceClient {
     /** Rechecks unresolved members using the same filters that produced the page. */
     suspend fun retrySeriesMembers(previous: CatalogPage, filters: BrowseFilters): CatalogPage {
         require(previous.seriesRetry == null) { "此音源不支持重试系列成员" }
+        return previous
+    }
+
+    /** Rechecks only the works left unverified by a combined filter. */
+    suspend fun retryFilterMembers(previous: CatalogPage): CatalogPage {
+        require(previous.filterRetry == null) { "此音源不支持重试组合筛选" }
         return previous
     }
 

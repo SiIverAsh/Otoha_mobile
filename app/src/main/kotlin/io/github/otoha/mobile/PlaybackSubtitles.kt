@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 
@@ -39,11 +40,15 @@ internal class PlaybackSubtitles(
     private val current = MutableStateFlow(PlaybackSubtitleFrame())
     val state = current.asStateFlow()
 
-    fun attach(player: Player): AutoCloseable = Session(player)
+    /** Creates the session owned and closed by the playback service. */
+    fun attach(player: Player): Session = Session(player)
 
-    private inner class Session(private val player: Player) : Player.Listener, AutoCloseable {
+    /** Keeps one subtitle request active for the selected track. */
+    inner class Session internal constructor(private val player: Player) : Player.Listener, AutoCloseable {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private val online = MutableStateFlow(true)
         private var lastItem: MediaItem? = null
+        private var retrySource: SourceId? = null
         private var download: Job? = null
         private var boundary: Job? = null
 
@@ -53,6 +58,17 @@ internal class PlaybackSubtitles(
         }
 
         override fun onEvents(player: Player, events: Player.Events) = sync()
+
+        /** Retry only a transfer that failed before this network change. */
+        fun onNetworkChanged(available: Boolean) {
+            val source = retrySource
+            online.value = available
+            if (!available || source == null) return
+            val subtitle = current.value.subtitle ?: return
+            retrySource = null
+            current.value = current.value.copy(loading = true, error = null)
+            startDownload(subtitle, source)
+        }
 
         private fun sync() {
             val item = player.currentMediaItem
@@ -76,15 +92,24 @@ internal class PlaybackSubtitles(
             val previous = current.value
             if (previous.mediaId == item?.mediaId && previous.subtitle == subtitle) return
             download?.cancel()
+            retrySource = null
             val source = SourceId.entries.firstOrNull { it.name == extras?.getString(MediaExtras.SOURCE) }
             val canLoad = subtitle != null && source != null
             current.value = PlaybackSubtitleFrame(mediaId = item?.mediaId, subtitle = subtitle, loading = canLoad)
             if (subtitle == null || source == null) return
+            startDownload(subtitle, source)
+        }
+
+        private fun startDownload(subtitle: Subtitle, source: SourceId) {
             download = scope.launch {
                 val cues = try {
-                    load(subtitle, source).filter { it.text.isNotBlank() }
-                } catch (_: IOException) {
+                    retryIdempotentRead {
+                        online.first { it }
+                        load(subtitle, source)
+                    }.filter { it.text.isNotBlank() }
+                } catch (error: IOException) {
                     ensureActive()
+                    if (error.canRetryOnReconnect()) retrySource = source
                     current.value = current.value.copy(loading = false, error = "字幕暂不可用")
                     return@launch
                 } catch (_: IllegalArgumentException) {

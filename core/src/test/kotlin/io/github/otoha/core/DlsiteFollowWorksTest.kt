@@ -43,6 +43,31 @@ class DlsiteFollowWorksTest {
         assertEquals("2026-12-01", circleWorks.single().releaseDate)
     }
 
+    @Test fun maniaxSearchKeepsWorksLinkedToTheAixStorefront() {
+        val url = dlsiteFollowUrl(actor, DlsiteStorefront.MANIAX)
+        val html = results(row("RJ123456") + row("RJ01234567", storefront = "aix"))
+
+        val works = parseDlsiteFollowWorks(html, url, actor)
+
+        assertEquals(listOf("RJ123456", "RJ01234567"), works.map { it.workNumber })
+        assertEquals("https://www.dlsite.com/aix/work/=/product_id/RJ01234567.html", works.last().url)
+        assertEquals(ContentRating.R18, works.last().rating)
+    }
+
+    @Test fun aixLinksStillRequireTheExpectedHostAndProductNumber() {
+        val url = dlsiteFollowUrl(actor, DlsiteStorefront.MANIAX)
+        val card = row("RJ123456", storefront = "aix")
+        val invalidLinks = listOf(
+            "https://example.org/aix/work/=/product_id/RJ123456.html",
+            "/aix/work/=/product_id/RJ123457.html",
+            "/unknown/work/=/product_id/RJ123456.html",
+        )
+        for (link in invalidLinks) {
+            val html = results(card.replace("/aix/work/=/product_id/RJ123456.html", link))
+            assertFailsWith<SourceException> { parseDlsiteFollowWorks(html, url, actor) }
+        }
+    }
+
     @Test fun distinguishesARecognizedEmptySearchFromAnUnreadableResponse() {
         val url = dlsiteFollowUrl(circle, DlsiteStorefront.MANIAX)
         val noMatches = """<div id="search_result_list" class="loading_display_open"><div class="work_not_found"></div></div>"""

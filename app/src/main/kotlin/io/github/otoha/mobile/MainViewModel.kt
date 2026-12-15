@@ -12,6 +12,7 @@ import io.github.otoha.core.CatalogPage
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.FilterMemberRetry
 import io.github.otoha.core.LanguageEdition
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.ReleaseOrder
@@ -54,6 +55,9 @@ private const val RECOMMENDATION_LIMIT = 15
 private const val RECOMMENDATION_REFERENCE_LIMIT = 200
 private const val MAX_KNOWN_WORKS = 600
 private const val SERIES_LOOKUP_CONCURRENCY = 3
+private const val CATALOG_PAGE_CACHE_SIZE = 6
+private const val SEARCH_PAGE_CACHE_SIZE = 6
+private const val FACET_LIST_CACHE_SIZE = 4
 
 private const val METADATA_CACHE_SIZE = 64
 private const val RELEASE_DATE_CACHE_SIZE = 256
@@ -79,10 +83,12 @@ data class CatalogUi(
     val request: Request? = null,
     val seriesRetry: SeriesMemberRetry? = null,
     val totalPages: Int? = null,
+    val filterRetry: FilterMemberRetry? = null,
 ) {
     data class Request(val page: Int, val error: String? = null)
 
     val loading: Boolean get() = request != null && request.error == null
+    internal val hasMissingWorks: Boolean get() = seriesRetry != null || filterRetry != null
     internal val lastPage: Int? get() = if (hasMore) totalPages else page
 
     internal fun canLoad(target: Int): Boolean = !loading && target > 0 &&
@@ -110,7 +116,10 @@ data class SearchUi(
     val keyword: String = "",
     val pages: Map<SourceId, CatalogUi> = emptyMap(),
     val releaseOrder: ReleaseOrder? = null,
+    val source: SourceId = SourceId.ASMR_ONE,
 )
+
+private data class SearchKey(val source: SourceId, val keyword: String, val order: ReleaseOrder?)
 
 data class MainUi(
     val source: SourceId = SourceId.ASMR_ONE,
@@ -163,21 +172,21 @@ class MainViewModel internal constructor(
     val player = PlayerConnection(app, store, deferInitialConnect = deferPlayerConnect)
     private val mutableState = MutableStateFlow(MainUi())
     val state = mutableState.asStateFlow()
-    private val catalogs = CatalogPageCache<CatalogKey>(capacity = 12)
+    private val catalogs = CatalogPageCache<CatalogKey>(capacity = CATALOG_PAGE_CACHE_SIZE)
     private val catalogFiltersBySource = mutableMapOf<SourceId, BrowseFilters>()
     private var detailFilter: DetailFilter? = null
-    private val searchPages = CatalogPageCache<SourceId>(capacity = 8)
+    private val searchPages = CatalogPageCache<SearchKey>(capacity = SEARCH_PAGE_CACHE_SIZE)
     private val knownWorks = object : LinkedHashMap<String, WorkSummary>(256, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WorkSummary>?): Boolean =
             size > MAX_KNOWN_WORKS
     }
-    private val worksWithoutSeries = mutableSetOf<String>()
-    private val worksWithoutLanguageEditions = mutableSetOf<String>()
+    private val worksWithoutSeries = LruCache<String, Unit>(METADATA_CACHE_SIZE)
+    private val worksWithoutLanguageEditions = LruCache<String, Unit>(METADATA_CACHE_SIZE)
     private val metadataCache = LruCache<String, WorkMetadata>(METADATA_CACHE_SIZE)
     private val languageInfoCache = LruCache<String, WorkLanguageInfo>(METADATA_CACHE_SIZE)
     private val releaseDates = LruCache<String, CachedReleaseDate>(RELEASE_DATE_CACHE_SIZE)
     private val releaseDateLookup = Mutex()
-    private val facetCache = mutableMapOf<Pair<SourceId, FacetKind>, List<FacetValue>>()
+    private val facetCache = LruCache<Pair<SourceId, FacetKind>, List<FacetValue>>(FACET_LIST_CACHE_SIZE)
     private val recommendationsVisible = MutableStateFlow(false)
     private val recommendationCatalog = RecommendationCatalog(sourceFor, ::revision)
     private val followChecker = FollowUpdateChecker(
@@ -193,7 +202,7 @@ class MainViewModel internal constructor(
     private var facetGeneration = 0
     private val browseRequests = CatalogRequestGate()
     private var browseJob: Job? = null
-    private val searchJobs = mutableMapOf<SourceId, Job>()
+    private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var detailRef: WorkRef? = null
     private var restoreJob: Job? = null
@@ -214,12 +223,11 @@ class MainViewModel internal constructor(
             combine(recommendationsVisible, store.incognito, store.data) { visible, incognito, data ->
                 if (visible && !incognito) RecommendationPreferences.from(data) else null
             }.distinctUntilChanged().collectLatest { preferences ->
-                if (state.value.recommendations.isNotEmpty()) {
+                if (preferences == null) {
                     mutableState.value = state.value.copy(recommendations = emptyList())
-                }
-                if (preferences != null) {
+                } else {
                     if (deferPlayerConnect) kotlinx.coroutines.yield()
-                    loadRecommendations(preferences)
+                    refreshRecommendations(preferences)
                 }
             }
         }
@@ -230,29 +238,56 @@ class MainViewModel internal constructor(
         recommendationsVisible.value = visible
     }
 
-    private suspend fun loadRecommendations(preferences: RecommendationPreferences) {
+    private suspend fun refreshRecommendations(preferences: RecommendationPreferences) {
         val favorites = CatalogVisibility.from(preferences.favorites, preferences.showRestricted).visible
-        if (favorites.isEmpty() && preferences.tagClicks.isEmpty()) return
+        if (favorites.isEmpty() && preferences.tagClicks.isEmpty()) {
+            mutableState.value = state.value.copy(recommendations = emptyList())
+            return
+        }
+        // Observe before fetching so a reconnection during a failed read is not lost.
+        val networkVersion = MutableStateFlow(0L)
+        val monitor = PlaybackNetworkMonitor(app) { online -> if (online) networkVersion.value++ }
+        monitor.start(onNetworkReplaced = { networkVersion.value++ })
+        try {
+            while (canPublishRecommendations(preferences)) {
+                val version = networkVersion.value
+                if (!loadRecommendations(preferences, favorites)) return
+                networkVersion.first { it != version }
+            }
+        } finally {
+            monitor.close()
+        }
+    }
+
+    /** Returns true when a tag list or candidate page is still missing. */
+    private suspend fun loadRecommendations(
+        preferences: RecommendationPreferences,
+        favorites: List<WorkSummary>,
+    ): Boolean {
         val nowMs = System.currentTimeMillis()
         val referenceWorks = knownWorks.values.toList().takeLast(RECOMMENDATION_REFERENCE_LIMIT).filter(::visible)
         val localCandidates = referenceWorks.map { RecommendationCandidate(it) }
         val excluded = preferences.favorites + preferences.recent
         val localTags = ((favorites + referenceWorks).flatMap { it.facets } + preferences.tagClicks.map { it.tag })
             .filter { it.kind == FacetKind.TAG && it.queryValue.isNotBlank() }
+        val previous = state.value.recommendations.filter(::visible)
         val localResults = withContext(computationDispatcher) {
             val local = WorkRecommendations(localTags, referenceWorks, excluded)
             val interests = local.interests(favorites, preferences.tagClicks, nowMs)
             if (interests.isEmpty()) return@withContext null
-            local.rank(interests, localCandidates).take(RECOMMENDATION_LIMIT)
-        } ?: return
-        if (!canPublishRecommendations(preferences)) return
-        mutableState.value = state.value.copy(recommendations = localResults)
+            val retained = previous.filterNot(local::isExcluded)
+            (retained + local.rank(interests, localCandidates)).distinctBy { it.ref.key }.take(RECOMMENDATION_LIMIT)
+        }
+        if (!canPublishRecommendations(preferences)) return false
+        mutableState.value = state.value.copy(recommendations = localResults.orEmpty())
+        if (localResults == null) return false
 
         // Resolve saved tag IDs before choosing either query set.
-        val options = coroutineScope {
-            SourceId.entries.map { source -> async { recommendationTagOptions(source) } }.awaitAll().flatten()
-        } + localTags
+        val tagLists = coroutineScope {
+            SourceId.entries.map { source -> async { recommendationTagOptions(source) } }.awaitAll()
+        }
         val (recommendations, interests, queries) = withContext(computationDispatcher) {
+            val options = tagLists.filterNotNull().flatten() + localTags
             val ranking = WorkRecommendations(options, referenceWorks, excluded)
             val weights = ranking.interests(favorites, preferences.tagClicks, nowMs)
             Triple(ranking, weights, ranking.queryTags(weights))
@@ -262,31 +297,34 @@ class MainViewModel internal constructor(
             queries,
             showRestricted = preferences.showRestricted,
         )
+        val incomplete = remote.incomplete || tagLists.any { it == null }
         val results = withContext(computationDispatcher) {
-            val visible = remote.filter { preferences.showRestricted || it.work.rating == ContentRating.GENERAL }
-            recommendations.rank(interests, localCandidates + visible).take(RECOMMENDATION_LIMIT)
+            val visible = remote.candidates.filter { preferences.showRestricted || it.work.rating == ContentRating.GENERAL }
+            val ranked = recommendations.rank(interests, localCandidates + visible)
+            val combined = if (incomplete) (ranked + localResults).distinctBy { it.ref.key } else ranked
+            combined.take(RECOMMENDATION_LIMIT)
         }
-        if (canPublishRecommendations(preferences)) {
-            mutableState.value = state.value.copy(recommendations = results)
-        }
+        if (!canPublishRecommendations(preferences)) return false
+        mutableState.value = state.value.copy(recommendations = results)
+        return incomplete
     }
 
     private fun canPublishRecommendations(preferences: RecommendationPreferences): Boolean =
         recommendationsVisible.value && !store.incognito.value && preferences == RecommendationPreferences.from(store.data.value)
 
-    private suspend fun recommendationTagOptions(source: SourceId): List<FacetValue> {
+    private suspend fun recommendationTagOptions(source: SourceId): List<FacetValue>? {
         val key = source to FacetKind.TAG
         facetCache[key]?.let { return it }
         val requestRevision = revision(source)
         return try {
             val options = fetchFacetOptions(source, FacetKind.TAG)
             currentCoroutineContext().ensureActive()
-            if (requestRevision != revision(source)) return emptyList()
-            facetCache[key] = options
+            if (requestRevision != revision(source)) return null
+            facetCache.put(key, options)
             options
         } catch (error: IOException) {
             Log.w("MainViewModel", "Could not get tags from $source (${error.javaClass.simpleName})")
-            emptyList()
+            null
         }
     }
 
@@ -325,7 +363,7 @@ class MainViewModel internal constructor(
         browseRequests.invalidate()
         closeFacetPicker()
         val key = next.key
-        if (resetPage) catalogs.invalidate { it == key }
+        val cached = if (resetPage) catalogs.get(key, 1) else catalogs.latest(key)
         // Keep the shared choice out of both sources' local filters.
         val carried = detailFilter?.forSource(next.source)?.takeIf { it in next.filters.values }
         if (next.pendingFacet == null && carried == null) detailFilter = null
@@ -333,7 +371,7 @@ class MainViewModel internal constructor(
         mutableState.value = state.value.copy(source = next.source, category = next.category, filters = next.filters,
             pendingFacet = next.pendingFacet,
             asmrOneReleaseOrder = if (next.source == SourceId.ASMR_ONE) next.releaseOrder else state.value.asmrOneReleaseOrder,
-            catalog = catalogs.latest(key)?.withKnownSeries() ?: CatalogUi(), message = null)
+            catalog = cached?.withKnownSeries() ?: CatalogUi(), message = null)
         if (state.value.catalog.page == 0) loadCatalogPage(1)
     }
     fun selectFacet(value: FacetValue) {
@@ -436,12 +474,11 @@ class MainViewModel internal constructor(
         if (renderedKey == selection().key) loadCatalogPage(page)
     }
 
-    /** Retries only the missing members of the series page still on screen. */
-    internal fun retrySeriesMembers(renderedKey: CatalogKey, page: Int) {
+    /** Retries only unresolved works on the page still on screen. */
+    internal fun retryMissingWorks(renderedKey: CatalogKey, page: Int) {
         val current = state.value.catalog
-        val pending = current.seriesRetry ?: return
-        if (renderedKey != selection().key || page != current.page) return
-        loadCatalogPage(page, CatalogPage(current.works, page, current.hasMore, pending))
+        if (!current.hasMissingWorks || renderedKey != selection().key || page != current.page) return
+        loadCatalogPage(page, CatalogPage(current.works, page, current.hasMore, current.seriesRetry, current.filterRetry))
     }
 
     private fun loadCatalogPage(page: Int, partialPage: CatalogPage? = null) {
@@ -473,10 +510,13 @@ class MainViewModel internal constructor(
                 (source == SourceId.ASMR18 && requestedSelection.filters.values.size > 1 &&
                     requestedSelection.filters.values.any { it.kind != FacetKind.TAG })
             val result = fetchPage(old, page, allowEmptyLastPage = locallyFiltered) {
-                if (partialPage != null) client.retrySeriesMembers(partialPage, requestedSelection.filters)
-                else client.filteredBrowse(
-                    page, requestedSelection.category, requestedSelection.filters, requestedSelection.releaseOrder,
-                )
+                when {
+                    partialPage == null -> client.filteredBrowse(
+                        page, requestedSelection.category, requestedSelection.filters, requestedSelection.releaseOrder,
+                    )
+                    partialPage.filterRetry != null -> client.retryFilterMembers(partialPage)
+                    else -> client.retrySeriesMembers(partialPage, requestedSelection.filters)
+                }
             }
             if (!browseRequests.accepts(requestToken, selection().key, revision(source))) return@launch
             if (result.request == null) {
@@ -529,26 +569,45 @@ class MainViewModel internal constructor(
         val options = cached ?: withContext(computationDispatcher) { fetchFacetOptions(source, kind) }
         val match = withContext(computationDispatcher) { FacetDiscovery.match(detail.origin, options + known) }
         currentCoroutineContext().ensureActive()
-        facetCache[key] = options
+        facetCache.put(key, options)
         return match
     }
 
     fun search(raw: String) {
         val keyword = raw.trim()
         if (keyword.isEmpty()) return
-        searchJobs.values.forEach { it.cancel() }
-        searchPages.clear()
-        mutableState.value = state.value.copy(search = SearchUi(keyword, releaseOrder = state.value.search.releaseOrder))
-        SourceId.entries.forEach { loadSearchPage(it, 1) }
+        val search = state.value.search
+        if (search.keyword == keyword) {
+            if (search.pages[search.source]?.loading == true) return
+            // Explicitly submitting the current query requests fresh results.
+            searchPages.invalidate { it.keyword == keyword }
+        }
+        searchJob?.cancel()
+        mutableState.value = state.value.copy(search = search.copy(keyword = keyword, pages = emptyMap()))
+        loadSearchPage(search.source, 1)
+    }
+
+    /** A search tab requests its first page only when selected. */
+    internal fun selectSearchSource(source: SourceId) {
+        val search = state.value.search
+        if (source == search.source) return
+        searchJob?.cancel()
+        val pages = search.pages.toMutableMap()
+        val leaving = pages[search.source]
+        if (leaving != null && leaving.loading) {
+            if (leaving.page == 0) pages.remove(search.source)
+            else pages[search.source] = leaving.copy(request = null)
+        }
+        mutableState.value = state.value.copy(search = search.copy(source = source, pages = pages))
+        if (source !in pages) loadSearchPage(source, 1)
     }
 
     /** Restarts only the ASMR.one search when its release order changes. */
     internal fun selectSearchReleaseOrder(order: ReleaseOrder?) {
         val search = state.value.search
-        if (search.releaseOrder == order) return
         val source = SourceId.ASMR_ONE
-        searchJobs[source]?.cancel()
-        searchPages.invalidate { it == source }
+        if (search.source != source || search.releaseOrder == order) return
+        searchJob?.cancel()
         mutableState.value = state.value.copy(search = search.copy(releaseOrder = order, pages = search.pages - source))
         if (search.keyword.isNotEmpty()) loadSearchPage(source, 1)
     }
@@ -556,21 +615,22 @@ class MainViewModel internal constructor(
     fun loadSearchPage(source: SourceId, page: Int) {
         val search = state.value.search
         val old = search.pages[source] ?: CatalogUi()
-        if (search.keyword.isEmpty()) return
+        if (search.keyword.isEmpty() || source != search.source) return
         if (!old.canLoad(page) && !old.canJumpTo(page)) return
-        searchPages.get(source, page)?.let { cached ->
+        val order = search.releaseOrder.takeIf { source == SourceId.ASMR_ONE }
+        val key = SearchKey(source, search.keyword, order)
+        searchPages.get(key, page)?.let { cached ->
             updateSearchPage(source, cached)
             return
         }
         val client = sourceFor(source)
         updateSearchPage(source, old.copy(request = CatalogUi.Request(page)))
-        searchJobs[source] = viewModelScope.launch {
-            val order = if (source == SourceId.ASMR_ONE) search.releaseOrder else null
+        searchJob = viewModelScope.launch {
             val result = fetchPage(old, page) { client.search(search.keyword, page, order) }
             // The previous query or mirror can be cancelled while the network response is arriving.
             currentCoroutineContext().ensureActive()
             if (result.request == null) {
-                searchPages.put(source, result)
+                searchPages.put(key, result)
                 rememberWorks(result.works)
             }
             updateSearchPage(source, result)
@@ -593,7 +653,10 @@ class MainViewModel internal constructor(
             check(allowEmptyLastPage || page == 1 || result.hasMore || result.works.isNotEmpty()) {
                 "该页没有作品，请确认页码后重试"
             }
-            CatalogUi(result.works.distinctBy { it.ref.key }, page, result.hasMore, seriesRetry = result.seriesRetry)
+            CatalogUi(
+                result.works.distinctBy { it.ref.key }, page, result.hasMore,
+                seriesRetry = result.seriesRetry, filterRetry = result.filterRetry,
+            )
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -721,14 +784,14 @@ class MainViewModel internal constructor(
             }
             return
         }
-        val cached = facetCache.containsKey(source to kind)
+        val cached = facetCache[source to kind] != null
         mutableState.value = state.value.copy(facetPicker = pickerState(source, kind, !cached || reload))
         if (cached && !reload) return
         facetJob = viewModelScope.launch {
             try {
                 val options = fetchFacetOptions(source, kind)
                 if (generation != facetGeneration || revision(source) != requestRevision || state.value.source != source) return@launch
-                facetCache[source to kind] = options
+                facetCache.put(source to kind, options)
                 mutableState.value = state.value.copy(facetPicker = pickerState(source, kind, false))
             } catch (cancel: CancellationException) { throw cancel
             } catch (error: Exception) {
@@ -759,7 +822,7 @@ class MainViewModel internal constructor(
         val key = work.ref.key
         if (withKnownSeries(work).series != null) return true
         val cached = if (reload) null else metadataCache.get(key)
-        if (cached == null && !reload && key in worksWithoutSeries) return true
+        if (cached == null && !reload && worksWithoutSeries[key] != null) return true
         currentCoroutineContext().ensureActive()
         val series = try {
             if (cached != null) cached.series else client.lookupSeries(work)
@@ -769,7 +832,7 @@ class MainViewModel internal constructor(
         }
         currentCoroutineContext().ensureActive()
         if (series == null) {
-            worksWithoutSeries += key
+            worksWithoutSeries.put(key, Unit)
         } else {
             val known = knownWorks[key] ?: work
             rememberWorks(listOf(known.copy(facets = known.facets.filterNot { it.kind == FacetKind.SERIES } + series)))
@@ -974,7 +1037,7 @@ class MainViewModel internal constructor(
                 return
             }
         }
-        if (key in worksWithoutLanguageEditions) return
+        if (worksWithoutLanguageEditions[key] != null) return
         currentCoroutineContext().ensureActive()
         val info = try {
             client.lookupLanguageEditions(work)
@@ -984,7 +1047,7 @@ class MainViewModel internal constructor(
         }
         currentCoroutineContext().ensureActive()
         if (info == null || (info.originalWorkNumber.isEmpty() && info.languageEditions.isEmpty())) {
-            worksWithoutLanguageEditions += key
+            worksWithoutLanguageEditions.put(key, Unit)
         } else {
             val known = knownWorks[key] ?: work
             rememberWorks(
@@ -1077,8 +1140,8 @@ class MainViewModel internal constructor(
             asmrOneRevision++
             catalogs.invalidate { it.source == SourceId.ASMR_ONE }
             recommendationCatalog.invalidate(SourceId.ASMR_ONE)
-            searchPages.invalidate { it == SourceId.ASMR_ONE }
-            facetCache.keys.filter { it.first == SourceId.ASMR_ONE }.toList().forEach { facetCache.remove(it) }
+            searchPages.invalidate { it.source == SourceId.ASMR_ONE }
+            FacetKind.entries.forEach { facetCache.remove(SourceId.ASMR_ONE to it) }
             if (state.value.facetPicker?.source == SourceId.ASMR_ONE) closeFacetPicker()
             if (detailRef?.source == SourceId.ASMR_ONE) closeDetail()
             if (restoreSource == SourceId.ASMR_ONE) {
@@ -1093,10 +1156,10 @@ class MainViewModel internal constructor(
                 mutableState.value = state.value.copy(catalog = CatalogUi())
                 loadCatalogPage(1)
             }
-            if (state.value.search.keyword.isNotEmpty()) {
-                searchJobs[SourceId.ASMR_ONE]?.cancel()
-                updateSearchPage(SourceId.ASMR_ONE, CatalogUi())
-                loadSearchPage(SourceId.ASMR_ONE, 1)
+            val search = state.value.search
+            if (SourceId.ASMR_ONE in search.pages) {
+                if (search.source == SourceId.ASMR_ONE) searchJob?.cancel()
+                mutableState.value = state.value.copy(search = search.copy(pages = search.pages - SourceId.ASMR_ONE))
             }
             message("ASMR.one 镜像设置已应用")
         } catch (error: Exception) { message(error.message ?: "无法保存镜像设置") }

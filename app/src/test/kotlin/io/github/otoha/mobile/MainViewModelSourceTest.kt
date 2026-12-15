@@ -1,6 +1,8 @@
 package io.github.otoha.mobile
 
 import android.content.ComponentName
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Looper
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -54,6 +56,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -251,7 +255,8 @@ class MainViewModelSourceTest {
         viewModel.openFacetPicker(one.source, FacetKind.TAG)
         viewModel.selectTags(one.source, emptyList())
         assertTrue(viewModel.state.value.filters.isEmpty)
-        assertEquals(listOf(1, 1, 2, 1, 1), one.pagesRequested)
+        // Clearing the filters reopens the unfiltered first page from memory.
+        assertEquals(listOf(1, 1, 2, 1), one.pagesRequested)
     }
 
     @Test
@@ -403,6 +408,7 @@ class MainViewModelSourceTest {
         eighteen.taggedPages = mapOf(1 to listOf(member))
         viewModel.selectSource(eighteen.source)
         viewModel.search("Work")
+        viewModel.selectSearchSource(eighteen.source)
         viewModel.browseFacet(series)
         assertEquals(BrowseFilters(listOf(series)), viewModel.state.value.filters)
         assertEquals(listOf(member), viewModel.state.value.catalog.works)
@@ -735,16 +741,49 @@ class MainViewModelSourceTest {
     }
 
     @Test
+    fun reopeningAFilterReusesItsFirstPageUntilExplicitRefresh() {
+        val key = CatalogSelection().withFacet(one.tag).key
+        viewModel.browseFacet(one.tag)
+        viewModel.loadCatalogPage(key, 2)
+        viewModel.clearFacets()
+        viewModel.browseFacet(one.tag)
+        assertEquals(1, viewModel.state.value.catalog.page)
+        assertEquals(listOf(1, 1, 2), one.pagesRequested)
+        viewModel.loadCatalogPage(key, 1)
+        viewModel.loadCatalogPage(key, 2)
+        assertEquals(listOf(1, 1, 2, 1, 2), one.pagesRequested)
+    }
+
+    @Test
+    fun searchOnlyLoadsTheSelectedSourceAndReusesRecentQueriesByPage() {
+        viewModel.search("Work")
+        assertTrue(eighteen.searchOrders.isEmpty())
+        viewModel.loadSearchPage(one.source, 2)
+        viewModel.search("Other")
+        viewModel.search(" Work ")
+        viewModel.loadSearchPage(one.source, 2)
+        assertEquals(listOf(1, 1, 2, 1), one.pagesRequested)
+        viewModel.selectSearchSource(eighteen.source)
+        assertEquals(listOf(1), eighteen.pagesRequested)
+        viewModel.selectSearchSource(one.source)
+        assertEquals(2, viewModel.state.value.search.pages.getValue(one.source).page)
+        assertEquals(listOf(1, 1, 2, 1), one.pagesRequested)
+    }
+
+    @Test
     fun reorderingSearchRestartsOnlyAsmrOneAndDiscardsItsOldPages() {
         viewModel.search("Work")
         viewModel.loadSearchPage(one.source, 2)
+        viewModel.selectSearchSource(eighteen.source)
         viewModel.loadSearchPage(eighteen.source, 2)
+        viewModel.selectSearchSource(one.source)
         viewModel.selectSearchReleaseOrder(ReleaseOrder.DESCENDING)
         assertEquals(1, viewModel.state.value.search.pages.getValue(one.source).page)
         assertEquals(2, viewModel.state.value.search.pages.getValue(eighteen.source).page)
         viewModel.loadSearchPage(one.source, 2)
         viewModel.selectSearchReleaseOrder(ReleaseOrder.ASCENDING)
         viewModel.search("New query")
+        viewModel.selectSearchSource(eighteen.source)
 
         assertEquals(listOf(null, null, ReleaseOrder.DESCENDING, ReleaseOrder.DESCENDING,
             ReleaseOrder.ASCENDING, ReleaseOrder.ASCENDING), one.searchOrders)
@@ -1045,6 +1084,44 @@ class MainViewModelSourceTest {
     }
 
     @Test
+    fun reconnectingOnlyReloadsMissingRecommendationPages() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).declareComponentUnbindable(ComponentName(app, PlaybackService::class.java))
+        val connectivity = shadowOf(app.getSystemService(ConnectivityManager::class.java))
+        connectivity.setActiveNetworkInfo(null)
+        val saved = one.work.copy(
+            ref = WorkRef(one.source, "345678"), workNumber = "RJ345678", facets = listOf(one.tag),
+        )
+        val first = one.work.copy(facets = listOf(one.tag))
+        val recovered = eighteen.work.copy(ref = WorkRef(eighteen.source, "allages/rj234567"), workNumber = "RJ234567")
+        one.taggedPages = mapOf(1 to listOf(first))
+        eighteen.taggedPages = mapOf(1 to listOf(recovered))
+        eighteen.failedFilteredPage = 1
+        viewModel.store.toggleFavorite(saved)
+        val existing = connectivity.networkCallbacks.toSet()
+        viewModel.setRecommendationsVisible(true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(first), viewModel.state.value.recommendations)
+
+        eighteen.failedFilteredPage = null
+        val wifi = ShadowNetwork.newInstance(41)
+        val online = ShadowNetworkCapabilities.newInstance().also {
+            shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+        for (listener in connectivity.networkCallbacks - existing) {
+            listener.onAvailable(wifi)
+            listener.onCapabilitiesChanged(wifi, online)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(setOf(first, recovered), viewModel.state.value.recommendations.toSet())
+        assertEquals(1, one.filteredRequests.size)
+        assertEquals(listOf(1, 1), eighteen.pagesRequested)
+        viewModel.setRecommendationsVisible(false)
+        assertEquals(existing, connectivity.networkCallbacks.toSet())
+    }
+
+    @Test
     fun partialSeriesPageRetainsItsRetryWhenPagingAndOnlyRetriesMissingWorks() {
         val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
         val filters = BrowseFilters(listOf(series))
@@ -1065,12 +1142,12 @@ class MainViewModelSourceTest {
 
         viewModel.browseFacet(series)
         viewModel.loadCatalogPage(key, 2)
-        viewModel.retrySeriesMembers(key, 1)
+        viewModel.retryMissingWorks(key, 1)
         assertEquals(0, attempts)
         viewModel.loadCatalogPage(key, 1)
         assertEquals(pending, viewModel.state.value.catalog.seriesRetry)
-        viewModel.retrySeriesMembers(key, 1)
-        viewModel.retrySeriesMembers(key, 1)
+        viewModel.retryMissingWorks(key, 1)
+        viewModel.retryMissingWorks(key, 1)
         assertEquals(listOf(first), viewModel.state.value.catalog.works)
         assertEquals(1, attempts)
         retried.complete(CatalogPage(listOf(first, second), 1, hasMore = true))
@@ -1088,6 +1165,7 @@ class MainViewModelSourceTest {
         var tagOptions = listOf(tag)
         var loadOptions: suspend (FacetKind) -> List<FacetValue> = { kind -> tagOptions.map { it.copy(kind = kind) } }
         var taggedPages = mapOf(1 to listOf(work), 2 to listOf(work))
+        var failedFilteredPage: Int? = null
         var partialPages = emptyMap<Int, CatalogPage>()
         var retryMembers: suspend (CatalogPage, BrowseFilters) -> CatalogPage =
             { _, _ -> error("Unexpected series member retry") }
@@ -1115,6 +1193,7 @@ class MainViewModelSourceTest {
             filteredRequests += filters
             filteredOrders += order
             pagesRequested += page
+            if (page == failedFilteredPage) throw IOException("offline")
             partialPages[page]?.let { return it }
             return CatalogPage(taggedPages.getValue(page), page, hasMore = page + 1 in taggedPages)
         }

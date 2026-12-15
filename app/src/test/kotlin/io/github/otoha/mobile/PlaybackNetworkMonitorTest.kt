@@ -24,8 +24,9 @@ class PlaybackNetworkMonitorTest {
         manager.setActiveNetworkInfo(null)
         val existing = manager.networkCallbacks.toSet()
         val updates = mutableListOf<Boolean>()
+        var replacements = 0
         val monitor = PlaybackNetworkMonitor(app) { updates.add(it) }
-        monitor.start()
+        monitor.start { replacements++ }
         val listener = (manager.networkCallbacks - existing).single()
         val wifi = ShadowNetwork.newInstance(41)
         val mobile = ShadowNetwork.newInstance(42)
@@ -40,11 +41,14 @@ class PlaybackNetworkMonitorTest {
             listener.onCapabilitiesChanged(wifi, pending)
             assertEquals(listOf(false), updates)
             listener.onCapabilitiesChanged(wifi, validated)
+            assertEquals(0, replacements)
             listener.onAvailable(mobile)
             listener.onLost(wifi)
             listener.onCapabilitiesChanged(wifi, pending)
             listener.onCapabilitiesChanged(mobile, validated)
+            listener.onCapabilitiesChanged(mobile, validated)
             assertEquals(listOf(false, true), updates)
+            assertEquals(1, replacements)
             listener.onLost(mobile)
             assertEquals(listOf(false, true, false), updates)
         } finally {
