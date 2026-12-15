@@ -1,12 +1,17 @@
 package io.github.otoha.mobile
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -21,10 +26,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import io.github.otoha.core.AsmrOneParser
 import io.github.otoha.core.WorkSummary
@@ -84,24 +92,25 @@ internal fun WorkMetadataBubble(
     val metadata = (result as? WorkMetadataResult.Loaded)?.metadata
     val actors = (work.actors + metadata?.actors.orEmpty()).distinct()
     val tags = work.tags.ifEmpty { metadata?.tags.orEmpty() }
+    val colors = MaterialTheme.colorScheme
     DropdownMenu(
         expanded = true,
         onDismissRequest = onDismiss,
-        modifier = Modifier.width(288.dp).heightIn(max = 400.dp).semantics { paneTitle = "作品资料" },
-        shape = MaterialTheme.shapes.large,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        offset = DpOffset(0.dp, 6.dp),
+        modifier = Modifier.width(316.dp).heightIn(max = 468.dp).semantics { paneTitle = "作品资料" },
+        shape = RoundedCornerShape(26.dp),
+        containerColor = colors.surface,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
     ) {
+        MetadataHeader(work)
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            Text(work.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-            Text(
-                listOf(work.ref.source.displayName(), work.workNumber).filter(String::isNotBlank).joinToString(" · "),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            HorizontalDivider()
+            MetadataField("社团", metadata?.circle.orEmpty().ifBlank { work.circle })
+            MetadataField("系列", (work.series ?: metadata?.series)?.name.orEmpty())
+            MetadataField("声优", actors.joinToString(" / "))
             when (val response = result) {
                 null -> MetadataField("画师", "正在读取署名…")
                 is WorkMetadataResult.Loaded -> {
@@ -112,20 +121,81 @@ internal fun WorkMetadataBubble(
                 }
                 WorkMetadataResult.Unavailable -> MetadataField("画师", "暂无商品资料")
                 WorkMetadataResult.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("作品署名读取失败", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "作品署名读取失败",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.error,
+                    )
                     OtohaTextButton(onClick = onRetry, label = "重试")
                 }
             }
-            MetadataField("社团", metadata?.circle.orEmpty().ifBlank { work.circle })
-            MetadataField("系列", (work.series ?: metadata?.series)?.name.orEmpty())
-            MetadataField("声优", actors.joinToString(" / "))
             MetadataField("发售日", metadata?.releaseDate.orEmpty().ifBlank { releaseDate })
             if (work.languageEditions.size >= 2) {
                 MetadataField("语言版本", work.languageEditions.joinToString(" / ") { it.label })
             }
             MetadataField("内容分级", PlayerInfo.ratingLabel(work.rating).orEmpty())
-            MetadataField("标签", tags.joinToString(" · "))
-            OtohaTextButton(onClick = onDismiss, label = "关闭", modifier = Modifier.align(Alignment.End))
+            if (tags.isNotEmpty()) {
+                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
+                MetadataTags(tags)
+            }
+        }
+        OtohaTextButton(
+            onClick = onDismiss,
+            label = "关闭",
+            modifier = Modifier.align(Alignment.End).padding(end = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun MetadataHeader(work: WorkSummary) {
+    val colors = MaterialTheme.colorScheme
+    val wash = Brush.linearGradient(
+        listOf(colors.primaryContainer.copy(alpha = 0.72f), colors.tertiaryContainer.copy(alpha = 0.28f)),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+            .background(wash, RoundedCornerShape(19.dp))
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Cover(work, Modifier.width(72.dp).aspectRatio(4f / 3f))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                listOf(work.ref.source.displayName(), work.workNumber).filter(String::isNotBlank).joinToString(" · "),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.primary,
+            )
+            Text(
+                work.title,
+                modifier = Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetadataTags(tags: List<String>) {
+    val wave = rememberTagWave()
+    val colors = MaterialTheme.colorScheme
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        tags.forEachIndexed { index, tag ->
+            Text(
+                tag,
+                modifier = Modifier.floatingTag(wave, index)
+                    .background(colors.primaryContainer.copy(alpha = 0.58f), RoundedCornerShape(50))
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                color = colors.onPrimaryContainer,
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
     }
 }
@@ -136,10 +206,10 @@ private fun MetadataField(label: String, value: String) {
     Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
         Text(
             label,
-            Modifier.width(64.dp),
+            Modifier.width(68.dp).alignByBaseline(),
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.primary,
         )
-        Text(value, style = MaterialTheme.typography.bodyMedium)
+        Text(value, modifier = Modifier.weight(1f).alignByBaseline(), style = MaterialTheme.typography.bodyMedium)
     }
 }

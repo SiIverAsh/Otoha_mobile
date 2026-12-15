@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -50,6 +52,7 @@ private const val RECORD_DEGREES = 360f
 private const val LABEL_FRACTION = 0.66f
 private const val GROOVE_COUNT = 14
 private val RecordSize = 224.dp
+private val MiniRecordSize = 40.dp
 private val Vinyl = Color(0xFF17151D)
 private val VinylSheen = Color(0xFF4E4956)
 private val Groove = Color.White.copy(alpha = 0.12f)
@@ -68,9 +71,25 @@ internal fun Modifier.vinylSurface(): Modifier = drawWithCache {
     }
 }
 
-/** Shows the work's sleeve as a rotating record label and opens the full artwork. */
+/** Marks the sheet's origin without adding a tap target. */
 @Composable
-internal fun PlayerRecord(work: WorkSummary, isPlaying: Boolean, modifier: Modifier = Modifier) {
+internal fun MiniPlayerRecord(work: WorkSummary, motion: PlayerSheetMotion, onArtwork: ((Painter) -> Unit)? = null) {
+    Box(
+        modifier = Modifier.size(MiniRecordSize).then(motion.miniModifier).vinylSurface(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Cover(work, Modifier.fillMaxSize(LABEL_FRACTION).clip(CircleShape), onArtwork = onArtwork)
+    }
+}
+
+/** Shows the rotating record label and opens the full artwork. */
+@Composable
+internal fun PlayerRecord(
+    work: WorkSummary,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+    onArtwork: ((Painter) -> Unit)? = null,
+) {
     var previewOpen by rememberSaveable(work.ref.key, work.coverUrl) { mutableStateOf(false) }
     val rotation = remember(work.ref.key) { Animatable(0f) }
     LaunchedEffect(rotation, isPlaying, previewOpen) {
@@ -104,6 +123,7 @@ internal fun PlayerRecord(work: WorkSummary, isPlaying: Boolean, modifier: Modif
             modifier = Modifier.fillMaxSize(LABEL_FRACTION)
                 .graphicsLayer { rotationZ = rotation.value }
                 .clip(CircleShape),
+            onArtwork = onArtwork,
         )
     }
     if (previewOpen && hasCover) {

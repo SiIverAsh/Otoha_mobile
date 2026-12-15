@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,11 @@ import io.github.otoha.core.WorkSummary
 
 internal enum class LibrarySection { FAVORITES, PLAYLISTS, FOLLOWS }
 
+/** The three lists have separate compositions and scroll positions. */
+@Composable
+internal fun rememberLibraryHighlights(selected: LibrarySection): Map<LibrarySection, State<Float>> =
+    LibrarySection.entries.associateWith { rememberChipSelection(selected == it) }
+
 /** Switches between the collections in the library tab. */
 @Composable
 internal fun LibrarySectionHeader(
@@ -64,6 +70,7 @@ internal fun LibrarySectionHeader(
     onSelect: (LibrarySection) -> Unit,
     modifier: Modifier = Modifier,
     followUpdateCount: Int = 0,
+    highlights: Map<LibrarySection, State<Float>> = rememberLibraryHighlights(selected),
 ) {
     FlowRow(
         modifier = modifier.fillMaxWidth(),
@@ -71,18 +78,21 @@ internal fun LibrarySectionHeader(
     ) {
         OtohaFilterChip(
             selected = selected == LibrarySection.FAVORITES,
+            selection = highlights.getValue(LibrarySection.FAVORITES).value,
             onClick = { onSelect(LibrarySection.FAVORITES) },
             label = "收藏作品",
         )
         val playlistLabel = if (playlistCount > 0) "播放列表 · $playlistCount" else "播放列表"
         OtohaFilterChip(
             selected = selected == LibrarySection.PLAYLISTS,
+            selection = highlights.getValue(LibrarySection.PLAYLISTS).value,
             onClick = { onSelect(LibrarySection.PLAYLISTS) },
             label = playlistLabel,
         )
         val followLabel = if (followUpdateCount > 0) "关注 · $followUpdateCount" else "关注"
         OtohaFilterChip(
             selected = selected == LibrarySection.FOLLOWS,
+            selection = highlights.getValue(LibrarySection.FOLLOWS).value,
             onClick = { onSelect(LibrarySection.FOLLOWS) },
             label = followLabel,
         )
@@ -100,8 +110,7 @@ internal fun PlaylistsOverviewScreen(
     onRenamePlaylist: (WorkPlaylist, String) -> Unit,
     onDeletePlaylist: (WorkPlaylist) -> Unit,
     onDisplaySettings: () -> Unit,
-    onSelectSection: (LibrarySection) -> Unit,
-    followUpdateCount: Int = 0,
+    header: @Composable () -> Unit,
 ) {
     var createOpen by rememberSaveable { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<WorkPlaylist?>(null) }
@@ -112,14 +121,7 @@ internal fun PlaylistsOverviewScreen(
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item(key = "section-header") {
-            LibrarySectionHeader(
-                selected = LibrarySection.PLAYLISTS,
-                playlistCount = playlists.size,
-                onSelect = onSelectSection,
-                followUpdateCount = followUpdateCount,
-            )
-        }
+        item(key = "section-header") { header() }
         item(key = "heading") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -599,6 +601,7 @@ internal fun AddToPlaylistSheet(
                                 .fillMaxWidth()
                                 .then(press.modifier)
                                 .clip(RoundedCornerShape(12.dp))
+                                .selectionTint(checked, MaterialTheme.colorScheme.frostedSurface)
                                 .clickable(
                                     interactionSource = press.interactionSource,
                                     indication = androidx.compose.material3.ripple(),

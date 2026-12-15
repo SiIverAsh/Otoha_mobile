@@ -12,7 +12,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -61,8 +62,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,11 +74,7 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.annotation.DrawableRes
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -114,6 +109,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -199,19 +195,6 @@ private val ReleaseOrderOptions = listOf(
     ReleaseOrder.ASCENDING to "发售时间 · 由旧到新",
 )
 
-private data class BottomNavTab(
-    val label: String,
-    @param:DrawableRes val iconRes: Int,
-    @param:DrawableRes val selectedIconRes: Int,
-)
-
-private val BottomNavTabs = listOf(
-    BottomNavTab("发现", R.drawable.ic_nav_explore, R.drawable.ic_nav_explore_filled),
-    BottomNavTab("收藏", R.drawable.ic_nav_favorite, R.drawable.ic_nav_favorite_filled),
-    BottomNavTab("最近", R.drawable.ic_nav_recent, R.drawable.ic_nav_recent_filled),
-    BottomNavTab("设置", R.drawable.ic_nav_settings, R.drawable.ic_nav_settings_filled),
-)
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -253,11 +236,12 @@ private fun OtohaAppContent(vm: MainViewModel) {
     val incognito by vm.store.incognito.collectAsStateWithLifecycle()
     val playbackShell by vm.player.shellState.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val recordMotion = remember { PlayerSheetMotion() }
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     var linkOpen by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchDraft by rememberSaveable { mutableStateOf("") }
-    // Keep grid positions alive while the detail screen replaces the grid.
+    // Grid positions survive disposal after the cover transition finishes.
     val catalogGridState = key(state.catalogSelection, state.catalog.page) {
         rememberLazyGridState()
     }
@@ -331,7 +315,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
     val inDetail = detail != null || state.detailLoading
     val listStates = rememberSaveableStateHolder()
     val listKey = when {
-        inDetail -> "detail"
         searchOpen -> "search"
         tab == 1 && librarySection == LibrarySection.PLAYLISTS -> "tab-1-playlists-${selectedPlaylist?.id.orEmpty()}"
         tab == 1 && librarySection == LibrarySection.FOLLOWS -> "tab-1-follows"
@@ -354,12 +337,11 @@ private fun OtohaAppContent(vm: MainViewModel) {
             else if (inListeningStats) closeListeningStats()
         }
     }
-    val isDiscoveryVisible = tab == 0 && !inDetail && !searchOpen
-    val showRecommendations = isDiscoveryVisible && !incognito && state.pendingFacet == null &&
+    val showRecommendations = tab == 0 && !searchOpen && !incognito && state.pendingFacet == null &&
         state.filters.isEmpty && state.category == "allages"
     val active = playbackShell.work?.takeIf(vm::visible)
     var hasRenderedInitialPage by remember { mutableStateOf(false) }
-    val pageMotion = remember(inDetail, searchOpen, tab, inListeningStats) {
+    val pageMotion = remember(searchOpen, tab, inListeningStats) {
         Animatable(if (hasRenderedInitialPage) 0f else 1f)
     }
 
@@ -389,15 +371,12 @@ private fun OtohaAppContent(vm: MainViewModel) {
             selectedPlaylistId = null
         }
     }
-    if (showRecommendations) {
-        DisposableEffect(vm) {
-            vm.setRecommendationsVisible(true)
-            onDispose { vm.setRecommendationsVisible(false) }
-        }
-    }
     BackHandler(inDetail || searchOpen || isDetailDismissing || inPlaylistDetail || inListeningStats, onBack = navigateBack)
 
     Scaffold(
+        modifier = Modifier.otohaBackdrop(),
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             Column {
             TopAppBar(title = {
@@ -422,7 +401,10 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     if (tab == 0) OtohaTextButton(onClick = { linkOpen = true }, label = "打开链接")
                 }
             },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background))
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
+                ),
+            )
             if (!playbackShell.connected && playbackShell.error != null) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("播放器连接失败", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
@@ -458,6 +440,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         val miniPlayback by vm.player.state.collectAsStateWithLifecycle()
                         MiniPlayer(
                             miniPlayback,
+                            work = active,
+                            recordMotion = recordMotion,
                             onOpenDetail = { vm.open(active) },
                             onOpenPlayer = { playerOpen = true },
                             onToggle = vm.player::toggle,
@@ -465,65 +449,14 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                NavigationBar(
-                    modifier = Modifier.heightIn(min = 84.dp),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    tonalElevation = 0.dp,
-                ) {
-                    BottomNavTabs.forEachIndexed { index, item ->
-                        val isSelected = tab == index && !inDetail && !searchOpen
-                        val press = rememberButtonPress()
-                        NavigationBarItem(
-                            selected = isSelected,
-                            onClick = {
-                                vm.closeDetail()
-                                searchOpen = false
-                                if (index == 2 && tab == 2) closeListeningStats()
-                                tab = index
-                            },
-                            modifier = press.modifier.padding(vertical = 2.dp),
-                            interactionSource = press.interactionSource,
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                            icon = {
-                                val navIcon: @Composable () -> Unit = {
-                                    Icon(
-                                        painter = painterResource(if (isSelected) item.selectedIconRes else item.iconRes),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(26.dp),
-                                    )
-                                }
-                                if (index == 1 && visibleFollowUpdates.isNotEmpty()) {
-                                    val count = visibleFollowUpdates.size
-                                    BadgedBox(
-                                        badge = {
-                                            Badge {
-                                                Text(if (count > 99) "99+" else count.toString())
-                                            }
-                                        },
-                                    ) {
-                                        navIcon()
-                                    }
-                                } else {
-                                    navIcon()
-                                }
-                            },
-                            label = {
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
+                OtohaNavigationBar(
+                    selectedTab = tab.takeUnless { inDetail || searchOpen },
+                    followUpdateCount = visibleFollowUpdates.size,
+                ) { index ->
+                    vm.closeDetail()
+                    searchOpen = false
+                    if (index == 2 && tab == 2) closeListeningStats()
+                    tab = index
                 }
             }
         }, snackbarHost = { SnackbarHost(snackbar) },
@@ -533,11 +466,26 @@ private fun OtohaAppContent(vm: MainViewModel) {
             alpha = PAGE_INITIAL_ALPHA + (1f - PAGE_INITIAL_ALPHA) * progress
             translationY = 8.dp.toPx() * (1f - progress)
         }
-        Box(Modifier.fillMaxSize().padding(padding).clipToBounds()) {
+        val listContent: @Composable () -> Unit = {
+            if (showRecommendations) {
+                DisposableEffect(vm) {
+                    vm.setRecommendationsVisible(true)
+                    onDispose { vm.setRecommendationsVisible(false) }
+                }
+            }
+            val highlights = rememberLibraryHighlights(librarySection)
+            val libraryHeader: @Composable () -> Unit = {
+                LibrarySectionHeader(
+                    selected = librarySection,
+                    playlistCount = personal.playlists.size,
+                    onSelect = selectLibrarySection,
+                    followUpdateCount = visibleFollowUpdates.size,
+                    highlights = highlights,
+                )
+            }
             listStates.SaveableStateProvider(listKey) {
                 Box(pageModifier) {
                     when {
-                        inDetail -> Unit
                         searchOpen -> SearchScreen(state.search, searchGridStates.getValue(state.search.source),
                             personal.showRestricted, searchDraft, { searchDraft = it }, vm::search, vm::selectSearchSource,
                             vm::loadSearchPage, vm::open, { searchOpen = false; tab = 3 }, vm::selectSearchReleaseOrder)
@@ -568,14 +516,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                     onOpen = vm::open,
                                     order = favoriteOrder,
                                     onReleaseOrder = { favoriteOrder = it },
-                                    topBar = {
-                                        LibrarySectionHeader(
-                                            selected = LibrarySection.FAVORITES,
-                                            playlistCount = personal.playlists.size,
-                                            onSelect = selectLibrarySection,
-                                            followUpdateCount = visibleFollowUpdates.size,
-                                        )
-                                    },
+                                    topBar = libraryHeader,
                                 )
                                 librarySection == LibrarySection.FOLLOWS -> FollowedCreatorsScreen(
                                     follows = followedFacets,
@@ -590,14 +531,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                         tab = 0
                                     },
                                     onUnfollow = { vm.setFollowed(it, false) },
-                                    header = {
-                                        LibrarySectionHeader(
-                                            selected = LibrarySection.FOLLOWS,
-                                            playlistCount = personal.playlists.size,
-                                            onSelect = selectLibrarySection,
-                                            followUpdateCount = visibleFollowUpdates.size,
-                                        )
-                                    },
+                                    header = libraryHeader,
                                 )
                                 selectedPlaylist != null -> {
                                     val visibleWorks = selectedPlaylist.works.filter(vm::visible).map(vm::withKnownSeries)
@@ -651,8 +585,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                         vm.message("已删除播放列表“${playlist.name}”")
                                     },
                                     onDisplaySettings = { tab = 3 },
-                                    onSelectSection = selectLibrarySection,
-                                    followUpdateCount = visibleFollowUpdates.size,
+                                    header = libraryHeader,
                                 )
                             }
                         }
@@ -759,19 +692,27 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     }
                 }
             }
-            WorkDetailTransition(
-                visible = inDetail,
+        }
+        Box(Modifier.fillMaxSize().padding(padding).clipToBounds()) {
+            WorkPageTransition(
+                inDetail = inDetail,
                 dismissing = isDetailDismissing,
                 onDismissed = { closingDetail = null },
-            ) {
+                list = listContent,
+            ) { selectedWork ->
                 val displayedDetail = detail ?: closingDetail?.takeIf { vm.visible(it.summary) }
-                if (state.detailLoading) {
-                    Box(pageModifier) { Loading("正在读取作品与曲目…") }
+                val loadingRef = state.loadingDetailRef
+                if (loadingRef != null) {
+                    Column(Modifier.fillMaxSize().padding(20.dp)) {
+                        selectedWork?.takeIf { it.ref.key == loadingRef.key && vm.visible(it) }?.let { work ->
+                            WorkCoverHeader(work) {
+                                ScrollingTitle(work.title, style = MaterialTheme.typography.titleLarge)
+                            }
+                        }
+                        Loading("正在读取作品与曲目…")
+                    }
                 } else if (displayedDetail != null) {
-                    Box(
-                        (if (isDetailDismissing) Modifier.fillMaxSize() else pageModifier)
-                            .background(MaterialTheme.colorScheme.background),
-                    ) {
+                    Box(Modifier.fillMaxSize().otohaBackdrop()) {
                         DetailScreen(
                             displayedDetail,
                             favorite = personal.favorites.any { it.ref.key == displayedDetail.summary.ref.key },
@@ -804,14 +745,17 @@ private fun OtohaAppContent(vm: MainViewModel) {
     if (playerOpen && active != null) {
         val sheetPlayback by vm.player.state.collectAsStateWithLifecycle()
         val sleepTimer by vm.store.sleepTimer.collectAsStateWithLifecycle()
+        val playerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { playerOpen = false },
             // Keep the sheet anchor stable as the queue and chapters expand.
-            modifier = Modifier.fillMaxHeight(PLAYER_SHEET_HEIGHT_FRACTION),
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            modifier = Modifier.fillMaxHeight(PLAYER_SHEET_HEIGHT_FRACTION)
+                .then(recordMotion.sheetModifier(playerSheetState)),
+            sheetState = playerSheetState,
         ) {
             PlayerScreen(
                 state = sheetPlayback,
+                recordMotion = recordMotion,
                 work = active,
                 player = vm.player,
                 incognito = incognito,
@@ -915,7 +859,7 @@ internal fun WorkDetailTransition(
     visible: Boolean,
     dismissing: Boolean,
     onDismissed: () -> Unit,
-    content: @Composable () -> Unit,
+    content: @Composable AnimatedVisibilityScope.() -> Unit,
 ) {
     val visibility = remember { MutableTransitionState(false) }
     visibility.targetState = visible
@@ -925,27 +869,28 @@ internal fun WorkDetailTransition(
     }
     AnimatedVisibility(
         visibleState = visibility,
-        enter = EnterTransition.None,
+        enter = fadeIn(PageEntranceSpec),
         exit = if (dismissing) {
             scaleOut(PanelFloatSpec, targetScale = DETAIL_EXIT_SCALE) + fadeOut(PanelFloatSpec)
         } else {
             ExitTransition.None
         },
     ) {
-        val modifier = if (dismissing) {
-            Modifier.clearAndSetSemantics { hideFromAccessibility() }.pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                    }
-                }
-            }
-        } else {
-            Modifier
+        Box(if (dismissing) Modifier.blockExitingPage() else Modifier) {
+            this@AnimatedVisibility.content()
         }
-        Box(modifier) { content() }
     }
 }
+
+/** Blocks touch and accessibility on an outgoing page. */
+internal fun Modifier.blockExitingPage(): Modifier =
+    clearAndSetSemantics { hideFromAccessibility() }.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+    }
 
 @Composable
 internal fun CatalogScreen(
@@ -1005,13 +950,16 @@ internal fun CatalogScreen(
         }
         if (visibleFacets.isNotEmpty()) fullWidthItem {
             Column {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    visibleFacets.forEach { value ->
+                val wave = rememberTagWave()
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(visibleFacets, key = { _, value -> value.key }) { index, value ->
                         val press = rememberButtonPress()
                         InputChip(
                             selected = true,
                             onClick = { onRemoveFacet(value) },
-                            modifier = Modifier.widthIn(max = 240.dp).then(press.modifier),
+                            modifier = Modifier.animateItem().widthIn(max = 240.dp)
+                                .floatingTag(wave, index).chipPress(press),
+                            shape = RoundedCornerShape(50),
                             label = { ButtonLabel("${value.kind.title()}：${value.name}", maxLines = 1) },
                             trailingIcon = { Text("×") },
                             interactionSource = press.interactionSource,
@@ -1103,6 +1051,7 @@ internal fun RecommendationStrip(works: List<WorkSummary>, onOpen: (WorkSummary)
                     work = work,
                     modifier = Modifier.size(width = RecommendationCardWidth, height = cardHeight),
                     showSource = true,
+                    origin = WorkCardOrigin.RECOMMENDATION,
                 ) { onOpen(work) }
             }
         }
@@ -1300,8 +1249,10 @@ internal fun WorkCard(
     work: WorkSummary,
     modifier: Modifier = Modifier,
     showSource: Boolean = false,
+    origin: WorkCardOrigin = WorkCardOrigin.GRID,
     onClick: () -> Unit,
 ) {
+    val selectCover = LocalSelectCover.current
     var showMetadata by remember(work.ref) { mutableStateOf(false) }
     var attempt by remember(work.ref) { mutableIntStateOf(0) }
     val needsCast = work.ref.source == SourceId.ASMR18 && work.actors.isEmpty()
@@ -1318,12 +1269,15 @@ internal fun WorkCard(
                 onClickLabel = "打开作品详情",
                 onLongClickLabel = "查看作品资料",
                 onLongClick = { showMetadata = true },
-                onClick = onClick,
+                onClick = {
+                    selectCover?.invoke(work, origin)
+                    onClick()
+                },
             ),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.frostedSurface),
             shape = shape,
         ) {
-            WorkCardContent(work, showSource, releaseDate, metadata)
+            WorkCardContent(work, showSource, releaseDate, metadata, origin)
         }
         if (showMetadata) {
             WorkMetadataBubble(work, releaseDate, metadata, onRetry = { attempt++ }, onDismiss = { showMetadata = false })
@@ -1337,9 +1291,10 @@ private fun WorkCardContent(
     showSource: Boolean,
     releaseDate: String,
     metadata: WorkMetadataResult?,
+    origin: WorkCardOrigin,
 ) {
     Box(Modifier.fillMaxWidth().aspectRatio(WORK_COVER_ASPECT_RATIO)) {
-        Cover(work, Modifier.fillMaxSize())
+        Cover(work, Modifier.fillMaxSize().workCoverMotion(work, origin))
         if (releaseDate.isNotBlank()) {
             PlayerBadge(
                 text = releaseDate,
@@ -1412,7 +1367,12 @@ internal fun rememberCoverRequest(work: WorkSummary, exactSize: Boolean = false)
 
 /** Displays a work's artwork with a musical note as its placeholder. */
 @Composable
-internal fun Cover(work: WorkSummary, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
+internal fun Cover(
+    work: WorkSummary,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    onArtwork: ((Painter) -> Unit)? = null,
+) {
     Box(
         modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),
         contentAlignment = Alignment.Center,
@@ -1429,6 +1389,7 @@ internal fun Cover(work: WorkSummary, modifier: Modifier = Modifier, contentScal
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
+                onSuccess = { onArtwork?.invoke(it.painter) },
             )
         }
     }
@@ -1443,10 +1404,12 @@ internal fun WorkCoverHeader(work: WorkSummary, content: @Composable ColumnScope
     ) {
         Cover(
             work = work,
-            modifier = Modifier.width(HeaderCoverWidth).aspectRatio(WORK_COVER_ASPECT_RATIO).semantics {
-                role = Role.Image
-                contentDescription = if (work.coverUrl.isBlank()) "暂无作品封面" else "作品封面"
-            },
+            modifier = Modifier.width(HeaderCoverWidth).aspectRatio(WORK_COVER_ASPECT_RATIO)
+                .workCoverMotion(work)
+                .semantics {
+                    role = Role.Image
+                    contentDescription = if (work.coverUrl.isBlank()) "暂无作品封面" else "作品封面"
+                },
             contentScale = ContentScale.Fit,
         )
         Column(
@@ -1501,16 +1464,22 @@ internal fun DetailScreen(
                         color = MaterialTheme.colorScheme.secondary)
                 }
                 val circle = detail.summary.facets.firstOrNull { it.kind == FacetKind.CIRCLE }
-                if (circle != null) {
-                    WorkFacetChip(label = circle.name, onClick = { onFacet(circle) })
-                } else if (detail.summary.circle.isNotBlank()) {
-                    WorkFacetChip(label = detail.summary.circle)
+                if (circle != null || detail.summary.circle.isNotBlank()) {
+                    WorkFacetChip(
+                        label = circle?.name ?: detail.summary.circle,
+                        modifier = Modifier.floatingTag(rememberTagWave(), 0),
+                        onClick = circle?.let { facet -> { onFacet(facet) } },
+                    )
                 }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    OtohaOutlinedButton(onClick = onFavorite, label = if (favorite) "♥ 已收藏" else "♡ 收藏")
+                    OtohaOutlinedButton(
+                        onClick = onFavorite,
+                        label = if (favorite) "♥ 已收藏" else "♡ 收藏",
+                        modifier = Modifier.favoriteMotion(detail.summary.ref.key, favorite = favorite),
+                    )
                     if (onAddToPlaylist != null) {
                         val playlistLabel = if (playlistCount > 0) "☷ 已入 $playlistCount 个列表" else "+ 加入列表"
                         OtohaOutlinedButton(onClick = onAddToPlaylist, label = playlistLabel)
@@ -1592,7 +1561,7 @@ internal fun DetailScreen(
 @Composable
 private fun DetailTrackButton(track: AudioTrack, title: String, onPlay: (() -> Unit)?) {
     val press = rememberButtonPress()
-    val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+    val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.frostedSurface)
     val cardColors = if (onPlay == null) {
         colors.copy(containerColor = colors.disabledContainerColor, contentColor = colors.disabledContentColor)
     } else {
@@ -1674,24 +1643,27 @@ private fun DetailFacetChips(
 ) {
     if (series == null && facets.isEmpty() && labels.isEmpty()) return
     val facetNames = facets.mapTo(mutableSetOf()) { it.name }
+    val wave = rememberTagWave()
     val modifier = Modifier.widthIn(max = 240.dp)
+    val firstFacet = if (series == null) 0 else 1
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (series != null) {
             WorkFacetChip(
                 label = "系列 · ${series.name}",
+                modifier = Modifier.floatingTag(wave, 0),
                 copyText = series.name,
                 onClick = { onFacet(series) },
             )
         }
-        facets.forEach { facet ->
+        facets.forEachIndexed { index, facet ->
             WorkFacetChip(
                 label = facet.name,
-                modifier = modifier,
+                modifier = modifier.floatingTag(wave, firstFacet + index),
                 onClick = { onFacet(facet) },
             )
         }
-        labels.filterNot(facetNames::contains).forEach { label ->
-            WorkFacetChip(label = label, modifier = modifier)
+        labels.filterNot(facetNames::contains).forEachIndexed { index, label ->
+            WorkFacetChip(label = label, modifier = modifier.floatingTag(wave, firstFacet + facets.size + index))
         }
     }
 }
@@ -1906,19 +1878,33 @@ private fun SettingSwitch(title: String, description: String, checked: Boolean, 
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        val press = rememberButtonPress()
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            modifier = press.modifier,
+            interactionSource = press.interactionSource,
+        )
     }
 }
 
 @Composable
-private fun MiniPlayer(state: PlaybackUi, onOpenDetail: () -> Unit, onOpenPlayer: () -> Unit, onToggle: () -> Unit) {
+private fun MiniPlayer(
+    state: PlaybackUi,
+    work: WorkSummary,
+    recordMotion: PlayerSheetMotion,
+    onOpenDetail: () -> Unit,
+    onOpenPlayer: () -> Unit,
+    onToggle: () -> Unit,
+) {
     Surface(color = MaterialTheme.colorScheme.primaryContainer,
         modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "查看作品详情", onClick = onOpenDetail)) {
-        Column {
+        FrostedPlayerColumn(work, tint = MaterialTheme.colorScheme.primaryContainer) { onArtwork ->
             Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                MiniPlayerRecord(work, recordMotion, onArtwork)
                 val trackTitle = state.track?.title?.takeIf(String::isNotBlank)
                 val playbackStatus = state.recoveryStatus.message ?: "正在缓冲…".takeIf { state.buffering }
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     val titleStyle = MaterialTheme.typography.titleSmall
                     if (trackTitle == null) {
                         ScrollingTitle(state.work?.title.orEmpty(), style = titleStyle)
@@ -1965,6 +1951,7 @@ internal fun PlayerScreen(
     modifier: Modifier = Modifier,
     playlistCount: Int = 0,
     onAddToPlaylist: (() -> Unit)? = null,
+    recordMotion: PlayerSheetMotion? = null,
 ) {
     var dragging by remember(work.ref, state.track?.id) { mutableStateOf(false) }
     var slider by remember(work.ref, state.track?.id) { mutableFloatStateOf(0f) }
@@ -1973,10 +1960,11 @@ internal fun PlayerScreen(
     var subtitlesOpen by rememberSaveable(work.ref.key, state.track?.id, state.track?.subtitle) {
         mutableStateOf(false)
     }
-    Column(
-        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
+    FrostedPlayerColumn(
+        work = work,
+        modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    ) { onArtwork ->
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1987,7 +1975,11 @@ internal fun PlayerScreen(
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             )
-            OtohaTextButton(onClick = onFavorite, label = if (favorite) "♥ 已收藏" else "♡ 收藏")
+            OtohaTextButton(
+                onClick = onFavorite,
+                label = if (favorite) "♥ 已收藏" else "♡ 收藏",
+                modifier = Modifier.favoriteMotion(work.ref.key, favorite = favorite),
+            )
             if (onAddToPlaylist != null) {
                 OtohaTextButton(
                     onClick = onAddToPlaylist,
@@ -2001,7 +1993,12 @@ internal fun PlayerScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PlayerRecord(work = work, isPlaying = state.connected && state.isPlaying)
+            PlayerRecord(
+                work = work,
+                isPlaying = state.connected && state.isPlaying,
+                modifier = recordMotion?.recordModifier ?: Modifier,
+                onArtwork = onArtwork,
+            )
             PlayerLevelMeter(audioLevel = player.audioLevel, modifier = Modifier.width(132.dp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2057,7 +2054,7 @@ internal fun PlayerScreen(
             )
         }
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = MaterialTheme.colorScheme.frostedSurface,
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -2115,14 +2112,18 @@ internal fun PlayerScreen(
                     val playPress = rememberButtonPress()
                     FilledIconButton(
                         onClick = player::toggle,
-                        modifier = Modifier.size(64.dp).then(playPress.modifier),
+                        modifier = Modifier.size(64.dp).then(playPress.modifier).semantics {
+                            contentDescription = if (state.showPause) "暂停" else "播放"
+                        },
                         interactionSource = playPress.interactionSource,
                     ) {
-                        Icon(
-                            painterResource(if (state.showPause) R.drawable.ic_player_pause else R.drawable.ic_player_play),
-                            contentDescription = if (state.showPause) "暂停" else "播放",
-                            modifier = Modifier.size(30.dp),
-                        )
+                        Crossfade(state.showPause, animationSpec = PageEntranceSpec, label = "Playback icon") { pause ->
+                            Icon(
+                                painterResource(if (pause) R.drawable.ic_player_pause else R.drawable.ic_player_play),
+                                contentDescription = null,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
                     }
                     OtohaIconButton(
                         onClick = { player.seekBy(PLAYER_SEEK_STEP_MS) },
@@ -2169,7 +2170,7 @@ internal fun PlayerScreen(
         }
         // Cue length can change mid-track without moving the playback controls.
         if (state.track?.subtitle != null) Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = MaterialTheme.colorScheme.frostedSurface,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                 .clickable(onClickLabel = "查看字幕时间轴", role = Role.Button) { subtitlesOpen = true },
@@ -2206,7 +2207,7 @@ internal fun PlayerScreen(
                     Row(
                         Modifier.fillMaxWidth().then(press.modifier)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isCurrent) colors.surfaceContainer else Color.Transparent)
+                            .selectionTint(isCurrent, colors.frostedSurface)
                             .clickable(
                                 enabled = chaptersOpen,
                                 interactionSource = press.interactionSource,
@@ -2240,7 +2241,7 @@ internal fun PlayerScreen(
                 CopyMenuAnchor(text = track.title, modifier = Modifier.fillMaxWidth()) { openCopyMenu ->
                     Row(
                         Modifier.fillMaxWidth().then(press.modifier).clip(RoundedCornerShape(12.dp))
-                            .background(if (isCurrent) colors.surfaceContainer else Color.Transparent)
+                            .selectionTint(isCurrent, colors.frostedSurface)
                             .combinedClickable(
                                 enabled = queueOpen,
                                 interactionSource = press.interactionSource,
@@ -2324,7 +2325,7 @@ internal fun AudioInfoCard(
     val tagFacets = remember(work.facets) { PlayerInfo.tagFacets(work) }
     val tagLabels = remember(work.tags) { PlayerInfo.tagLabels(work) }
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = MaterialTheme.colorScheme.frostedSurface,
         shape = RoundedCornerShape(18.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -2368,7 +2369,9 @@ internal fun AudioInfoCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    WorkTagChips(tagFacets, tagLabels, onFacet, maxWidth = 220.dp)
+                    key(work.ref) {
+                        WorkTagChips(tagFacets, tagLabels, onFacet, maxWidth = 220.dp)
+                    }
                 }
             }
         }
@@ -2383,13 +2386,20 @@ private fun WorkTagChips(
     maxWidth: Dp,
 ) {
     val modifier = Modifier.widthIn(max = maxWidth)
+    val wave = rememberTagWave()
     if (facets.isNotEmpty() && onFacet != null) {
-        facets.forEach { facet ->
-            WorkFacetChip(label = facet.name, modifier = modifier, onClick = { onFacet(facet) })
+        facets.forEachIndexed { index, facet ->
+            WorkFacetChip(
+                label = facet.name,
+                modifier = modifier.floatingTag(wave, index),
+                onClick = { onFacet(facet) },
+            )
         }
     } else {
         val visibleLabels = labels.ifEmpty { facets.map { it.name } }
-        visibleLabels.forEach { label -> WorkFacetChip(label = label, modifier = modifier) }
+        visibleLabels.forEachIndexed { index, label ->
+            WorkFacetChip(label = label, modifier = modifier.floatingTag(wave, index))
+        }
     }
 }
 

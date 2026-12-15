@@ -1,7 +1,9 @@
 package io.github.otoha.mobile
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -23,9 +25,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -43,6 +48,9 @@ import io.github.otoha.core.FacetValue
 import io.github.otoha.core.WorkSummary
 
 private const val ALBUM_COLUMNS = 2
+private const val ENTRANCE_CARD_COUNT = 6
+private const val CARD_STAGGER_MS = 24
+private const val CARD_ENTRANCE_MS = 200
 
 /** Only the discovery catalog's active series filter can request an album. */
 internal fun LazyGridScope.workGridItems(
@@ -65,8 +73,28 @@ internal fun LazyGridScope.workGridItems(
 
 /** Displays one card per work in the supplied order, including works with known series. */
 internal fun LazyGridScope.individualWorkItems(works: List<WorkSummary>, onOpen: (WorkSummary) -> Unit) {
-    items(works, key = { it.ref.key }, contentType = { "work" }) { work ->
-        WorkCard(work) { onOpen(work) }
+    itemsIndexed(works, key = { _, work -> work.ref.key }, contentType = { _, _ -> "work" }) { index, work ->
+        // Never fade out a work hidden by the content rating setting.
+        val placement = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+        WorkCard(work, placement.cardEntrance(index)) { onOpen(work) }
+    }
+}
+
+// Skip the stagger on scroll and when returning from detail.
+@Composable
+private fun Modifier.cardEntrance(index: Int): Modifier {
+    if (index >= ENTRANCE_CARD_COUNT) return this
+    var started by rememberSaveable { mutableStateOf(false) }
+    val progress = remember { Animatable(if (started) 1f else 0f) }
+    LaunchedEffect(progress) {
+        if (!started) {
+            started = true
+            progress.animateTo(1f, tween(CARD_ENTRANCE_MS, delayMillis = index * CARD_STAGGER_MS))
+        }
+    }
+    return graphicsLayer {
+        alpha = progress.value
+        translationY = 14.dp.toPx() * (1f - progress.value)
     }
 }
 

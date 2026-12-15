@@ -480,6 +480,70 @@ class MainViewModelSourceTest {
     @Test
     @Config(qualifiers = "w412dp-h1200dp")
     @LooperMode(LooperMode.Mode.PAUSED)
+    fun coverMovesFromGridBeforeTracksArriveAndReturnsToTheSameCard() {
+        val app = checkNotNull(RuntimeEnvironment.getApplication() as? OtohaApplication)
+        shadowOf(app).declareComponentUnbindable(ComponentName(app, PlaybackService::class.java))
+        val response = CompletableDeferred<WorkDetail>()
+        one.loadDetail = { response.await() }
+        fetchMetadata = { null }
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        try {
+            val activity = controller.get()
+            ComposeTestFrames(activity) { OtohaApp(viewModel) }.use { frames ->
+                frames.advance(36)
+                val content = activity.requireViewById<ViewGroup>(android.R.id.content)
+                val root = content.descendants.filterIsInstance<RootForTest>().single()
+                fun nodes() = root.semanticsOwner.getAllSemanticsNodes(
+                    mergingEnabled = true,
+                    skipDeactivatedNodes = true,
+                )
+                fun card() = nodes().single {
+                    it.config.getOrNull(SemanticsActions.OnClick)?.label == "打开作品详情"
+                }
+                fun covers() = nodes().filter {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("暂无作品封面")
+                }
+                fun cover() = covers().single().boundsInRoot
+
+                val original = card().boundsInRoot
+                assertTrue(checkNotNull(card().config[SemanticsActions.OnClick].action)())
+                frames.advance(6)
+                val moving = cover()
+                frames.advance(24)
+                val loaded = cover()
+                assertTrue(viewModel.state.value.detailLoading)
+                assertTrue(
+                    "Expected $moving between $original and $loaded",
+                    moving.top > loaded.top && moving.top < original.top,
+                )
+
+                response.complete(one.detail)
+                frames.advance(24)
+                assertEquals(loaded, cover())
+                activity.onBackPressedDispatcher.onBackPressed()
+                frames.advance(32)
+                assertEquals(original, card().boundsInRoot)
+                assertNull(viewModel.state.value.detail)
+
+                // A different player item may open while the card is loading.
+                val pending = CompletableDeferred<WorkDetail>()
+                one.loadDetail = { pending.await() }
+                eighteen.loadDetail = { pending.await() }
+                assertTrue(checkNotNull(card().config[SemanticsActions.OnClick].action)())
+                frames.advance(24)
+                assertEquals(loaded, cover())
+                viewModel.open(eighteen.work)
+                frames.advance(24)
+                assertTrue(covers().isEmpty())
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h1200dp")
+    @LooperMode(LooperMode.Mode.PAUSED)
     fun detailActorChipStaysOnDiscoveryWhileSwitchingSources() {
         val app = checkNotNull(RuntimeEnvironment.getApplication() as? OtohaApplication)
         shadowOf(app).declareComponentUnbindable(ComponentName(app, PlaybackService::class.java))

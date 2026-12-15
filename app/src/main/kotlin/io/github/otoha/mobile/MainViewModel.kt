@@ -129,7 +129,7 @@ data class MainUi(
     val catalog: CatalogUi = CatalogUi(),
     val search: SearchUi = SearchUi(),
     val detail: WorkDetail? = null,
-    val detailLoading: Boolean = false,
+    val loadingDetailRef: WorkRef? = null,
     val switchingEditionRef: WorkRef? = null,
     val message: String? = null,
     val restoring: Boolean = false,
@@ -138,6 +138,7 @@ data class MainUi(
     val asmrOneReleaseOrder: ReleaseOrder? = null,
     val pendingFacet: FacetValue? = null,
 ) {
+    val detailLoading: Boolean get() = loadingDetailRef != null
     val releaseOrder: ReleaseOrder? get() = if (source == SourceId.ASMR_ONE) asmrOneReleaseOrder else null
     internal val catalogSelection: CatalogSelection
         get() = CatalogSelection(source, category, filters, releaseOrder, pendingFacet)
@@ -949,9 +950,9 @@ class MainViewModel internal constructor(
         val requestRevision = revision(ref.source)
         val client = sourceFor(ref.source)
         mutableState.value = if (previousEdition == null) {
-            state.value.copy(detail = null, detailLoading = true, switchingEditionRef = null)
+            state.value.copy(detail = null, loadingDetailRef = ref, switchingEditionRef = null)
         } else {
-            state.value.copy(detailLoading = false, switchingEditionRef = ref)
+            state.value.copy(loadingDetailRef = null, switchingEditionRef = ref)
         }
         detailJob = viewModelScope.launch {
             try {
@@ -987,14 +988,14 @@ class MainViewModel internal constructor(
                         mutableState.value = state.value.copy(switchingEditionRef = null)
                         message("此语言版本的分级信息不在当前显示范围内")
                     } else {
-                        mutableState.value = state.value.copy(detailLoading = false, switchingEditionRef = null)
+                        mutableState.value = state.value.copy(loadingDetailRef = null, switchingEditionRef = null)
                         message("此作品的分级信息不在当前显示范围内")
                     }
                     return@launch
                 }
                 mutableState.value = state.value.copy(
                     detail = result,
-                    detailLoading = false,
+                    loadingDetailRef = null,
                     switchingEditionRef = null,
                 )
                 if (ref.source == SourceId.ASMR_ONE) discoverSeries(client, result.summary)
@@ -1011,7 +1012,7 @@ class MainViewModel internal constructor(
                         )
                     } else {
                         mutableState.value = state.value.copy(
-                            detailLoading = false,
+                            loadingDetailRef = null,
                             switchingEditionRef = null,
                             message = error.message ?: "作品加载失败，请重试",
                         )
@@ -1076,7 +1077,7 @@ class MainViewModel internal constructor(
     fun closeDetail() {
         detailJob?.cancel()
         detailRef = null
-        mutableState.value = state.value.copy(detail = null, detailLoading = false, switchingEditionRef = null)
+        mutableState.value = state.value.copy(detail = null, loadingDetailRef = null, switchingEditionRef = null)
     }
     fun play(detail: WorkDetail, track: AudioTrack) {
         if (visible(detail.summary)) {

@@ -4,11 +4,14 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.node.RootForTest
@@ -77,6 +80,64 @@ class OtohaButtonsTest {
     }
 
     @Test
+    fun tagsLiftInSequenceAndSettleBackOnTheSameBaseline() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        var composeRoot: RootForTest? = null
+        try {
+            ComposeTestFrames(controller.get()) {
+                val view = LocalView.current
+                SideEffect { composeRoot = view as? RootForTest }
+                val wave = rememberTagWave()
+                Row {
+                    WorkFacetChip("雨声", Modifier.floatingTag(wave, 0))
+                    WorkFacetChip("朗读", Modifier.floatingTag(wave, 1))
+                }
+            }.use { frames ->
+                fun center(label: String): Float = checkNotNull(composeRoot).semanticsOwner
+                    .getAllSemanticsNodes(mergingEnabled = false, skipDeactivatedNodes = true)
+                    .single { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == label }
+                    .boundsInRoot.center.y
+
+                frames.advance(7)
+                val lifted = center("雨声")
+                assertTrue(lifted < center("朗读"))
+                frames.advance(122)
+                assertTrue(lifted < center("雨声"))
+                assertEquals(center("雨声"), center("朗读"), 0.01f)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun libraryHighlightContinuesWhenSwitchingListsAndReversingQuickly() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val section = mutableStateOf(LibrarySection.FAVORITES)
+        var playlistHighlight = 0f
+        try {
+            ComposeTestFrames(controller.get()) {
+                val highlights = rememberLibraryHighlights(section.value)
+                key(section.value) {
+                    val progress = highlights.getValue(LibrarySection.PLAYLISTS).value
+                    SideEffect { playlistHighlight = progress }
+                    LibrarySectionHeader(section.value, playlistCount = 1, onSelect = {}, highlights = highlights)
+                }
+            }.use { frames ->
+                frames.advance(12)
+                section.value = LibrarySection.PLAYLISTS
+                frames.advance(6)
+                assertTrue(playlistHighlight > 0f && playlistHighlight < 1f)
+                section.value = LibrarySection.FOLLOWS
+                frames.advance(24)
+                assertEquals(0f, playlistHighlight, 0.001f)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun pressingScalesButtonAndReleasingRestoresItsSize() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         var composeRoot: RootForTest? = null
@@ -120,6 +181,16 @@ class OtohaButtonsTest {
                 assertTrue(animation.interactionSource.tryEmit(PressInteraction.Release(press)))
                 frames.advance(60)
                 assertEquals(restScale, animation.scale.value, 0.001f)
+
+                // A quick tap can start and finish before the next frame.
+                val tap = PressInteraction.Press(Offset.Zero)
+                assertTrue(animation.interactionSource.tryEmit(tap))
+                assertTrue(animation.interactionSource.tryEmit(PressInteraction.Release(tap)))
+                frames.advance(4)
+                assertTrue(animation.scale.value < restScale)
+                frames.advance(36)
+                assertEquals(restScale, animation.scale.value, 0.001f)
+                assertEquals(layoutSize, button.size)
             }
         } finally {
             controller.pause().stop().destroy()
