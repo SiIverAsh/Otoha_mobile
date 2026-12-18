@@ -57,7 +57,12 @@ class SystemSubtitleOverlayTest {
 
     @Test fun draggingMovesTheWindowAndClosingTheOwnerRemovesIt() {
         ShadowSettings.setCanDrawOverlays(true)
-        SystemSubtitleOverlay(RuntimeEnvironment.getApplication()) {}.use { overlay ->
+        var savedPosition: SubtitleOverlayPosition? = null
+        SystemSubtitleOverlay(
+            RuntimeEnvironment.getApplication(),
+            onDisable = {},
+            onPositionChanged = { savedPosition = it },
+        ).use { overlay ->
             overlay.show("拖动字幕")
             val window = windows().single()
             val label = window.descendants.filterIsInstance<TextView>().single()
@@ -78,6 +83,16 @@ class SystemSubtitleOverlayTest {
             assertEquals(originalY + 24, params.y)
         }
         assertTrue(windows().isEmpty())
+        val saved = requireNotNull(savedPosition)
+        SystemSubtitleOverlay(
+            RuntimeEnvironment.getApplication(),
+            onDisable = {},
+            initialPosition = saved,
+        ).use { restored ->
+            restored.show("恢复位置")
+            val params = requireNotNull(windows().single().layoutParams as? WindowManager.LayoutParams)
+            assertTrue(params.y > 0)
+        }
     }
 
     private fun windows(): List<ViewGroup> = WindowInspector.getGlobalWindowViews()

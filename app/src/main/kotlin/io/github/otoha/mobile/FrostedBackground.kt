@@ -19,11 +19,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
@@ -33,32 +32,15 @@ import io.github.otoha.core.WorkSummary
 private const val BLUR_SAMPLE = 0.25f
 private val SampleBlurRadius = 8.dp
 
-/** Translucent panels let the background tint show through. */
+/** Matte card surface with gentle translucency over blurred artwork. */
 internal val ColorScheme.frostedSurface: Color
-    get() = surfaceContainer.copy(alpha = 0.80f)
+    get() = surfaceContainer.copy(alpha = 0.94f)
 
-/** A static wash behind the app, independent of scroll position. */
+/** A clean matte background without synthetic gradient blooms. */
 @Composable
 internal fun Modifier.otohaBackdrop(): Modifier {
-    val colors = MaterialTheme.colorScheme
-    return drawWithCache {
-        val base = Brush.linearGradient(
-            listOf(
-                colors.primary.copy(alpha = 0.16f).compositeOver(colors.background),
-                colors.background,
-                colors.tertiary.copy(alpha = 0.12f).compositeOver(colors.background),
-            ),
-        )
-        val light = Brush.radialGradient(
-            colors = listOf(colors.primary.copy(alpha = 0.09f), Color.Transparent),
-            center = Offset(size.width, size.height * 0.28f),
-            radius = size.minDimension.coerceAtLeast(1f),
-        )
-        onDrawBehind {
-            drawRect(base)
-            drawRect(light)
-        }
-    }
+    val backgroundColor = MaterialTheme.colorScheme.background
+    return drawBehind { drawRect(backgroundColor) }
 }
 
 /** Shares the record's loaded artwork without a second image request. */
@@ -84,20 +66,14 @@ internal fun FrostedPlayerColumn(
 
 @Composable
 private fun PlayerBackdrop(artwork: Painter?, tint: Color, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
     Box(
         modifier = modifier.clipToBounds().drawWithCache {
             val veil = Brush.verticalGradient(
-                listOf(tint.copy(alpha = 0.94f), tint.copy(alpha = 0.73f), tint.copy(alpha = 0.94f)),
-            )
-            val wash = Brush.linearGradient(
-                listOf(colors.primary.copy(alpha = 0.14f), tint, colors.tertiary.copy(alpha = 0.10f)),
+                listOf(tint.copy(alpha = 0.94f), tint.copy(alpha = 0.78f), tint.copy(alpha = 0.94f)),
             )
             onDrawWithContent {
                 drawRect(tint)
-                if (artwork == null) {
-                    drawRect(wash)
-                } else {
+                if (artwork != null) {
                     drawContent()
                     drawRect(veil)
                 }

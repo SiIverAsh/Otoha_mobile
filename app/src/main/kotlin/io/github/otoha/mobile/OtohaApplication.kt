@@ -37,7 +37,13 @@ class OtohaApplication : Application(), ImageLoaderFactory {
             .callTimeout(35, TimeUnit.SECONDS)
             .build()
     }
-    val store by lazy { AppStore(this) }
+    val store by lazy {
+        AppStore(
+            this,
+            personalWriteExecutor = AppStore.personalWriter,
+            asyncLifecycleCheckpoints = true,
+        )
+    }
     internal val audioMeter = PlaybackAudioMeter()
     internal val crashReports by lazy { CrashReports(this) }
     internal val http by lazy { SourceHttp(httpClient) }

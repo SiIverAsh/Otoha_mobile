@@ -9,6 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal enum class SleepOption(val minutes: Int = 0) {
@@ -38,7 +41,13 @@ internal class PlaybackSleepController(
 
     init {
         player.addListener(this)
-        scope.launch { store.sleepTimer.collect { updateEndPolicy(it) } }
+        scope.launch {
+            combine(
+                store.sleepTimer,
+                store.data.map { it.repeatMode }.distinctUntilChanged(),
+            ) { timer, repeatMode -> timer to repeatMode }
+                .collect { (timer, repeatMode) -> updateEndPolicy(timer, repeatMode) }
+        }
     }
 
     /** Checks the elapsed-realtime timer on the service's checkpoint tick. */
@@ -48,7 +57,7 @@ internal class PlaybackSleepController(
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        updateEndPolicy(store.sleepTimer.value)
+        updateEndPolicy(store.sleepTimer.value, store.data.value.repeatMode)
     }
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -66,7 +75,7 @@ internal class PlaybackSleepController(
         }
     }
 
-    private fun updateEndPolicy(timer: SleepTimer) {
+    private fun updateEndPolicy(timer: SleepTimer, repeatMode: PlaybackRepeatMode) {
         val item = player.currentMediaItem
         val matches = when (timer) {
             is SleepTimer.AfterTrack -> item?.mediaId == timer.mediaId
@@ -77,6 +86,18 @@ internal class PlaybackSleepController(
         val pauseAtTrackEnd = matches && timer is SleepTimer.AfterTrack
         if (player.pauseAtEndOfMediaItems != pauseAtTrackEnd) {
             player.pauseAtEndOfMediaItems = pauseAtTrackEnd
+        }
+        val targetRepeat = if (matches && (timer is SleepTimer.AfterTrack || timer is SleepTimer.AfterWork)) {
+            Player.REPEAT_MODE_OFF
+        } else {
+            when (repeatMode) {
+                PlaybackRepeatMode.OFF -> Player.REPEAT_MODE_OFF
+                PlaybackRepeatMode.ONE -> Player.REPEAT_MODE_ONE
+                PlaybackRepeatMode.ALL -> Player.REPEAT_MODE_ALL
+            }
+        }
+        if (player.repeatMode != targetRepeat) {
+            player.repeatMode = targetRepeat
         }
         if (!matches) store.clearSleepTimer(timer)
     }

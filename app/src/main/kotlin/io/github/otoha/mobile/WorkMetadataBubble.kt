@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -151,12 +150,9 @@ internal fun WorkMetadataBubble(
 @Composable
 private fun MetadataHeader(work: WorkSummary) {
     val colors = MaterialTheme.colorScheme
-    val wash = Brush.linearGradient(
-        listOf(colors.primaryContainer.copy(alpha = 0.72f), colors.tertiaryContainer.copy(alpha = 0.28f)),
-    )
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
-            .background(wash, RoundedCornerShape(19.dp))
+            .background(colors.surfaceContainerHigh, RoundedCornerShape(19.dp))
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

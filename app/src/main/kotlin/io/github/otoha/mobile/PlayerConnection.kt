@@ -24,6 +24,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -46,6 +49,7 @@ data class PlaybackUi(
     val isPlaying: Boolean = false,
     val subtitleCues: List<SubtitleCue> = emptyList(),
     val canPlayFromSubtitle: Boolean = false,
+    val repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF,
 ) { val track: AudioTrack? get() = tracks.getOrNull(index) }
 
 /** Seeks relative to the current position within the active media item. */
@@ -115,6 +119,7 @@ class PlayerConnection(
     internal val shellState = mutableShellState.asStateFlow()
     private val mutablePositionMs = MutableStateFlow(0L)
     internal val positionMs = mutablePositionMs.asStateFlow()
+    private val pollingActive = MutableStateFlow(false)
     private var player: MediaController? = null
     private var pendingPlayAction: ((MediaController) -> Unit)? = null
     private var connectStarted = false
@@ -129,7 +134,14 @@ class PlayerConnection(
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             if (events.containsAny(Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) retryRevision++
-            queueDirty = true
+            if (events.containsAny(
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_MEDIA_METADATA_CHANGED,
+                )
+            ) {
+                queueDirty = true
+            }
             refresh()
         }
     }
@@ -147,12 +159,20 @@ class PlayerConnection(
             ensureConnected()
         }
         scope.launch {
-            while (isActive) {
-                delay(500)
-                if (player != null) refresh()
+            pollingActive.collectLatest { active ->
+                if (!active) return@collectLatest
+                while (isActive) {
+                    delay(500)
+                    refreshPositionOnly()
+                }
             }
         }
         scope.launch { subtitles.collect { refresh() } }
+        scope.launch {
+            store.data.map { it.repeatMode }.distinctUntilChanged().collect { mode ->
+                mutableState.value = mutableState.value.copy(repeatMode = mode)
+            }
+        }
     }
 
     internal fun ensureConnected() {
@@ -172,6 +192,7 @@ class PlayerConnection(
                 override fun onDisconnected(controller: MediaController) {
                     if (!closed && generation == connectionGeneration && player === controller) {
                         player = null
+                        pollingActive.value = false
                         pendingPlayAction = null
                         val message = "播放器连接已断开，请重试"
                         mutableState.value = mutableState.value.copy(
@@ -212,6 +233,7 @@ class PlayerConnection(
         pendingPlayAction = null
         player?.removeListener(listener)
         player = null
+        pollingActive.value = false
         future?.let { MediaController.releaseFuture(it) }
         future = null
         mutableState.value = mutableState.value.copy(
@@ -221,9 +243,16 @@ class PlayerConnection(
         connect()
     }
 
+    private fun refreshPositionOnly() {
+        if (closed) return
+        val p = player ?: return
+        mutablePositionMs.value = p.currentPosition.coerceAtLeast(0)
+    }
+
     private fun refresh() {
         if (closed) return
         val p = player ?: return
+        pollingActive.value = p.isPlaying || p.playbackState == Player.STATE_BUFFERING
         if (queueDirty) {
             cachedWork = p.currentMediaItem?.mediaMetadata?.extras?.getString(MediaExtras.WORK)
                 ?.let { runCatching { appJson.decodeFromString<WorkSummary>(it) }.getOrNull() }
@@ -260,6 +289,7 @@ class PlayerConnection(
             subtitleText = if (matchingSubtitle) frame.text else "",
             subtitleError = if (matchingSubtitle) frame.error else null,
             subtitleLoading = track?.subtitle != null && (!matchingSubtitle || frame.loading),
+            repeatMode = store.data.value.repeatMode,
             error = playerError)
     }
 
@@ -295,9 +325,9 @@ class PlayerConnection(
         p.play()
     }
 
-    fun play(detail: WorkDetail, track: AudioTrack) {
+    fun play(detail: WorkDetail, track: AudioTrack, positionMs: Long = 0, speed: Float = 1f) {
         val queue = detail.queueFor(track)
-        play(detail.summary, queue, queue.indexOfFirst { it.id == track.id })
+        play(detail.summary, queue, queue.indexOfFirst { it.id == track.id }, positionMs, speed)
     }
     fun toggle() {
         player?.run {
@@ -321,6 +351,7 @@ class PlayerConnection(
     }
     fun select(index: Int) { player?.seekToDefaultPosition(index) }
     fun speed(value: Float) { player?.setPlaybackSpeed(value) }
+    internal fun setRepeatMode(mode: PlaybackRepeatMode) { store.setRepeatMode(mode) }
     /** Sets a one-shot sleep timer using the current media item for end-of-playback options. */
     internal fun setSleepTimer(option: SleepOption) {
         val timer = when (option) {
@@ -351,9 +382,11 @@ class PlayerConnection(
         closed = true
         connectionGeneration++
         pendingPlayAction = null
+        pollingActive.value = false
         scope.cancel()
         player?.removeListener(listener)
         player = null
+        pollingActive.value = false
         future?.let { MediaController.releaseFuture(it) }
         future = null
     }

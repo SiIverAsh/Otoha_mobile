@@ -36,7 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -116,9 +115,7 @@ private fun SeriesAlbum(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.horizontalGradient(listOf(colors.primary.copy(alpha = 0.11f), colors.surfaceContainer)),
-                    )
+                    .background(colors.surfaceContainer)
                     .clickable(
                         role = Role.Button,
                         onClickLabel = if (expanded) "收起作品" else "展开作品",

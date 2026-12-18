@@ -26,7 +26,6 @@ import io.github.otoha.core.WorkMetadata
 import io.github.otoha.core.WorkRef
 import io.github.otoha.core.WorkSummary
 import java.io.IOException
-import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -584,6 +583,7 @@ class MainViewModel internal constructor(
             searchPages.invalidate { it.keyword == keyword }
         }
         searchJob?.cancel()
+        store.recordSearchQuery(keyword)
         mutableState.value = state.value.copy(search = search.copy(keyword = keyword, pages = emptyMap()))
         loadSearchPage(search.source, 1)
     }
@@ -1063,29 +1063,30 @@ class MainViewModel internal constructor(
     }
 
     fun openLink(raw: String) {
-        val uri = runCatching { URI(raw.trim()) }.getOrNull()
-        val path = uri?.path?.lowercase().orEmpty()
-        if (uri?.scheme != "https" || uri.host != "asmr18.fans" || uri.userInfo != null || uri.port != -1 ||
-            !Regex("^/(allages|boys|girls)/rj(?:[0-9]{6}|[0-9]{8})/$").matches(path)) {
-            message("请输入 https://asmr18.fans/分类/rj作品号/ 格式的作品链接"); return
+        when (val parsed = WorkLinkParser.parse(raw, store.data.value.asmrOneApiBaseUrl)) {
+            is ParsedWorkLink.Asmr18 -> {
+                if (parsed.isRestrictedCategory && !store.data.value.showRestricted) {
+                    message("请先在设置中启用分级内容显示")
+                    return
+                }
+                open(parsed.ref)
+            }
+            is ParsedWorkLink.AsmrOne -> open(parsed.ref)
+            is ParsedWorkLink.Invalid -> message(parsed.message)
         }
-        if (!path.startsWith("/allages/") && !store.data.value.showRestricted) {
-            message("请先在设置中启用分级内容显示"); return
-        }
-        open(WorkRef(SourceId.ASMR18, path.trim('/'), "https://asmr18.fans$path"))
     }
     fun closeDetail() {
         detailJob?.cancel()
         detailRef = null
         mutableState.value = state.value.copy(detail = null, loadingDetailRef = null, switchingEditionRef = null)
     }
-    fun play(detail: WorkDetail, track: AudioTrack) {
+    fun play(detail: WorkDetail, track: AudioTrack, positionMs: Long = 0L, speed: Float = 1f) {
         if (visible(detail.summary)) {
             restoreGeneration++
             restoreJob?.cancel()
             restoreSource = null
             mutableState.value = state.value.copy(restoring = false)
-            player.play(detail, track)
+            player.play(detail, track, positionMs, speed)
         }
     }
     fun setRestricted(enabled: Boolean) {

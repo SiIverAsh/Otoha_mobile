@@ -30,7 +30,27 @@ import kotlinx.serialization.json.Json
 internal val appJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 private const val TAG_CLICK_INTERVAL_MS = 24 * 60 * 60 * 1_000L
 private const val MAX_RECENT_TAG_CLICKS = 100
+private const val MAX_SEARCH_HISTORY = 20
+internal const val MAX_WORK_PROGRESS = 50
 internal const val MAX_PLAYLIST_NAME_LENGTH = 40
+
+@Serializable
+enum class PlaybackRepeatMode { OFF, ONE, ALL }
+
+@Serializable
+data class SubtitleOverlayPosition(val xFraction: Float, val yFraction: Float)
+
+@Serializable
+data class WorkProgress(
+    val workKey: String,
+    val trackId: String,
+    val trackTitle: String = "",
+    val directory: List<String> = emptyList(),
+    val positionMs: Long,
+    val durationMs: Long = 0L,
+    val speed: Float = 1f,
+    val updatedAtMs: Long = 0L,
+)
 
 /** A user-curated group of works, such as a themed folder or a listen-later list. */
 @Serializable
@@ -74,7 +94,7 @@ private class PendingListening {
 
     fun add(day: String, work: WorkSummary?, durationMs: Long) {
         val key = work?.ref?.key
-        if (work != null) works[work.ref.key] = work
+        if (work != null) works[work.ref.key] = work.forListeningIndex()
         days.getOrPut(day) { mutableMapOf() }.merge(key, durationMs, Long::plus)
     }
 
@@ -118,7 +138,53 @@ data class PersonalData(
     val subtitleOverlayMode: SubtitleOverlayMode = SubtitleOverlayMode.OFF,
     val follows: List<FollowSubscription> = emptyList(),
     val followUpdates: List<FollowUpdate> = emptyList(),
+    val repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF,
+    val searchHistory: List<String> = emptyList(),
+    val subtitleOverlayPosition: SubtitleOverlayPosition? = null,
+    val workProgress: Map<String, WorkProgress> = emptyMap(),
 )
+
+@Serializable
+private data class PersonalLibraryData(
+    val version: Int = 1,
+    val favorites: List<WorkSummary> = emptyList(),
+    val playlists: List<WorkPlaylist> = emptyList(),
+    val showRestricted: Boolean = false,
+    val asmrOneApiBaseUrl: String = "",
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val recentTagClicks: List<TagClick> = emptyList(),
+    val subtitleOverlayMode: SubtitleOverlayMode = SubtitleOverlayMode.OFF,
+    val follows: List<FollowSubscription> = emptyList(),
+    val followUpdates: List<FollowUpdate> = emptyList(),
+    val repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF,
+    val searchHistory: List<String> = emptyList(),
+    val subtitleOverlayPosition: SubtitleOverlayPosition? = null,
+)
+
+private fun PersonalData.toLibraryData(): PersonalLibraryData = PersonalLibraryData(
+    version = version,
+    favorites = favorites,
+    playlists = playlists,
+    showRestricted = showRestricted,
+    asmrOneApiBaseUrl = asmrOneApiBaseUrl,
+    themeMode = themeMode,
+    recentTagClicks = recentTagClicks,
+    subtitleOverlayMode = subtitleOverlayMode,
+    follows = follows,
+    followUpdates = followUpdates,
+    repeatMode = repeatMode,
+    searchHistory = searchHistory,
+    subtitleOverlayPosition = subtitleOverlayPosition,
+)
+
+private fun PersonalData.hasPlaybackData(): Boolean =
+    snapshot != null ||
+        recent.isNotEmpty() ||
+        listeningTimeMs > 0L ||
+        dailyListeningMs.isNotEmpty() ||
+        listeningWorkIndex.works.isNotEmpty() ||
+        listeningWorkIndex.byDay.isNotEmpty() ||
+        workProgress.isNotEmpty()
 
 @Serializable
 private data class PlaybackData(
@@ -127,6 +193,7 @@ private data class PlaybackData(
     val listeningTimeMs: Long = 0L,
     val dailyListeningMs: Map<String, Long> = emptyMap(),
     val listeningWorkIndex: ListeningWorkIndex = ListeningWorkIndex(),
+    val workProgress: Map<String, WorkProgress> = emptyMap(),
 )
 
 /** A small versioned, atomically replaced private store. Media bytes are never persisted. */
@@ -136,6 +203,8 @@ class AppStore(
     private val currentTimeMillis: () -> Long = System::currentTimeMillis,
     private val zoneId: () -> ZoneId = ZoneId::systemDefault,
     private val checkpointExecutor: Executor = checkpointWriter,
+    private val personalWriteExecutor: Executor? = null,
+    private val asyncLifecycleCheckpoints: Boolean = false,
 ) {
     private data class Checkpoint(
         val snapshot: PlaybackSnapshot?,
@@ -146,6 +215,19 @@ class AppStore(
 
     private val file = AtomicFile(File(context.filesDir, "personal-data.json"))
     private val playbackFile = AtomicFile(File(context.filesDir, "playback-data.json"))
+    private val personalIoLock = Any()
+    private var personalWriteGeneration = 0L
+    private var writtenPersonalGeneration = 0L
+    private var pendingPersonalWrite: Pair<Long, PersonalData>? = null
+    private var personalWriteScheduled = false
+    private var corruptionDetected = false
+    val recoveredFromCorruption: Boolean get() = corruptionDetected
+
+    fun consumeCorruptionNotice(): Boolean {
+        val detected = corruptionDetected
+        corruptionDetected = false
+        return detected
+    }
     private val mutableData = MutableStateFlow(read())
     val data = mutableData.asStateFlow()
     private val mutableIncognito = MutableStateFlow(false)
@@ -158,33 +240,100 @@ class AppStore(
     private var pendingListening = PendingListening()
 
     private fun read(): PersonalData {
-        val personal = runCatching {
-            if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return@runCatching PersonalData()
-            file.openRead().bufferedReader().use { appJson.decodeFromString<PersonalData>(it.readText()) }
-        }.getOrDefault(PersonalData())
-        val playback = runCatching {
-            if (!playbackFile.baseFile.exists() && !File(playbackFile.baseFile.path + ".bak").exists()) return@runCatching null
-            playbackFile.openRead().bufferedReader().use { appJson.decodeFromString<PlaybackData>(it.readText()) }
-        }.getOrNull() ?: return personal
+        val personal = readStoredFile(file, PersonalData()) { raw ->
+            appJson.decodeFromString<PersonalData>(raw)
+        }
+        val playback = readStoredFile(playbackFile, null) { raw ->
+            appJson.decodeFromString<PlaybackData>(raw)
+        } ?: return personal
         return personal.copy(
             snapshot = playback.snapshot,
             recent = playback.recent,
             listeningTimeMs = playback.listeningTimeMs,
             dailyListeningMs = playback.dailyListeningMs,
             listeningWorkIndex = playback.listeningWorkIndex,
+            workProgress = playback.workProgress,
         )
     }
 
+    private fun <T> readStoredFile(target: AtomicFile, fallback: T, decode: (String) -> T): T {
+        val backup = File(target.baseFile.path + ".bak")
+        if (!target.baseFile.exists() && !backup.exists()) return fallback
+        return try {
+            target.openRead().bufferedReader().use { decode(it.readText()) }
+        } catch (error: Exception) {
+            corruptionDetected = true
+            Log.e("AppStore", "Could not read ${target.baseFile.name}; backing up corrupt file", error)
+            backupCorruptFile(target.baseFile)
+            backupCorruptFile(backup)
+            fallback
+        }
+    }
+
+    private fun backupCorruptFile(source: File) {
+        if (!source.exists()) return
+        val parent = source.parentFile ?: return
+        val backup = File(parent, "${source.name}.corrupt-${currentTimeMillis()}")
+        runCatching {
+            Files.move(source.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }.onFailure { moveError ->
+            Log.w("AppStore", "Could not move corrupt ${source.name} to ${backup.name}", moveError)
+        }
+    }
+
     @Synchronized
-    private fun update(transform: (PersonalData) -> PersonalData) {
-        val updated = transform(mutableData.value)
-        if (updated == mutableData.value) return
-        writeFile(updated)
-        mutableData.value = updated
+    private fun update(sync: Boolean = false, transform: (PersonalData) -> PersonalData) {
+        val previous = mutableData.value
+        val updated = transform(previous)
+        if (updated == previous) return
+        val generation = ++personalWriteGeneration
+        if (sync || personalWriteExecutor == null) {
+            synchronized(personalIoLock) {
+                writeFile(updated)
+                writtenPersonalGeneration = maxOf(writtenPersonalGeneration, generation)
+            }
+            pendingPersonalWrite = null
+            mutableData.value = updated
+        } else {
+            mutableData.value = updated
+            pendingPersonalWrite = generation to updated
+            if (!personalWriteScheduled) {
+                personalWriteScheduled = true
+                personalWriteExecutor.execute(::flushPersonalWrites)
+            }
+        }
+    }
+
+    private fun flushPersonalWrites() {
+        while (true) {
+            val next = synchronized(this) {
+                val pending = pendingPersonalWrite
+                if (pending == null) {
+                    personalWriteScheduled = false
+                    return
+                }
+                pendingPersonalWrite = null
+                pending
+            }
+            val (generation, snapshot) = next
+            try {
+                synchronized(personalIoLock) {
+                    if (generation > writtenPersonalGeneration) {
+                        writeFile(snapshot)
+                        writtenPersonalGeneration = generation
+                    }
+                }
+            } catch (error: IOException) {
+                Log.e("AppStore", "Could not save personal library data", error)
+            }
+        }
     }
 
     private fun writeFile(updated: PersonalData) {
-        writeAtomicFile(file, appJson.encodeToString(updated))
+        if (!playbackFile.baseFile.exists() && updated.hasPlaybackData()) {
+            writePlaybackFile(updated)
+        }
+        writeAtomicFile(file, appJson.encodeToString(updated.toLibraryData()))
     }
 
     private fun writePlaybackFile(updated: PersonalData) {
@@ -194,6 +343,7 @@ class AppStore(
             listeningTimeMs = updated.listeningTimeMs,
             dailyListeningMs = updated.dailyListeningMs,
             listeningWorkIndex = updated.listeningWorkIndex,
+            workProgress = updated.workProgress,
         )
         writeAtomicFile(playbackFile, appJson.encodeToString(playback))
     }
@@ -224,7 +374,7 @@ class AppStore(
     }
 
     /** Changes the follow by stable source facet ID and clears its pending notices when removed. */
-    internal fun setFollowed(facet: FacetValue, followed: Boolean) = update { data ->
+    internal fun setFollowed(facet: FacetValue, followed: Boolean) = update(sync = true) { data ->
         require(facet.canFollow) { "只能关注有名称的社团和声优" }
         val existing = data.follows.firstOrNull { it.facet.key == facet.key }
         when {
@@ -249,7 +399,7 @@ class AppStore(
         mirror: String,
         checkpoint: FollowCheckpoint,
         updates: List<FollowUpdate>,
-    ) = update { data ->
+    ) = update(sync = true) { data ->
         val current = data.follows.firstOrNull { it.id == target.id } ?: return@update data
         if (current.checkpoints[feed] != target.checkpoints[feed]) return@update data
         if (feed == FollowFeed.SOURCE && current.facet.source == SourceId.ASMR_ONE && mirror != data.asmrOneApiBaseUrl) {
@@ -267,7 +417,7 @@ class AppStore(
     }
 
     /** Acknowledges only the works and follows shown in a particular alert. */
-    internal fun acknowledgeFollowUpdates(shown: List<FollowUpdate>) = update { data ->
+    internal fun acknowledgeFollowUpdates(shown: List<FollowUpdate>) = update(sync = true) { data ->
         val shownByKey = shown.associate { item -> item.key to item.facets.mapTo(hashSetOf(), FacetValue::key) }
         val pending = data.followUpdates.mapNotNull { item ->
             val acknowledged = shownByKey[item.key] ?: return@mapNotNull item
@@ -360,23 +510,62 @@ class AppStore(
 
     /** Fills missing dates on existing library entries without changing their order. */
     internal fun rememberReleaseDate(work: WorkSummary) {
-        val previous = mutableData.value
-        update { data ->
+        var playbackChanged = false
+        var snapshotToWrite: PersonalData? = null
+        synchronized(this) {
+            val previous = mutableData.value
             fun dated(saved: WorkSummary): WorkSummary =
                 if (saved.ref.key == work.ref.key && saved.releaseDate.isEmpty()) saved.copy(releaseDate = work.releaseDate)
                 else saved
-            data.copy(
-                favorites = data.favorites.map(::dated),
-                playlists = data.playlists.map { playlist -> playlist.copy(works = playlist.works.map(::dated)) },
-                recent = data.recent.map(::dated),
-                snapshot = data.snapshot?.let { it.copy(work = dated(it.work)) },
-                listeningWorkIndex = data.listeningWorkIndex.copy(
-                    works = data.listeningWorkIndex.works.mapValues { (_, saved) -> dated(saved) },
+            val next = previous.copy(
+                favorites = previous.favorites.map(::dated),
+                playlists = previous.playlists.map { playlist -> playlist.copy(works = playlist.works.map(::dated)) },
+                recent = previous.recent.map(::dated),
+                snapshot = previous.snapshot?.let { it.copy(work = dated(it.work)) },
+                listeningWorkIndex = previous.listeningWorkIndex.copy(
+                    works = previous.listeningWorkIndex.works.mapValues { (_, saved) -> dated(saved) },
                 ),
             )
+            if (next == previous) return
+            val personalChanged = next.favorites != previous.favorites || next.playlists != previous.playlists
+            playbackChanged = next.recent != previous.recent ||
+                next.snapshot != previous.snapshot ||
+                next.listeningWorkIndex != previous.listeningWorkIndex
+            mutableData.value = next
+            if (personalChanged) {
+                val generation = ++personalWriteGeneration
+                if (personalWriteExecutor == null) {
+                    synchronized(personalIoLock) {
+                        writeFile(next)
+                        writtenPersonalGeneration = maxOf(writtenPersonalGeneration, generation)
+                    }
+                } else {
+                    pendingPersonalWrite = generation to next
+                    if (!personalWriteScheduled) {
+                        personalWriteScheduled = true
+                        personalWriteExecutor.execute(::flushPersonalWrites)
+                    }
+                }
+            }
+            if (playbackChanged) snapshotToWrite = next
         }
-        if (mutableData.value != previous) {
-            synchronized(this) { writePlaybackFile(mutableData.value) }
+        val playbackData = snapshotToWrite
+        if (playbackChanged && playbackData != null) {
+            if (asyncLifecycleCheckpoints) {
+                checkpointExecutor.execute {
+                    synchronized(this) {
+                        try {
+                            writePlaybackFile(mutableData.value)
+                        } catch (error: IOException) {
+                            Log.w("AppStore", "Could not save release date playback data", error)
+                        }
+                    }
+                }
+            } else {
+                synchronized(this) {
+                    writePlaybackFile(playbackData)
+                }
+            }
         }
     }
 
@@ -413,9 +602,41 @@ class AppStore(
         update { it.copy(subtitleOverlayMode = mode) }
     }
 
+    internal fun setSubtitleOverlayPosition(position: SubtitleOverlayPosition) {
+        val clamped = SubtitleOverlayPosition(
+            xFraction = position.xFraction.coerceIn(-1f, 1f),
+            yFraction = position.yFraction.coerceIn(0f, 1f),
+        )
+        update { it.copy(subtitleOverlayPosition = clamped) }
+    }
+
+    internal fun setRepeatMode(mode: PlaybackRepeatMode) {
+        update { it.copy(repeatMode = mode) }
+    }
+
+    internal fun recordSearchQuery(raw: String) {
+        val query = raw.trim()
+        if (query.isEmpty() || mutableIncognito.value) return
+        update { data ->
+            val next = (listOf(query) + data.searchHistory.filterNot { it.equals(query, ignoreCase = true) })
+                .take(MAX_SEARCH_HISTORY)
+            data.copy(searchHistory = next)
+        }
+    }
+
+    internal fun removeSearchQuery(query: String) {
+        update { data ->
+            data.copy(searchHistory = data.searchHistory.filterNot { it == query })
+        }
+    }
+
+    internal fun clearSearchHistory() {
+        update { it.copy(searchHistory = emptyList()) }
+    }
+
     fun setAsmrOneApiBaseUrl(raw: String) {
         val normalized = MirrorSettings.normalize(raw)
-        update { it.copy(asmrOneApiBaseUrl = normalized) }
+        update(sync = true) { it.copy(asmrOneApiBaseUrl = normalized) }
     }
     @Synchronized
     fun setIncognito(value: Boolean) {
@@ -445,7 +666,8 @@ class AppStore(
         enqueueCheckpoint(snapshot.takeIf { canRecord }, isPlaying = isPlaying && canRecord, async = async)
     }
 
-    private fun finishListening() = enqueueCheckpoint(snapshot = null, isPlaying = false, async = false)
+    private fun finishListening() =
+        enqueueCheckpoint(snapshot = null, isPlaying = false, async = asyncLifecycleCheckpoints)
 
     private fun enqueueCheckpoint(snapshot: PlaybackSnapshot?, isPlaying: Boolean, async: Boolean) {
         // Disk latency must not move the start or end of a listening interval.
@@ -488,9 +710,31 @@ class AppStore(
                     data.recent.firstOrNull { it.ref.key == work.ref.key }?.releaseDate.orEmpty()
                 } else work.releaseDate
                 val saved = if (work.releaseDate == knownDate) snapshot else snapshot.copy(work = work.copy(releaseDate = knownDate))
+                val track = saved.tracks.getOrNull(saved.index)
+                val updatedProgress = if (track != null && (saved.positionMs > 0L || work.ref.key in timed.workProgress)) {
+                    val entry = WorkProgress(
+                        workKey = work.ref.key,
+                        trackId = track.id,
+                        trackTitle = track.title,
+                        directory = track.directory,
+                        positionMs = saved.positionMs,
+                        durationMs = track.durationMs,
+                        speed = saved.speed,
+                        updatedAtMs = currentTimeMillis(),
+                    )
+                    val merged = timed.workProgress + (entry.workKey to entry)
+                    if (merged.size <= MAX_WORK_PROGRESS) merged else {
+                        merged.entries.sortedByDescending { it.value.updatedAtMs }
+                            .take(MAX_WORK_PROGRESS)
+                            .associate { it.key to it.value }
+                    }
+                } else {
+                    timed.workProgress
+                }
                 timed.copy(
                     snapshot = saved,
                     recent = (listOf(saved.work) + data.recent.filterNot { it.ref.key == work.ref.key }).take(100),
+                    workProgress = updatedProgress,
                 )
             }
             if (updated != data) {
@@ -516,18 +760,49 @@ class AppStore(
             dailyListeningMs = emptyMap(),
             listeningWorkIndex = ListeningWorkIndex(),
             recentTagClicks = emptyList(),
+            workProgress = emptyMap(),
+            searchHistory = emptyList(),
         )
         writePlaybackFile(cleared)
-        update {
+        update(sync = true) {
             cleared
         }
     }
 
-    private companion object {
+    @Synchronized
+    internal fun importPersonalData(imported: PersonalData) {
+        recording.revoke()
+        pendingCheckpoints.clear()
+        listeningStart = null
+        pendingListening = PendingListening()
+        val generation = ++personalWriteGeneration
+        synchronized(personalIoLock) {
+            writePlaybackFile(imported)
+            writeAtomicFile(file, appJson.encodeToString(imported.toLibraryData()))
+            writtenPersonalGeneration = maxOf(writtenPersonalGeneration, generation)
+        }
+        pendingPersonalWrite = null
+        mutableData.value = imported
+    }
+
+    internal companion object {
         val checkpointWriter = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "otoha-checkpoint-io").apply { isDaemon = true }
         }
+        val personalWriter = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "otoha-personal-io").apply { isDaemon = true }
+        }
     }
+}
+
+private fun WorkSummary.forListeningIndex(): WorkSummary {
+    val creditFacets = facets.filter { it.kind == FacetKind.ACTOR || it.kind == FacetKind.CIRCLE }
+    if (tags.isEmpty() && languageEditions.isEmpty() && creditFacets.size == facets.size) return this
+    return copy(
+        tags = emptyList(),
+        languageEditions = emptyList(),
+        facets = creditFacets,
+    )
 }
 
 internal fun normalizePlaylistName(rawName: String): String {

@@ -1,10 +1,12 @@
 package io.github.otoha.mobile
 
-import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -12,27 +14,36 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.res.painterResource
@@ -41,30 +52,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.center
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toOffset
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 private const val INDICATOR_DAMPING = 0.82f
 private const val MAX_BADGE_COUNT = 99
+private const val NAV_ICON_VIEWPORT = 24f
 
-private data class BottomNavTab(
-    val label: String,
-    @param:DrawableRes val iconRes: Int,
-    @param:DrawableRes val selectedIconRes: Int,
-)
-
-private val BottomNavTabs = listOf(
-    BottomNavTab("发现", R.drawable.ic_nav_explore, R.drawable.ic_nav_explore_filled),
-    BottomNavTab("收藏", R.drawable.ic_nav_favorite, R.drawable.ic_nav_favorite_filled),
-    BottomNavTab("最近", R.drawable.ic_nav_recent, R.drawable.ic_nav_recent_filled),
-    BottomNavTab("设置", R.drawable.ic_nav_settings, R.drawable.ic_nav_settings_filled),
-)
+private val BottomNavLabels = listOf("发现", "收藏", "最近", "设置")
 
 /** Keeps the tabs in place while one indicator moves between icons. */
 @Composable
-internal fun OtohaNavigationBar(selectedTab: Int?, followUpdateCount: Int, onSelect: (Int) -> Unit) {
+internal fun OtohaNavigationBar(
+    selectedTab: Int?,
+    followUpdateCount: Int,
+    onSelect: (Int) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     var bar by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val centers = remember { mutableStateMapOf<Int, Offset>() }
+    val triggers = remember { mutableStateListOf(0, 0, 0, 0) }
     val target = selectedTab?.let { centers[it] }
     NavigationBar(
         modifier = Modifier.heightIn(min = 84.dp)
@@ -74,12 +81,15 @@ internal fun OtohaNavigationBar(selectedTab: Int?, followUpdateCount: Int, onSel
         containerColor = Color.Transparent,
         tonalElevation = 0.dp,
     ) {
-        BottomNavTabs.forEachIndexed { index, item ->
+        BottomNavLabels.forEachIndexed { index, label ->
             val isSelected = selectedTab == index
             val press = rememberButtonPress()
             NavigationBarItem(
                 selected = isSelected,
-                onClick = { onSelect(index) },
+                onClick = {
+                    triggers[index]++
+                    onSelect(index)
+                },
                 modifier = press.modifier.padding(vertical = 2.dp),
                 interactionSource = press.interactionSource,
                 colors = NavigationBarItemDefaults.colors(
@@ -90,15 +100,16 @@ internal fun OtohaNavigationBar(selectedTab: Int?, followUpdateCount: Int, onSel
                     unselectedTextColor = colors.onSurfaceVariant,
                 ),
                 icon = {
+                    val iconModifier = Modifier.size(26.dp).onPlaced { icon ->
+                        val parent = bar ?: return@onPlaced
+                        centers[index] = parent.localPositionOf(icon, icon.size.center.toOffset())
+                    }
                     val navIcon: @Composable () -> Unit = {
-                        Icon(
-                            painter = painterResource(if (isSelected) item.selectedIconRes else item.iconRes),
-                            contentDescription = null,
-                            // Material handles spacing, system insets and RTL.
-                            modifier = Modifier.size(26.dp).onPlaced { icon ->
-                                val parent = bar ?: return@onPlaced
-                                centers[index] = parent.localPositionOf(icon, icon.size.center.toOffset())
-                            },
+                        AnimatedNavIcon(
+                            index = index,
+                            selected = isSelected,
+                            trigger = triggers[index],
+                            modifier = iconModifier,
                         )
                     }
                     if (index == 1 && followUpdateCount > 0) {
@@ -116,7 +127,7 @@ internal fun OtohaNavigationBar(selectedTab: Int?, followUpdateCount: Int, onSel
                 },
                 label = {
                     Text(
-                        text = item.label,
+                        text = label,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
@@ -124,6 +135,241 @@ internal fun OtohaNavigationBar(selectedTab: Int?, followUpdateCount: Int, onSel
                     )
                 },
             )
+        }
+    }
+}
+
+@Composable
+internal fun AnimatedNavIcon(
+    index: Int,
+    selected: Boolean,
+    trigger: Int,
+    modifier: Modifier = Modifier,
+    onDebugProgress: ((Float) -> Unit)? = null,
+) {
+    when (index) {
+        0 -> AnimatedExploreIcon(selected, trigger, modifier, onDebugProgress)
+        1 -> AnimatedFavoriteIcon(selected, trigger, modifier, onDebugProgress)
+        2 -> AnimatedRecentIcon(selected, trigger, modifier, onDebugProgress)
+        else -> AnimatedSettingsIcon(selected, trigger, modifier, onDebugProgress)
+    }
+}
+
+@Composable
+private fun AnimatedExploreIcon(
+    selected: Boolean,
+    trigger: Int,
+    modifier: Modifier,
+    onDebugProgress: ((Float) -> Unit)?,
+) {
+    val rotation = remember { Animatable(0f) }
+    LaunchedEffect(trigger) {
+        if (trigger == 0) return@LaunchedEffect
+        if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+        rotation.snapTo(0f)
+        rotation.animateTo(
+            360f,
+            spring(dampingRatio = 0.56f, stiffness = 240f),
+        ) {
+            onDebugProgress?.invoke(value)
+        }
+        rotation.snapTo(0f)
+        onDebugProgress?.invoke(0f)
+    }
+    val tint = LocalContentColor.current
+    val needlePath = remember {
+        Path().apply {
+            moveTo(18f, 6f)
+            lineTo(14.19f, 14.19f)
+            lineTo(6f, 18f)
+            lineTo(9.81f, 9.81f)
+            close()
+        }
+    }
+    val outlineNeedlePath = remember {
+        Path().apply {
+            moveTo(17.5f, 6.5f)
+            lineTo(14.01f, 14.01f)
+            lineTo(6.5f, 17.5f)
+            lineTo(9.99f, 9.99f)
+            close()
+        }
+    }
+    Canvas(
+        modifier = modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
+        val factor = size.minDimension / NAV_ICON_VIEWPORT
+        scale(factor, pivot = Offset.Zero) {
+            if (selected) {
+                drawCircle(color = tint, radius = 10f, center = Offset(12f, 12f))
+                rotate(rotation.value, pivot = Offset(12f, 12f)) {
+                    drawPath(needlePath, color = Color.Black, blendMode = BlendMode.Clear)
+                }
+                drawCircle(color = tint, radius = 1.15f, center = Offset(12f, 12f))
+            } else {
+                drawCircle(color = tint, radius = 9f, center = Offset(12f, 12f), style = Stroke(width = 2f))
+                rotate(rotation.value, pivot = Offset(12f, 12f)) {
+                    drawPath(outlineNeedlePath, color = tint)
+                    drawCircle(color = Color.Black, radius = 1.15f, center = Offset(12f, 12f), blendMode = BlendMode.Clear)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedFavoriteIcon(
+    selected: Boolean,
+    trigger: Int,
+    modifier: Modifier,
+    onDebugProgress: ((Float) -> Unit)?,
+) {
+    val scale = remember { Animatable(1f) }
+    val tilt = remember { Animatable(0f) }
+    LaunchedEffect(trigger) {
+        if (trigger == 0) return@LaunchedEffect
+        if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+        val tiltJob = launch {
+            tilt.animateTo(-8f, tween(105))
+            tilt.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 360f))
+        }
+        scale.animateTo(1.24f, tween(105)) { onDebugProgress?.invoke(value) }
+        scale.animateTo(0.94f, tween(90)) { onDebugProgress?.invoke(value) }
+        scale.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 420f)) { onDebugProgress?.invoke(value) }
+        tiltJob.join()
+        onDebugProgress?.invoke(1f)
+    }
+    Icon(
+        painter = painterResource(if (selected) R.drawable.ic_nav_favorite_filled else R.drawable.ic_nav_favorite),
+        contentDescription = null,
+        modifier = modifier.graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+            rotationZ = tilt.value
+        },
+    )
+}
+
+@Composable
+private fun AnimatedRecentIcon(
+    selected: Boolean,
+    trigger: Int,
+    modifier: Modifier,
+    onDebugProgress: ((Float) -> Unit)?,
+) {
+    val minuteRotation = remember { Animatable(0f) }
+    val hourRotation = remember { Animatable(0f) }
+    LaunchedEffect(trigger) {
+        if (trigger == 0) return@LaunchedEffect
+        if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+        minuteRotation.snapTo(0f)
+        val hourJob = launch {
+            hourRotation.animateTo(32f, tween(160))
+            hourRotation.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 300f))
+        }
+        minuteRotation.animateTo(360f, spring(dampingRatio = 0.62f, stiffness = 260f)) {
+            onDebugProgress?.invoke(value)
+        }
+        minuteRotation.snapTo(0f)
+        hourJob.join()
+        onDebugProgress?.invoke(0f)
+    }
+    val tint = LocalContentColor.current
+    Canvas(
+        modifier = modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
+        val factor = size.minDimension / NAV_ICON_VIEWPORT
+        scale(factor, pivot = Offset.Zero) {
+            if (selected) {
+                drawCircle(color = tint, radius = 10f, center = Offset(12f, 12f))
+                rotate(hourRotation.value, pivot = Offset(12f, 12f)) {
+                    drawLine(
+                        color = Color.Black,
+                        start = Offset(12f, 12.6f),
+                        end = Offset(12f, 7f),
+                        strokeWidth = 2f,
+                        cap = StrokeCap.Butt,
+                        blendMode = BlendMode.Clear,
+                    )
+                }
+                rotate(minuteRotation.value, pivot = Offset(12f, 12f)) {
+                    drawLine(
+                        color = Color.Black,
+                        start = Offset(11.4f, 11.4f),
+                        end = Offset(16f, 16f),
+                        strokeWidth = 2f,
+                        cap = StrokeCap.Butt,
+                        blendMode = BlendMode.Clear,
+                    )
+                }
+            } else {
+                drawCircle(color = tint, radius = 9f, center = Offset(12f, 12f), style = Stroke(width = 2f))
+                rotate(hourRotation.value, pivot = Offset(12f, 12f)) {
+                    drawLine(
+                        color = tint,
+                        start = Offset(11.75f, 12.5f),
+                        end = Offset(11.75f, 7f),
+                        strokeWidth = 1.6f,
+                        cap = StrokeCap.Butt,
+                    )
+                }
+                rotate(minuteRotation.value, pivot = Offset(12f, 12f)) {
+                    drawLine(
+                        color = tint,
+                        start = Offset(11.5f, 12.1f),
+                        end = Offset(16.6f, 15.2f),
+                        strokeWidth = 1.6f,
+                        cap = StrokeCap.Butt,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedSettingsIcon(
+    selected: Boolean,
+    trigger: Int,
+    modifier: Modifier,
+    onDebugProgress: ((Float) -> Unit)?,
+) {
+    val slide = remember { Animatable(0f) }
+    LaunchedEffect(trigger) {
+        if (trigger == 0) return@LaunchedEffect
+        if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+        slide.animateTo(1f, tween(140)) { onDebugProgress?.invoke(value) }
+        slide.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 320f)) { onDebugProgress?.invoke(value) }
+        onDebugProgress?.invoke(0f)
+    }
+    val tint = LocalContentColor.current
+    Canvas(modifier = modifier) {
+        val factor = size.minDimension / NAV_ICON_VIEWPORT
+        scale(factor, pivot = Offset.Zero) {
+            val offset = slide.value
+            val topX = 16f - 3.6f * offset
+            val midX = 8f + 3.8f * offset
+            val botX = 12f - 2.8f * offset
+            if (selected) {
+                for (y in listOf(6f, 12f, 18f)) {
+                    drawLine(tint, start = Offset(3f, y), end = Offset(21f, y), strokeWidth = 2f)
+                }
+                drawCircle(tint, radius = 2.5f, center = Offset(topX, 6f))
+                drawCircle(tint, radius = 2.5f, center = Offset(midX, 12f))
+                drawCircle(tint, radius = 2.5f, center = Offset(botX, 18f))
+            } else {
+                drawLine(tint, start = Offset(3f, 6f), end = Offset((topX - 3f).coerceAtLeast(3f), 6f), strokeWidth = 2f)
+                drawLine(tint, start = Offset(topX - 1f, 6f), end = Offset(21f, 6f), strokeWidth = 2f)
+                drawLine(tint, start = Offset(topX, 3f), end = Offset(topX, 9f), strokeWidth = 2f)
+
+                drawLine(tint, start = Offset(3f, 12f), end = Offset((midX - 1f).coerceAtLeast(3f), 12f), strokeWidth = 2f)
+                drawLine(tint, start = Offset((midX + 3f).coerceAtMost(21f), 12f), end = Offset(21f, 12f), strokeWidth = 2f)
+                drawLine(tint, start = Offset(midX, 9f), end = Offset(midX, 15f), strokeWidth = 2f)
+
+                drawLine(tint, start = Offset(3f, 18f), end = Offset((botX - 3f).coerceAtLeast(3f), 18f), strokeWidth = 2f)
+                drawLine(tint, start = Offset(botX - 1f, 18f), end = Offset(21f, 18f), strokeWidth = 2f)
+                drawLine(tint, start = Offset(botX, 15f), end = Offset(botX, 21f), strokeWidth = 2f)
+            }
         }
     }
 }
@@ -143,26 +389,19 @@ private fun Modifier.tabIndicator(target: Offset): Modifier {
     )
     val colors = MaterialTheme.colorScheme
     return drawWithCache {
-        val pill = Size(minOf(64.dp.toPx(), size.width / BottomNavTabs.size), 34.dp.toPx())
+        val pill = Size(minOf(64.dp.toPx(), size.width / BottomNavLabels.size), 34.dp.toPx())
         val radius = CornerRadius(pill.height / 2f)
-        val gloss = Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.24f).compositeOver(colors.secondaryContainer),
-                colors.secondaryContainer,
-                colors.primary.copy(alpha = 0.12f).compositeOver(colors.secondaryContainer),
-            ),
-            endY = pill.height,
-        )
+        val fill = colors.secondaryContainer
         val rim = Stroke(width = 1.dp.toPx())
-        val highlight = Color.White.copy(alpha = 0.28f)
+        val border = colors.outlineVariant.copy(alpha = 0.25f)
         val maxStretch = pill.width / 2f
         onDrawBehind {
             val stretch = (trailingX - leading.x).coerceIn(-maxStretch, maxStretch)
             val bounds = Size(pill.width + abs(stretch), pill.height)
             val left = leading.x - pill.width / 2f + minOf(stretch, 0f)
             translate(left, leading.y - pill.height / 2f) {
-                drawRoundRect(gloss, size = bounds, cornerRadius = radius)
-                drawRoundRect(highlight, size = bounds, cornerRadius = radius, style = rim)
+                drawRoundRect(fill, size = bounds, cornerRadius = radius)
+                drawRoundRect(border, size = bounds, cornerRadius = radius, style = rim)
             }
         }
     }

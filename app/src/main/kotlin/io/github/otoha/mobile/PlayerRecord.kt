@@ -53,8 +53,8 @@ private const val LABEL_FRACTION = 0.66f
 private const val GROOVE_COUNT = 14
 private val RecordSize = 224.dp
 private val MiniRecordSize = 40.dp
-private val Vinyl = Color(0xFF17151D)
-private val VinylSheen = Color(0xFF4E4956)
+private val Vinyl = Color(0xFF181818)
+private val VinylSheen = Color(0xFF444444)
 private val Groove = Color.White.copy(alpha = 0.12f)
 
 /** Draws the pressed vinyl surface used by the player and series sleeves. */

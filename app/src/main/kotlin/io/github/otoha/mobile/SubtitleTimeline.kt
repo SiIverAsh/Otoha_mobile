@@ -53,15 +53,22 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.otoha.core.SubtitleCue
 import io.github.otoha.core.SubtitleParser
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.StateFlow
 
 /** Opens the transcript above the player while audio continues to play. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SubtitleTimelineSheet(state: PlaybackUi, onPlayCue: ((Long) -> Unit)?, onDismiss: () -> Unit) {
+internal fun SubtitleTimelineSheet(
+    state: PlaybackUi,
+    onPlayCue: ((Long) -> Unit)?,
+    onDismiss: () -> Unit,
+    positionMsFlow: StateFlow<Long>? = null,
+) {
     val sheet = remember { AnchoredDraggableState(SheetValue.Expanded) }
     LaunchedEffect(sheet.settledValue) {
         if (sheet.settledValue == SheetValue.Hidden) onDismiss()
@@ -91,7 +98,7 @@ internal fun SubtitleTimelineSheet(state: PlaybackUi, onPlayCue: ((Long) -> Unit
             ) {
                 Column(Modifier.navigationBarsPadding()) {
                     TimelineDragHandle(sheet, onDismiss, Modifier.align(Alignment.CenterHorizontally))
-                    TimelineSheetContent(state, onPlayCue)
+                    TimelineSheetContent(state, onPlayCue, positionMsFlow)
                 }
             }
         }
@@ -99,7 +106,11 @@ internal fun SubtitleTimelineSheet(state: PlaybackUi, onPlayCue: ((Long) -> Unit
 }
 
 @Composable
-private fun TimelineSheetContent(state: PlaybackUi, onPlayCue: ((Long) -> Unit)?) {
+private fun TimelineSheetContent(
+    state: PlaybackUi,
+    onPlayCue: ((Long) -> Unit)?,
+    positionMsFlow: StateFlow<Long>?,
+) {
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.8f)) {
         Text(
             "字幕时间轴",
@@ -115,7 +126,12 @@ private fun TimelineSheetContent(state: PlaybackUi, onPlayCue: ((Long) -> Unit)?
                     else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            SubtitleTimeline(state.subtitleCues, state.positionMs, onPlayCue = onPlayCue)
+            SubtitleTimeline(
+                state.subtitleCues,
+                state.positionMs,
+                onPlayCue = onPlayCue,
+                positionMsFlow = positionMsFlow,
+            )
         }
     }
 }
@@ -155,8 +171,14 @@ internal fun SubtitleTimeline(
     positionMs: Long,
     modifier: Modifier = Modifier,
     onPlayCue: ((Long) -> Unit)? = null,
+    positionMsFlow: StateFlow<Long>? = null,
 ) {
-    val focusIndex = SubtitleParser.focusIndex(cues, positionMs)
+    val activePositionMs = if (positionMsFlow != null) {
+        positionMsFlow.collectAsStateWithLifecycle().value
+    } else {
+        positionMs
+    }
+    val focusIndex = SubtitleParser.focusIndex(cues, activePositionMs)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = focusIndex ?: 0)
     var following by remember { mutableStateOf(true) }
 
@@ -182,7 +204,7 @@ internal fun SubtitleTimeline(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             items(cues) { cue ->
-                val active = cue.isActiveAt(positionMs)
+                val active = cue.isActiveAt(activePositionMs)
                 val colors = MaterialTheme.colorScheme
                 val playAction = if (onPlayCue == null) Modifier else {
                     Modifier.clickable(onClickLabel = "从这条字幕开始播放", role = Role.Button) {

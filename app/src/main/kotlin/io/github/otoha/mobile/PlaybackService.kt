@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -43,6 +44,7 @@ private const val WORK_EXTRA = "otoha.work"
 private const val TRACK_EXTRA = "otoha.track"
 private const val SOURCE_EXTRA = "otoha.source"
 private const val RECORDING_TOKEN_EXTRA = "otoha.recording-token"
+private const val BACK_BUFFER_DURATION_MS = 180_000
 
 /** Every source owns a data-source factory, including HLS playlists, segments and keys. */
 private class SourceMediaFactory(service: PlaybackService) : MediaSource.Factory {
@@ -80,21 +82,27 @@ class PlaybackService : MediaSessionService() {
     private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val checkpointSnapshot = PlaybackSnapshotCache()
     private val handler = Handler(Looper.getMainLooper())
+    private var checkpointScheduled = false
     private val store get() = otohaApplication.store
     private val audioMeter get() = otohaApplication.audioMeter
     private val checkpoint = object : Runnable {
         override fun run() {
+            checkpointScheduled = false
             sleepController.checkCountdown(SystemClock.elapsedRealtime())
             val player = session?.player
             if (player?.isPlaying == true) saveCheckpoint(player, async = true)
-            handler.postDelayed(this, 5_000)
+            updateCheckpointTicker()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBackBuffer(BACK_BUFFER_DURATION_MS, true)
+            .build()
         val player = ExoPlayer.Builder(this, MeteredRenderersFactory(this, audioMeter))
             .setMediaSourceFactory(SourceMediaFactory(this))
+            .setLoadControl(loadControl)
             .setDeviceVolumeControlEnabled(true)
             .build()
         player.apply {
@@ -113,6 +121,7 @@ class PlaybackService : MediaSessionService() {
                         Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
                     )
                     if (checkpointChanged) saveCheckpoint(player, async = true)
+                    if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED)) updateCheckpointTicker()
                 }
             })
         }
@@ -136,9 +145,12 @@ class PlaybackService : MediaSessionService() {
         subtitleScope.launch {
             store.data.map { it.subtitleOverlayMode }.distinctUntilChanged().collectLatest { mode ->
                 if (mode == SubtitleOverlayMode.SYSTEM) {
-                    SystemSubtitleOverlay(this@PlaybackService) {
-                        store.setSubtitleOverlayMode(SubtitleOverlayMode.OFF)
-                    }.use { overlay ->
+                    SystemSubtitleOverlay(
+                        context = this@PlaybackService,
+                        onDisable = { store.setSubtitleOverlayMode(SubtitleOverlayMode.OFF) },
+                        initialPosition = store.data.value.subtitleOverlayPosition,
+                        onPositionChanged = store::setSubtitleOverlayPosition,
+                    ).use { overlay ->
                         subtitles.state.map { it.overlayText }.distinctUntilChanged().collect(overlay::show)
                     }
                 }
@@ -153,7 +165,22 @@ class PlaybackService : MediaSessionService() {
         })
         network = PlaybackNetworkMonitor(this, ::onNetworkChanged)
         network.start { onNetworkChanged(online = true) }
-        handler.postDelayed(checkpoint, 5_000)
+        subtitleScope.launch {
+            store.sleepTimer.collect { updateCheckpointTicker() }
+        }
+        updateCheckpointTicker()
+    }
+
+    private fun updateCheckpointTicker() {
+        val player = session?.player
+        val needsTicker = player != null && (player.isPlaying || store.sleepTimer.value is SleepTimer.Countdown)
+        if (needsTicker && !checkpointScheduled) {
+            checkpointScheduled = true
+            handler.postDelayed(checkpoint, 5_000)
+        } else if (!needsTicker && checkpointScheduled) {
+            checkpointScheduled = false
+            handler.removeCallbacks(checkpoint)
+        }
     }
 
     private fun onNetworkChanged(online: Boolean) {
@@ -193,6 +220,7 @@ class PlaybackService : MediaSessionService() {
         network.close()
         recovery.close()
         sleepController.close()
+        checkpointScheduled = false
         handler.removeCallbacks(checkpoint)
         store.setSleepTimer(SleepTimer.Off)
         session?.run {

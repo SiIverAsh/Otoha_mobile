@@ -160,6 +160,23 @@ class PlaybackSleepControllerTest {
         assertTrue(player.playWhenReady)
     }
 
+    @Test
+    fun repeatModeUpdatesExoPlayerAndYieldsToEndTimers() {
+        store.setRepeatMode(PlaybackRepeatMode.ALL)
+        main.idle()
+        assertEquals(Player.REPEAT_MODE_ALL, player.repeatMode)
+
+        select(SleepTimer.AfterWork(work.ref.key))
+        assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+
+        select(SleepTimer.Off)
+        assertEquals(Player.REPEAT_MODE_ALL, player.repeatMode)
+
+        store.setRepeatMode(PlaybackRepeatMode.ONE)
+        main.idle()
+        assertEquals(Player.REPEAT_MODE_ONE, player.repeatMode)
+    }
+
     private fun select(timer: SleepTimer) {
         store.setSleepTimer(timer)
         main.idle()

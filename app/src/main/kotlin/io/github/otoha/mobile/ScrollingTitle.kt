@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -81,15 +82,19 @@ internal fun ScrollingTitle(
 
     Text(
         text = singleLine,
-        modifier = modifier.clipToBounds().layout { measurable, constraints ->
-            val title = measurable.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity))
-            val viewportWidth = constraints.constrainWidth(title.width)
-            val hiddenWidth = (title.width - viewportWidth).coerceAtLeast(0)
-            overflow = hiddenWidth
-            layout(viewportWidth, title.height) {
-                title.placeRelative(-offset.value.roundToInt().coerceAtMost(hiddenWidth), 0)
+        modifier = modifier.clipToBounds()
+            .layout { measurable, constraints ->
+                val title = measurable.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity))
+                val viewportWidth = constraints.constrainWidth(title.width)
+                val hiddenWidth = (title.width - viewportWidth).coerceAtLeast(0)
+                overflow = hiddenWidth
+                layout(viewportWidth, title.height) {
+                    title.placeRelative(0, 0)
+                }
             }
-        },
+            .graphicsLayer {
+                translationX = if (overflow > 0) -offset.value.coerceAtMost(overflow.toFloat()) else 0f
+            },
         style = style,
         color = color,
         fontWeight = fontWeight,

@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -99,11 +100,11 @@ internal enum class ListeningBand(
     val lightFill: Color,
     val ink: Color,
 ) {
-    NONE(0L, Color(0xFF2D2B36), Color(0xFFEBE8F4), Color.White),
-    SHORT(1L, Color(0xFF5D4C80), Color(0xFFD5C6F5), Color.White),
-    QUARTER_HOUR(15 * MINUTE_MS, Color(0xFF8871B5), Color(0xFFB39AE8), Color.Black),
-    HOUR(60 * MINUTE_MS, Color(0xFFB398E3), Color(0xFF8E6FD4), Color.Black),
-    TWO_HOURS(120 * MINUTE_MS, Color(0xFFE2C8FF), Color(0xFF6948B8), Color.Black);
+    NONE(0L, Color(0xFF202020), Color(0xFFE8E8E8), Color.White),
+    SHORT(1L, Color(0xFF3D3D3D), Color(0xFFC8C8C8), Color.White),
+    QUARTER_HOUR(15 * MINUTE_MS, Color(0xFF666666), Color(0xFF999999), Color.Black),
+    HOUR(60 * MINUTE_MS, Color(0xFF969696), Color(0xFF5C5C5C), Color.Black),
+    TWO_HOURS(120 * MINUTE_MS, Color(0xFFD4D4D4), Color(0xFF242424), Color.Black);
 
     fun cellColor(darkTheme: Boolean): Color = if (darkTheme) fill else lightFill
 
@@ -801,10 +802,11 @@ internal fun ListeningDayScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    val badgeFill = band.cellColor(darkTheme)
                     Box(
                         modifier = Modifier
                             .size(48.dp)
-                            .background(band.cellColor(darkTheme), RoundedCornerShape(14.dp))
+                            .background(badgeFill, RoundedCornerShape(14.dp))
                             .border(
                                 1.dp,
                                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -816,10 +818,10 @@ internal fun ListeningDayScreen(
                             date.dayOfMonth.toString(),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (band == ListeningBand.NONE && !darkTheme) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (badgeFill.luminance() > 0.35f) {
+                                Color(0xFF1C1C1A)
                             } else {
-                                band.ink
+                                Color.White
                             },
                         )
                     }

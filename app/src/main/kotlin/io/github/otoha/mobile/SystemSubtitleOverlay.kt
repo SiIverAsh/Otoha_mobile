@@ -24,7 +24,12 @@ import android.widget.TextView
 import kotlin.math.roundToInt
 
 /** Owns a movable caption window for the duration of cross-app subtitle mode. */
-internal class SystemSubtitleOverlay(context: Context, private val onDisable: () -> Unit) : AutoCloseable {
+internal class SystemSubtitleOverlay(
+    context: Context,
+    initialPosition: SubtitleOverlayPosition? = null,
+    private val onPositionChanged: (SubtitleOverlayPosition) -> Unit = {},
+    private val onDisable: () -> Unit,
+) : AutoCloseable {
     private val ui = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val displays = requireNotNull(context.getSystemService(DisplayManager::class.java))
         val display = requireNotNull(displays.getDisplay(Display.DEFAULT_DISPLAY))
@@ -43,7 +48,15 @@ internal class SystemSubtitleOverlay(context: Context, private val onDisable: ()
         LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT,
     ).apply {
         gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        y = dp(80)
+        if (initialPosition != null) {
+            val metrics = ui.resources.displayMetrics
+            x = (initialPosition.xFraction.coerceIn(-1f, 1f) * (metrics.widthPixels / 2f)).roundToInt()
+            y = (initialPosition.yFraction.coerceIn(0f, 1f) * metrics.heightPixels)
+                .roundToInt()
+                .coerceIn(0, (metrics.heightPixels - dp(48)).coerceAtLeast(0))
+        } else {
+            y = dp(80)
+        }
     }
     private val label = TextView(ui).apply {
         setTextColor(Color.WHITE)
@@ -58,7 +71,7 @@ internal class SystemSubtitleOverlay(context: Context, private val onDisable: ()
         gravity = Gravity.CENTER_VERTICAL
         background = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
-            setColor(Color.argb(225, 36, 32, 43))
+            setColor(Color.argb(228, 22, 22, 22))
         }
         addView(label, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 1f))
         addView(ImageButton(ui).apply {
@@ -105,20 +118,39 @@ internal class SystemSubtitleOverlay(context: Context, private val onDisable: ()
     private fun enableDragging() {
         var startX = 0f
         var startY = 0f
+        var moved = false
         label.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = event.rawX - params.x
                     startY = event.rawY + params.y
+                    moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val metrics = ui.resources.displayMetrics
                     val limitX = ((metrics.widthPixels - caption.width) / 2).coerceAtLeast(0)
                     val limitY = (metrics.heightPixels - caption.height).coerceAtLeast(0)
-                    params.x = (event.rawX - startX).roundToInt().coerceIn(-limitX, limitX)
-                    params.y = (startY - event.rawY).roundToInt().coerceIn(0, limitY)
+                    val nextX = (event.rawX - startX).roundToInt().coerceIn(-limitX, limitX)
+                    val nextY = (startY - event.rawY).roundToInt().coerceIn(0, limitY)
+                    if (nextX != params.x || nextY != params.y) moved = true
+                    params.x = nextX
+                    params.y = nextY
                     if (attached) windows.updateViewLayout(caption, params)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        val metrics = ui.resources.displayMetrics
+                        val halfWidth = (metrics.widthPixels / 2f).coerceAtLeast(1f)
+                        val height = metrics.heightPixels.toFloat().coerceAtLeast(1f)
+                        onPositionChanged(
+                            SubtitleOverlayPosition(
+                                xFraction = (params.x / halfWidth).coerceIn(-1f, 1f),
+                                yFraction = (params.y / height).coerceIn(0f, 1f),
+                            ),
+                        )
+                    }
                     true
                 }
                 else -> false
