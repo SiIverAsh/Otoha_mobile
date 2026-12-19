@@ -10,7 +10,7 @@ import io.github.otoha.core.WorkSummary
 internal data class AudioInfoRow(val label: String, val value: String)
 
 internal object PlayerInfo {
-    private val audioExtensions = setOf(
+    val audioExtensions = setOf(
         "mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "webm", "wma", "alac", "aiff",
     )
 

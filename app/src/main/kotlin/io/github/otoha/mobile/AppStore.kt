@@ -8,6 +8,7 @@ import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.SourceId
+import io.github.otoha.core.TranslationLanguage
 import io.github.otoha.core.WorkSummary
 import java.io.File
 import java.io.FileOutputStream
@@ -142,6 +143,7 @@ data class PersonalData(
     val searchHistory: List<String> = emptyList(),
     val subtitleOverlayPosition: SubtitleOverlayPosition? = null,
     val workProgress: Map<String, WorkProgress> = emptyMap(),
+    val translationLanguage: TranslationLanguage = TranslationLanguage.SIMPLIFIED_CHINESE,
 )
 
 @Serializable
@@ -159,6 +161,7 @@ private data class PersonalLibraryData(
     val repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF,
     val searchHistory: List<String> = emptyList(),
     val subtitleOverlayPosition: SubtitleOverlayPosition? = null,
+    val translationLanguage: TranslationLanguage,
 )
 
 private fun PersonalData.toLibraryData(): PersonalLibraryData = PersonalLibraryData(
@@ -175,6 +178,7 @@ private fun PersonalData.toLibraryData(): PersonalLibraryData = PersonalLibraryD
     repeatMode = repeatMode,
     searchHistory = searchHistory,
     subtitleOverlayPosition = subtitleOverlayPosition,
+    translationLanguage = translationLanguage,
 )
 
 private fun PersonalData.hasPlaybackData(): Boolean =
@@ -596,6 +600,11 @@ class AppStore(
 
     fun setRestricted(value: Boolean) = update { it.copy(showRestricted = value) }
     fun setThemeMode(value: ThemeMode) = update { it.copy(themeMode = value) }
+
+    /** Saves the target language for future name translations. */
+    internal fun setTranslationLanguage(language: TranslationLanguage) {
+        update { it.copy(translationLanguage = language) }
+    }
 
     /** Persists the display scope and publishes it to the playback service. */
     internal fun setSubtitleOverlayMode(mode: SubtitleOverlayMode) {

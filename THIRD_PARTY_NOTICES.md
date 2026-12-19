@@ -14,3 +14,6 @@ Otoha Mobile 延续 [SiIverAsh/Otoha](https://github.com/SiIverAsh/Otoha) 的 GP
 原项目工作区只读使用。未内嵌原 Go HTTP 服务、索引或数据库。
 
 主要第三方组件：Kotlin、kotlinx.coroutines、kotlinx.serialization、AndroidX / Jetpack Compose / Media3、OkHttp、Coil（Apache-2.0），jsoup（MIT），JUnit 4（EPL-1.0）。这些组件的许可由各自作者保留。构建时从标准 Maven 仓库获取其发行包与许可元数据。
+
+作品详情页使用 [Google 翻译图标](https://www.gstatic.com/images/branding/product/2x/translate_96dp.png) 标识翻译服务，界面以黑白显示。
+Google 翻译标识归 Google LLC 所有。

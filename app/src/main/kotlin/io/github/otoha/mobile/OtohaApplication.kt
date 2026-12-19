@@ -8,6 +8,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import io.github.otoha.core.Asmr18Client
 import io.github.otoha.core.AsmrOneClient
+import io.github.otoha.core.GoogleTranslateClient
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceHttp
 import io.github.otoha.core.SourceId
@@ -47,6 +48,7 @@ class OtohaApplication : Application(), ImageLoaderFactory {
     internal val audioMeter = PlaybackAudioMeter()
     internal val crashReports by lazy { CrashReports(this) }
     internal val http by lazy { SourceHttp(httpClient) }
+    internal val translator by lazy { GoogleTranslateClient(httpClient) }
     internal val subtitles = PlaybackSubtitles { subtitle, source ->
         val content = http.getSubtitle(subtitle.url, source)
         withContext(Dispatchers.Default) { SubtitleParser.parse(content, subtitle.format) }

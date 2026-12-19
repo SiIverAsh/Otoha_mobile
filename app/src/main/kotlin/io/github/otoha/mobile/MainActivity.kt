@@ -157,6 +157,7 @@ import io.github.otoha.core.FacetValue
 import io.github.otoha.core.LanguageEdition
 import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceId
+import io.github.otoha.core.TranslationLanguage
 import io.github.otoha.core.WorkDetail
 import io.github.otoha.core.WorkLanguageEditions
 import io.github.otoha.core.WorkSummary
@@ -354,6 +355,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
         else -> "tab-$tab"
     }
     var closingDetail by remember { mutableStateOf<WorkDetail?>(null) }
+    val displayedDetail = detail ?: closingDetail?.takeIf { vm.visible(it.summary) }
+    val translation = displayedDetail?.let { rememberDetailTranslation(it, personal.translationLanguage) }
     val isDetailDismissing = !inDetail && closingDetail != null
     val inPlaylistDetail = tab == 1 && !inDetail && !searchOpen &&
         librarySection == LibrarySection.PLAYLISTS && selectedPlaylist != null
@@ -432,6 +435,14 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     OtohaTextButton(onClick = navigateBack, label = "‹ 返回")
                 }
             }, actions = {
+                if (detail != null && translation != null) {
+                    val app = LocalContext.current.otohaApplication
+                    DetailTranslationAction(
+                        translation = translation,
+                        translate = app.translator::translate,
+                        onMessage = vm::message,
+                    )
+                }
                 if (!inDetail && !searchOpen) {
                     OtohaTextButton(onClick = { searchOpen = true }, label = "全局搜索")
                     if (tab == 0) OtohaTextButton(onClick = { linkOpen = true }, label = "打开链接")
@@ -728,6 +739,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                             onMirror = vm::setAsmrOneMirror, clearingCoverCache = state.clearingCoverCache,
                             onClearCoverCache = vm::clearCoverCache, themeMode = personal.themeMode,
                             onTheme = vm.store::setThemeMode,
+                            onTranslationLanguage = vm.store::setTranslationLanguage,
                             personalData = personal,
                             onImportData = { imported ->
                                 vm.store.importPersonalData(imported)
@@ -745,7 +757,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
                 onDismissed = { closingDetail = null },
                 list = listContent,
             ) { selectedWork ->
-                val displayedDetail = detail ?: closingDetail?.takeIf { vm.visible(it.summary) }
                 val loadingRef = state.loadingDetailRef
                 if (loadingRef != null) {
                     Column(Modifier.fillMaxSize().padding(20.dp)) {
@@ -775,6 +786,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                             onAddToPlaylist = { playlistTarget = displayedDetail.summary },
                             switchingEditionKey = state.switchingEditionRef?.key,
                             onSelectEdition = vm::selectEdition,
+                            translatedNames = translation?.displayNames.orEmpty(),
                             followCredits = {
                                 FollowCreditsButton(displayedDetail.summary.facets, followedFacetKeys, vm::setFollowed)
                             },
@@ -1537,11 +1549,12 @@ internal fun DetailScreen(
     followCredits: (@Composable () -> Unit)? = null,
     savedProgress: WorkProgress? = null,
     onResumeProgress: ((WorkProgress) -> Unit)? = null,
+    translatedNames: Map<String, String> = emptyMap(),
 ) {
+    fun displayName(original: String): String = translatedNames[original] ?: original
+
     val tracksByDirectory = remember(detail.tracks) { detail.tracks.groupBy { it.directory } }
-    val hasSingleChapterQueue = remember(tracksByDirectory, detail.tracks) {
-        tracksByDirectory.size == 1 && detail.tracks.all { it.clipStartMs != null }
-    }
+    val hasSingleChapterQueue = remember(detail.tracks) { detail.hasSingleChapterQueue() }
     val matchedProgress = remember(savedProgress, detail.tracks) {
         savedProgress?.takeIf { it.positionMs > 0L }?.let { progress ->
             detail.tracks.singleOrNull { it.id == progress.trackId && it.directory == progress.directory }
@@ -1563,7 +1576,7 @@ internal fun DetailScreen(
                     }
                 }
                 ScrollingTitle(
-                    detail.summary.title,
+                    displayName(detail.summary.title),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1650,7 +1663,7 @@ internal fun DetailScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
                             )
-                            ScrollingTitle(track.title, style = MaterialTheme.typography.bodyMedium)
+                            ScrollingTitle(displayName(track.title), style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 "上次听到 ${time(progress.positionMs)}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1667,10 +1680,7 @@ internal fun DetailScreen(
             }
         }
         tracksByDirectory.forEach { (directory, tracks) ->
-            val firstTrack = tracks.first()
-            val sourceTitle = firstTrack.sourceTrackTitle ?: firstTrack.title.takeIf {
-                detail.summary.ref.source == SourceId.ASMR18 && firstTrack.clipStartMs == null
-            }
+            val sourceTitle = tracks.first().detailSourceTitle(detail.summary.ref.source)
             if (!hasSingleChapterQueue) {
                 item(key = "folder:$directory") {
                     val heading = Modifier.padding(top = 10.dp).semantics { heading() }
@@ -1679,14 +1689,15 @@ internal fun DetailScreen(
                     if (sourceTitle != null) {
                         CopyMenuAnchor(text = sourceTitle) { openCopyMenu ->
                             ScrollingTitle(
-                                sourceTitle,
+                                displayName(sourceTitle),
                                 modifier = heading.copyMenuOnLongPress(openCopyMenu),
                                 style = style,
                                 color = color,
                             )
                         }
                     } else {
-                        Text(directory.joinToString(" / ").ifBlank { "作品音轨" }, heading, style = style, color = color)
+                        val folder = directory.joinToString(" / ", transform = ::displayName)
+                        Text(folder.ifBlank { "作品音轨" }, heading, style = style, color = color)
                     }
                 }
             }
@@ -1694,7 +1705,7 @@ internal fun DetailScreen(
                 val title = if (track.clipStartMs == null && track.title == sourceTitle) {
                     "整轨播放"
                 } else {
-                    track.title
+                    displayName(track.title)
                 }
                 val playTrack = if (connected) ({ onPlay(track) }) else null
                 val resumePositionMs = matchedProgress?.second?.positionMs?.takeIf { matchedProgress.first == track }
@@ -1983,6 +1994,7 @@ private fun SettingsScreen(
     onClearCoverCache: () -> Unit,
     themeMode: ThemeMode,
     onTheme: (ThemeMode) -> Unit,
+    onTranslationLanguage: (TranslationLanguage) -> Unit,
     personalData: PersonalData = PersonalData(),
     onImportData: (PersonalData) -> Unit = {},
     onMessage: (String) -> Unit = {},
@@ -2051,6 +2063,8 @@ private fun SettingsScreen(
                 }
             }
         }
+        HorizontalDivider()
+        TranslationSettings(personalData.translationLanguage, onTranslationLanguage)
         HorizontalDivider()
         SettingSwitch("显示受限和未分级作品", "作用于所有页面与推荐内容", restricted, onRestricted)
         HorizontalDivider()
