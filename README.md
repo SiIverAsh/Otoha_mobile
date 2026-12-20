@@ -1,5 +1,8 @@
 # Otoha Mobile 🎧
 
+> 本分支用于规划 iOS 版，目前尚无可安装版本。
+> 查看 [iOS 开发路线图](docs/ios-roadmap.md) 或返回 [Android 主分支](https://github.com/SiIverAsh/Otoha_mobile/tree/main)。
+
 在 Android 上搜索、收藏和收听 ASMR.one 与 ASMR18 的音声作品。
 
 **[下载 APK](https://github.com/SiIverAsh/Otoha_mobile/releases)** · Android 8.0 及以上 · 在线播放
