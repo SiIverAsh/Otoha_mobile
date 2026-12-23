@@ -38,15 +38,18 @@ import io.github.otoha.core.DlsiteAnnouncement
 import java.time.LocalDate
 import java.time.YearMonth
 
+/** Names the DLsite release period that starts on the given day of the month. */
+internal fun calendarSeasonLabel(season: Int): String = when (season) {
+    1 -> "上旬"
+    11 -> "中旬"
+    else -> "下旬"
+}
+
 private fun DlsiteAnnouncement.dateLabel(): String {
     val period = YearMonth.parse(month)
     val day = if (releaseDate.isNotEmpty()) {
         "${LocalDate.parse(releaseDate).dayOfMonth}日"
-    } else when (season) {
-        1 -> "上旬"
-        11 -> "中旬"
-        else -> "下旬"
-    }
+    } else calendarSeasonLabel(season)
     return "${period.monthValue}月$day"
 }
 

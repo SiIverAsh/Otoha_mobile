@@ -27,6 +27,7 @@ class DlsiteCalendarTest {
         val page = query.parse(html, page = 1)
 
         assertFalse(page.hasNext)
+        assertEquals(0, page.skippedCount)
         assertEquals(listOf("RJ01000001", "RJ123456"), page.announcements.map { it.workNumber })
         val exact = page.announcements.first()
         assertEquals("星の声", exact.title)
@@ -41,6 +42,39 @@ class DlsiteCalendarTest {
         assertEquals("", approximate.releaseDate)
         assertEquals("2027-01", approximate.month)
         assertEquals(11, approximate.season)
+    }
+
+    @Test fun malformedCardsDoNotHideValidNeighborsOrLaterPages() {
+        val rows = card("RJ123456") +
+            card("RJ123457", "2027年01月32日 発売予定") +
+            card("RJ123458").replace("/home/", "https://evil.test/") +
+            card("RJ123459").replace("img.dlsite.jp", "evil.test") +
+            card("RJ123460").replace("expected_date", "missing") +
+            card("RJ123461", type = "AMT") +
+            card("RJ123462", "販売中") +
+            card("RJ123463", "発売予定時期：未定") +
+            card("RJ123464")
+        val page = query.parse(results(rows, pager(1, 2)), page = 1)
+        assertEquals(listOf("RJ123456", "RJ123464"), page.announcements.map { it.workNumber })
+        assertTrue(page.hasNext)
+        assertEquals(4, page.skippedCount)
+        assertFailsWith<SourceException> { query.parse(results(rows, pager(2, 1)), page = 1) }
+    }
+
+    @Test fun rejectsBrokenTemplatesButContinuesPastPagesWithNoEligibleWorks() {
+        val filtered = card("RJ123456", type = "AMT") + card("RJ123457", "販売中")
+        val bad = card("RJ123458", "invalid") + card("RJ123459").replace("work_category", "missing")
+        assertFailsWith<SourceException> { query.parse(results(bad), page = 1) }
+
+        val page = query.parse(results(filtered, pager(1, 2)), page = 1)
+        assertTrue(page.announcements.isEmpty())
+        assertTrue(page.hasNext)
+        assertEquals(0, page.skippedCount)
+
+        val mixed = query.parse(results(filtered + card("RJ123460", "invalid"), pager(1, 2)), page = 1)
+        assertTrue(mixed.announcements.isEmpty())
+        assertTrue(mixed.hasNext)
+        assertEquals(1, mixed.skippedCount)
     }
 
     @Test fun lazyCardsUseTheCoverInDataSrc() {
@@ -78,6 +112,8 @@ class DlsiteCalendarTest {
         assertEquals("/bl/announce/list/=/year/2027/mon/1/season/21/page/2", last.url(2).encodedPath)
         assertFailsWith<IllegalArgumentException> { DlsiteCalendarQuery(month, "../home", 1) }
         assertFailsWith<IllegalArgumentException> { DlsiteCalendarQuery(month, "home", 31) }
+        assertFailsWith<IllegalArgumentException> { first.url(0) }
+        assertFailsWith<IllegalArgumentException> { first.url(101) }
     }
 
     @Test fun distinguishesAnEmptyPeriodFromABlockedPageAndInvalidDates() {
@@ -114,31 +150,31 @@ class DlsiteCalendarTest {
         assertFailsWith<SourceException> { query.parse(html, page = 2) }
     }
 
-    @Test fun reportsEachPagesNewWorksWithoutFetchingIndividualProductPages() = runBlocking {
+    @Test fun fetchesOnlyTheRequestedPageAndReportsWhetherAnotherPageExists() = runBlocking {
         val paths = mutableListOf<String>()
-        val batches = mutableListOf<List<String>>()
-        val first = results(card("RJ123456"), pager(1, 2))
+        val first = results(card("RJ123456") + card("RJ123458", "invalid"), pager(1, 2))
         val second = results(card("RJ123456") + card("RJ123457"), pager(2, 1))
         val http = client(paths, first, second)
 
-        val announcements = http.getDlsiteCalendar(month, "home", 11) { page ->
-            batches += page.map { it.workNumber }
-        }
+        val firstPage = http.getDlsiteCalendarPage(month, "home", 11, 1)
+        assertEquals(listOf(query.url(1).encodedPath), paths)
+        assertEquals("RJ123456", firstPage.announcements.single().workNumber)
+        assertEquals(1, firstPage.skippedCount)
+        assertTrue(firstPage.hasNext)
 
-        assertEquals(listOf(listOf("RJ123456"), listOf("RJ123457")), batches)
-        assertEquals(batches.flatten(), announcements.map { it.workNumber })
+        val secondPage = http.getDlsiteCalendarPage(month, "home", 11, 2)
+        assertEquals(listOf("RJ123456", "RJ123457"), secondPage.announcements.map { it.workNumber })
+        assertFalse(secondPage.hasNext)
         assertEquals(listOf(query.url(1).encodedPath, query.url(2).encodedPath), paths)
     }
 
-    @Test fun stopsOnARepeatedPageAndKeepsEarlierResultsAvailableToTheCaller() = runBlocking {
+    @Test fun rejectsARepeatedPageWhenResumingWithoutFetchingEarlierPages() = runBlocking {
         val paths = mutableListOf<String>()
-        val received = mutableListOf<DlsiteAnnouncement>()
         val first = results(card("RJ123456"), pager(1, 2))
-        val http = client(paths, first, first)
+        val http = client(paths, first)
 
-        assertFailsWith<SourceException> { http.getDlsiteCalendar(month, "home", 11) { received += it } }
-        assertEquals(2, paths.size)
-        assertEquals("RJ123456", received.single().workNumber)
+        assertFailsWith<SourceException> { http.getDlsiteCalendarPage(month, "home", 11, 2) }
+        assertEquals(listOf(query.url(2).encodedPath), paths)
     }
 
     private fun client(paths: MutableList<String>, vararg pages: String): SourceHttp {

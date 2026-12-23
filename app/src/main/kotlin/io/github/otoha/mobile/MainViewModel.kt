@@ -199,8 +199,8 @@ class MainViewModel internal constructor(
         ioDispatcher = Dispatchers.IO,
     )
     internal val calendar = CalendarCatalog(
-        read = { window, onPage ->
-            app.http.getDlsiteCalendar(window.month, window.storefront, window.season, onPage)
+        read = { window, page ->
+            app.http.getDlsiteCalendarPage(window.month, window.storefront, window.season, page)
         },
         introduction = { app.http.getAnnouncementIntroduction(it) },
         onLoaded = { announcements ->

@@ -171,7 +171,7 @@ private fun CalendarMonth(
     var request by remember(query) { mutableIntStateOf(0) }
     LaunchedEffect(query, request) {
         val refresh = request > 0 && !results.failed
-        results = results.copy(loading = true, failed = false)
+        results = results.copy(loading = true, failures = emptyList())
         catalog.load(query, refresh) { results = it }
     }
     val schedule = remember(results.works, personal.showRestricted, personal.follows, following) {
@@ -213,10 +213,18 @@ private fun CalendarMonth(
                     OtohaTextButton(onClick = { request++ }, label = if (results.failed) "重试" else "刷新")
                 }
             }
-            if (results.failed) {
+            results.failures.forEach { failure ->
+                val period = calendarSeasonLabel(failure.season)
                 Text(
-                    if (results.works.isEmpty()) "无法读取 DLsite 预告" else "部分预告加载失败，当前数量不完整",
+                    "${period}第 ${failure.page} 页加载失败 · ${failure.reason}",
                     color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (results.skippedCount > 0) {
+                Text(
+                    "已跳过 ${results.skippedCount} 条格式异常的预告",
+                    color = MaterialTheme.colorScheme.secondary,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

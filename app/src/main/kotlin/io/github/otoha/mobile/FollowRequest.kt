@@ -11,7 +11,7 @@ import javax.net.ssl.SSLException
 import kotlinx.coroutines.delay
 
 /** Avoid exception messages, which can contain URLs or response bodies. */
-internal fun IOException.followFailureReason(): String {
+internal fun IOException.networkFailureReason(): String? {
     val causes = generateSequence<Throwable>(this) { it.cause }
     val response = causes.filterIsInstance<SourceException>().firstOrNull()
     val status = response?.status
@@ -23,12 +23,16 @@ internal fun IOException.followFailureReason(): String {
         causes.any { it is SSLException } -> "TLS 连接失败"
         causes.any { it is ConnectException } -> "无法连接服务器"
         causes.any { it is SocketException || it is EOFException } -> "连接中断"
-        response != null -> {
-            val frame = response.stackTrace.firstOrNull { it.className.startsWith("io.github.otoha.core.") }
-            if (frame == null) "音源数据异常" else "音源数据异常（${frame.fileName}:${frame.lineNumber}）"
-        }
-        else -> javaClass.simpleName
+        else -> null
     }
+}
+
+internal fun IOException.followFailureReason(): String {
+    networkFailureReason()?.let { return it }
+    val response = generateSequence<Throwable>(this) { it.cause }
+        .filterIsInstance<SourceException>().firstOrNull() ?: return javaClass.simpleName
+    val frame = response.stackTrace.firstOrNull { it.className.startsWith("io.github.otoha.core.") }
+    return if (frame == null) "音源数据异常" else "音源数据异常（${frame.fileName}:${frame.lineNumber}）"
 }
 
 /** Retries a single idempotent read, never the checkpoint write. */

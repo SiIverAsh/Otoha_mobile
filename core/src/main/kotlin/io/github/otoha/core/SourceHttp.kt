@@ -326,29 +326,18 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
     }
 
     /**
-     * Reads one storefront's voice previews for [season] (1, 11 or 21).
-     * [onPage] receives only new works as each page arrives.
-     * @throws IOException if fetching or parsing any page fails.
+     * Reads one 1-based [page] of voice previews for [season] (1, 11 or 21).
+     * @throws IOException if the page cannot be fetched or parsed.
      */
-    suspend fun getDlsiteCalendar(
+    suspend fun getDlsiteCalendarPage(
         month: YearMonth,
         storefront: String,
         season: Int,
-        onPage: (List<DlsiteAnnouncement>) -> Unit = {},
-    ): List<DlsiteAnnouncement> {
+        page: Int,
+    ): DlsiteCalendarPage {
         val query = DlsiteCalendarQuery(month, storefront, season)
-        val seen = mutableSetOf<String>()
-        val works = mutableListOf<DlsiteAnnouncement>()
-        var page = 1
-        while (true) {
-            val html = fetchDlsitePage(query.url(page))
-            val result = withContext(Dispatchers.Default) { query.parse(html, page) }
-            val additions = result.announcements.filter { seen.add(it.workNumber) }
-            works += additions
-            if (additions.isNotEmpty()) onPage(additions)
-            if (!result.hasNext) return works
-            page++
-        }
+        val html = fetchDlsitePage(query.url(page))
+        return withContext(Dispatchers.Default) { query.parse(html, page) }
     }
 
     /**

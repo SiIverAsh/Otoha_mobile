@@ -61,7 +61,12 @@ private fun isCalendarCover(value: String): Boolean {
     return url.username.isEmpty() && url.password.isEmpty()
 }
 
-internal data class DlsiteCalendarPage(val announcements: List<DlsiteAnnouncement>, val hasNext: Boolean)
+/** One validated result page. [skippedCount] counts only malformed cards. */
+data class DlsiteCalendarPage(
+    val announcements: List<DlsiteAnnouncement>,
+    val hasNext: Boolean,
+    val skippedCount: Int = 0,
+)
 
 /** Generates page URLs locally for one storefront and period. */
 internal class DlsiteCalendarQuery(
@@ -78,6 +83,7 @@ internal class DlsiteCalendarQuery(
     private val monthLabel = "${month.year}年${month.monthValue.toString().padStart(2, '0')}月"
 
     fun url(page: Int): HttpUrl {
+        require(page in 1..MAX_CALENDAR_PAGES) { "无效的 DLsite 预告页码" }
         val period = season.toString().padStart(2, '0')
         val base = "https://www.dlsite.com/$storefront/announce/list/="
         val path = "$base/year/${month.year}/mon/${month.monthValue}/season/$period"
@@ -94,8 +100,23 @@ internal class DlsiteCalendarQuery(
         if (!heading.startsWith("$monthLabel$seasonName")) throw SourceException("DLsite 返回了其他月份或旬的预告")
         val cards = wrapper.select(".n_worklist_item")
         if (cards.isEmpty()) throw SourceException("DLsite 预告列表结构已变化")
-        val works = cards.mapNotNull(::parseCard)
-        return DlsiteCalendarPage(works, hasNextPage(wrapper, page))
+        val hasNext = hasNextPage(wrapper, page)
+        val works = mutableListOf<DlsiteAnnouncement>()
+        var skippedCount = 0
+        var firstError: SourceException? = null
+        for (card in cards) {
+            try {
+                val work = parseCard(card) ?: continue
+                works += work
+            } catch (error: SourceException) {
+                skippedCount++
+                if (firstError == null) firstError = error
+            }
+        }
+        // A page can consist of non-audio works and one malformed preview.
+        // Only reject the entire list if no card could be parsed.
+        if (skippedCount == cards.size && firstError != null) throw firstError
+        return DlsiteCalendarPage(works, hasNext, skippedCount)
     }
 
     private fun hasNextPage(wrapper: Element, page: Int): Boolean {
