@@ -1,0 +1,388 @@
+package io.github.otoha.mobile
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import io.github.otoha.core.DlsiteAnnouncement
+import java.time.Duration
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZonedDateTime
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+private enum class CalendarSection(val label: String) {
+    SCHEDULE("发售预告"),
+    SAVED("预告收藏"),
+    UPDATES("新作提醒"),
+}
+
+private enum class CalendarStore(val path: String, val label: String) {
+    HOME("home", "全年龄"),
+    MANIAX("maniax", "男性向"),
+    GIRLS("girls", "女性向"),
+    BL("bl", "BL"),
+}
+
+private val weekdays = listOf("一", "二", "三", "四", "五", "六", "日")
+private const val LAST_MONTH_OFFSET = 11L
+
+/** Keeps saved announcements and notices usable without loading the calendar. */
+@Composable
+internal fun ReleaseCalendarScreen(
+    catalog: CalendarCatalog,
+    personal: PersonalData,
+    unreadCount: Int,
+    onBookmark: (DlsiteAnnouncement, Boolean) -> Unit,
+    onMessage: (String) -> Unit,
+    updates: @Composable () -> Unit,
+) {
+    var section by rememberSaveable { mutableStateOf(CalendarSection.SCHEDULE) }
+    val states = rememberSaveableStateHolder()
+    val saved = remember(personal.calendarBookmarks, personal.showRestricted) {
+        personal.calendarBookmarks.filter { it.visible(personal.showRestricted) }
+            .associateBy { it.announcement.workNumber }
+    }
+    var preview by remember(personal.showRestricted) { mutableStateOf<DlsiteAnnouncement?>(null) }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CalendarSection.entries.forEach { item ->
+                val count = if (item == CalendarSection.UPDATES && unreadCount > 0) " · $unreadCount" else ""
+                OtohaFilterChip(
+                    selected = section == item,
+                    onClick = { section = item },
+                    label = item.label + count,
+                )
+            }
+        }
+        states.SaveableStateProvider(section.name) {
+            when (section) {
+                CalendarSection.UPDATES -> updates()
+                CalendarSection.SAVED -> SavedPreviews(saved.values.toList()) { preview = it }
+                CalendarSection.SCHEDULE -> CalendarMonth(
+                    catalog = catalog,
+                    personal = personal,
+                    saved = saved.keys,
+                    onOpen = { preview = it },
+                )
+            }
+        }
+    }
+    preview?.let { work ->
+        AnnouncementSheet(
+            work = work,
+            bookmark = saved[work.workNumber],
+            catalog = catalog,
+            onBookmark = onBookmark,
+            onMessage = onMessage,
+            onDismiss = { preview = null },
+        )
+    }
+}
+
+@Composable
+private fun rememberReleaseDay(): LocalDate {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val today by produceState(LocalDate.now(releaseTimeZone), lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                val now = ZonedDateTime.now(releaseTimeZone)
+                value = now.toLocalDate()
+                delay(Duration.between(now, value.plusDays(1).atStartOfDay(releaseTimeZone)).toMillis().coerceAtLeast(1))
+            }
+        }
+    }
+    return today
+}
+
+@Composable
+private fun CalendarMonth(
+    catalog: CalendarCatalog,
+    personal: PersonalData,
+    saved: Set<String>,
+    onOpen: (DlsiteAnnouncement) -> Unit,
+) {
+    val today = rememberReleaseDay()
+    val current = YearMonth.from(today)
+    val last = current.plusMonths(LAST_MONTH_OFFSET)
+    var chosenMonth by rememberSaveable { mutableStateOf(current) }
+    val month = chosenMonth.coerceIn(current, last)
+    var store by rememberSaveable { mutableStateOf(CalendarStore.HOME) }
+    val storefront = if (personal.showRestricted) store else CalendarStore.HOME
+    var following by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    val day = selected?.takeIf { YearMonth.from(it) == month && it >= today }
+    val query = CalendarQuery(month, storefront.path, today)
+    var results by remember(query) { mutableStateOf(CalendarResults()) }
+    var request by remember(query) { mutableIntStateOf(0) }
+    LaunchedEffect(query, request) {
+        val refresh = request > 0 && !results.failed
+        results = results.copy(loading = true, failed = false)
+        catalog.load(query, refresh) { results = it }
+    }
+    val schedule = remember(results.works, personal.showRestricted, personal.follows, following) {
+        CalendarSchedule(results.works, personal.showRestricted, personal.follows, following)
+    }
+    val works = if (day == null) schedule.dated else schedule.byDate[day].orEmpty()
+    LazyColumn(
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item(key = "month") {
+            MonthGrid(
+                query = query,
+                selected = day,
+                schedule = schedule,
+                onMonth = {
+                    chosenMonth = it
+                    selected = null
+                },
+                onSelect = { selected = if (day == it) null else it },
+                onToday = {
+                    chosenMonth = current
+                    selected = today
+                },
+            )
+        }
+        item(key = "options") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (personal.showRestricted) {
+                    StorefrontPicker(storefront) { store = it }
+                } else {
+                    Text("DLsite · 全年龄", style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(Modifier.weight(1f))
+                OtohaFilterChip(following, onClick = { following = !following }, label = "只看关注")
+                if (results.loading) {
+                    CircularProgressIndicator(Modifier.padding(horizontal = 18.dp).size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    OtohaTextButton(onClick = { request++ }, label = if (results.failed) "重试" else "刷新")
+                }
+            }
+            if (results.failed) {
+                Text(
+                    if (results.works.isEmpty()) "无法读取 DLsite 预告" else "部分预告加载失败，当前数量不完整",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        item(key = "day-heading") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val label = if (day == null) "即将发售" else "${day.monthValue}月${day.dayOfMonth}日"
+                CalendarHeading("$label · ${works.size} 部", Modifier.weight(1f))
+                if (day != null) {
+                    OtohaTextButton(onClick = { selected = null }, label = "查看整月")
+                } else {
+                    Text("预计日期 · 日本时间", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary)
+                }
+            }
+        }
+        if (works.isEmpty() && (day != null || schedule.pending.isEmpty()) && !results.failed) {
+            item(key = "empty") {
+                EmptyState(
+                    when {
+                        results.loading -> "正在加载音声预告…"
+                        following && personal.follows.isEmpty() -> "关注社团或声优后，就能在这里查看他们的预告。"
+                        following -> "所选时间暂无关注的社团或声优预告"
+                        day != null -> "这一天暂无音声预告"
+                        else -> "这个月暂无新的音声预告"
+                    },
+                )
+            }
+        }
+        items(works, key = { it.workNumber }) { work ->
+            AnnouncementCard(work, saved = work.workNumber in saved, onOpen = { onOpen(work) })
+        }
+        if (day == null && schedule.pending.isNotEmpty()) {
+            item(key = "pending") { CalendarHeading("具体日期待定 · ${schedule.pending.size} 部") }
+            items(schedule.pending, key = { it.workNumber }) { work ->
+                AnnouncementCard(work, saved = work.workNumber in saved, onOpen = { onOpen(work) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorefrontPicker(store: CalendarStore, onSelect: (CalendarStore) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OtohaTextButton(onClick = { expanded = true }, label = "DLsite · ${store.label} ▾")
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            CalendarStore.entries.forEach { item ->
+                DropdownMenuItem(text = { Text(item.label) }, onClick = {
+                    expanded = false
+                    onSelect(item)
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarHeading(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        modifier = modifier.semantics { heading() },
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun MonthGrid(
+    query: CalendarQuery,
+    selected: LocalDate?,
+    schedule: CalendarSchedule,
+    onMonth: (YearMonth) -> Unit,
+    onSelect: (LocalDate) -> Unit,
+    onToday: () -> Unit,
+) {
+    val month = query.month
+    val current = YearMonth.from(query.today)
+    val offset = month.atDay(1).dayOfWeek.value - 1
+    val weeks = (offset + month.lengthOfMonth() + weekdays.lastIndex) / weekdays.size
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.frostedSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                CalendarHeading("${month.year}年${month.monthValue}月", Modifier.weight(1f).padding(start = 8.dp))
+                OtohaTextButton(onClick = onToday, label = "今天")
+                OtohaIconButton(onClick = { onMonth(month.minusMonths(1)) }, enabled = month > current) {
+                    Icon(painterResource(R.drawable.ic_player_expand), "上个月", Modifier.rotate(90f))
+                }
+                OtohaIconButton(
+                    onClick = { onMonth(month.plusMonths(1)) },
+                    enabled = month < current.plusMonths(LAST_MONTH_OFFSET),
+                ) {
+                    Icon(painterResource(R.drawable.ic_player_expand), "下个月", Modifier.rotate(-90f))
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                weekdays.forEach {
+                    Text(it, Modifier.weight(1f), textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+                }
+            }
+            repeat(weeks) { week ->
+                Row(Modifier.fillMaxWidth()) {
+                    repeat(weekdays.size) { column ->
+                        val day = week * weekdays.size + column - offset + 1
+                        if (month.isValidDay(day)) {
+                            val date = month.atDay(day)
+                            CalendarCell(
+                                date = date,
+                                today = query.today,
+                                selected = selected == date,
+                                count = schedule.byDate[date].orEmpty().size,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onSelect(date) },
+                            )
+                        } else Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarCell(
+    date: LocalDate,
+    today: LocalDate,
+    selected: Boolean,
+    count: Int,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val fill = when {
+        selected -> colors.primary
+        date == today -> colors.primaryContainer
+        else -> Color.Transparent
+    }
+    val ink = when {
+        selected -> colors.onPrimary
+        date < today -> colors.onSurface.copy(alpha = 0.35f)
+        else -> colors.onSurface
+    }
+    Column(
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
+            .background(fill)
+            .selectable(selected, enabled = date >= today, role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics {
+                contentDescription = "${date.monthValue}月${date.dayOfMonth}日，${count}部预告"
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(date.dayOfMonth.toString(), color = ink, style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (count > 0 || date == today) FontWeight.Bold else FontWeight.Normal)
+        Text(
+            if (count > 0) "${count}部" else "",
+            color = if (selected) ink else colors.secondary,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+        )
+    }
+}

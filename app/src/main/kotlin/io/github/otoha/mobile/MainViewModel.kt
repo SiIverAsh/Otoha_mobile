@@ -10,6 +10,7 @@ import io.github.otoha.core.AudioTrack
 import io.github.otoha.core.BrowseFilters
 import io.github.otoha.core.CatalogPage
 import io.github.otoha.core.ContentRating
+import io.github.otoha.core.DlsiteAnnouncement
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.FilterMemberRetry
@@ -37,11 +38,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -195,7 +198,30 @@ class MainViewModel internal constructor(
         loadDlsite = { facet, storefront -> app.http.getDlsiteFollowWorks(facet, storefront) },
         ioDispatcher = Dispatchers.IO,
     )
-    internal val followCheck = followChecker.state
+    internal val calendar = CalendarCatalog(
+        read = { window, onPage ->
+            app.http.getDlsiteCalendar(window.month, window.storefront, window.season, onPage)
+        },
+        introduction = { app.http.getAnnouncementIntroduction(it) },
+        onLoaded = { announcements ->
+            if (store.data.value.calendarBookmarks.isNotEmpty()) {
+                try {
+                    withContext(Dispatchers.IO) { store.refreshCalendarBookmarks(announcements) }
+                } catch (error: IOException) {
+                    Log.w("Calendar", "Failed to save changed dates (${error.javaClass.simpleName})")
+                    message("无法更新已收藏的发售日期")
+                }
+            }
+        },
+    )
+    private val reminders = CalendarReminderChecker(store, { app.http.isDlsiteReleased(it) }, Dispatchers.IO)
+    private val reminderCheck = MutableStateFlow(FollowCheckUi())
+    internal val followCheck = combine(followChecker.state, reminderCheck) { follow, reminder ->
+        follow.copy(
+            isChecking = follow.isChecking || reminder.isChecking,
+            failedCount = follow.failedCount + reminder.failedCount,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), FollowCheckUi())
     private var followCheckJob: Job? = null
     private var checkNewFollows = false
     private var facetJob: Job? = null
@@ -442,6 +468,12 @@ class MainViewModel internal constructor(
 
     /** Runs foreground checks once at a time, with an immediate manual refresh. */
     internal fun checkFollowUpdates(force: Boolean = false) {
+        if (!reminderCheck.value.isChecking) {
+            viewModelScope.launch {
+                reminderCheck.value = FollowCheckUi(isChecking = true)
+                reminderCheck.value = FollowCheckUi(failedCount = reminders.check(force))
+            }
+        }
         if (followCheckJob?.isActive == true || store.data.value.follows.isEmpty()) return
         followCheckJob = viewModelScope.launch {
             followChecker.check(force)
@@ -455,10 +487,22 @@ class MainViewModel internal constructor(
     /** Dismisses the displayed notifications without clearing alerts added in the meantime. */
     internal fun acknowledgeFollowUpdates(updates: List<FollowUpdate>) {
         try {
-            store.acknowledgeFollowUpdates(updates)
+            val numbers = updates.mapNotNull { it.dlsite?.workNumber }.toSet()
+            if (numbers.isNotEmpty()) store.acknowledgeCalendarReleases(numbers)
+            if (updates.any { it.facets.isNotEmpty() }) store.acknowledgeFollowUpdates(updates)
         } catch (error: IOException) {
             Log.w("FollowUpdates", "Could not mark updates as read (${error.javaClass.simpleName})")
             message("无法保存已读状态，请重试")
+        }
+    }
+
+    /** Saves the preview separately from playable favorites. */
+    internal fun setCalendarBookmarked(announcement: DlsiteAnnouncement, bookmarked: Boolean) {
+        try {
+            store.setCalendarBookmarked(announcement, bookmarked)
+        } catch (error: IOException) {
+            Log.w("Calendar", "Failed to save bookmark (${error.javaClass.simpleName})")
+            message("无法保存预告收藏，请重试")
         }
     }
 

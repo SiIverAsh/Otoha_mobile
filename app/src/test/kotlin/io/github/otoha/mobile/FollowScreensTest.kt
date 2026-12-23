@@ -81,22 +81,12 @@ class FollowScreensTest {
     }
 
     @Test
-    fun followedCreatorsScreenKeepsUnreadInboxAndSupportsPerItemAndBulkRead() {
+    fun followedCreatorsScreenOnlyManagesSubscriptions() {
         var follows by mutableStateOf(listOf(actor))
-        var updates by mutableStateOf(listOf(sourceUpdate, dlsiteUpdate))
         var browsed: FacetValue? = null
-        var checks = 0
-        val details = "DLsite girls · HTTP 403 · 尝试 1 次"
-        val status = FollowCheckUi(failedCount = 1, diagnostics = listOf(FollowDiagnostic(actor, details)))
         inspect({
             FollowedCreatorsScreen(
                 follows = follows,
-                updates = updates,
-                check = status,
-                onCheck = { checks++ },
-                onOpenUpdate = { opened -> updates = updates.filterNot { it.key == opened.key } },
-                onAcknowledgeUpdate = { read -> updates = updates.filterNot { it.key == read.key } },
-                onAcknowledgeAll = { updates = emptyList() },
                 onOpenFacet = { browsed = it },
                 onUnfollow = { follows = follows.filterNot { followed -> followed.key == it.key } },
                 header = {
@@ -104,112 +94,115 @@ class FollowScreensTest {
                         selected = LibrarySection.FOLLOWS,
                         playlistCount = 0,
                         onSelect = {},
-                        followUpdateCount = updates.size,
                     )
                 },
             )
         }) { frames ->
-            assertTrue(nodes().any { it.hasText("关注 · 2") })
-            assertTrue(nodes().any { it.hasText("新作品动态 · 2") })
-
-            clickFirst("已读")
-            frames.advance(24)
-            assertEquals(listOf(dlsiteUpdate), updates)
-            assertTrue(nodes().any { it.hasText("关注 · 1") })
-
-            click("全部已读")
-            frames.advance(24)
-            assertTrue(updates.isEmpty())
             assertTrue(nodes().any { it.hasText("关注") })
+            assertTrue(nodes().any { it.hasText("关注的社团与声优 · 1") })
+            assertFalse(nodes().any { it.hasText("检查更新") || it.hasText("全部已读") })
+            click("浏览作品")
+            assertEquals(actor, browsed)
+            click("取消关注")
+            frames.advance(24)
+            assertTrue(follows.isEmpty())
+            assertTrue(nodes().any { it.hasText("可在作品详情或社团、声优筛选页添加关注。") })
+        }
+    }
+
+    @Test
+    fun calendarRetainsUnreadReleasesAcrossNavigationAndSupportsPerItemAndBulkRead() {
+        var updates by mutableStateOf(listOf(sourceUpdate, dlsiteUpdate))
+        var reviewing by mutableStateOf(true)
+        var checks = 0
+        val opened = mutableListOf<FollowUpdate>()
+        val details = "DLsite girls · HTTP 403 · 尝试 1 次"
+        val status = FollowCheckUi(failedCount = 1, diagnostics = listOf(FollowDiagnostic(actor, details)))
+        inspect({
+            if (reviewing) {
+                CalendarUpdatesScreen(
+                    follows = listOf(actor, circle),
+                    updates = updates,
+                    check = status,
+                    hasBookmarks = false,
+                    onCheck = { checks++ },
+                    onOpenUpdate = { opened += it },
+                    onAcknowledgeUpdate = { read -> updates = updates.filterNot { it.key == read.key } },
+                    onAcknowledgeAll = { updates = emptyList() },
+                    onManageFollows = { reviewing = false },
+                )
+            }
+        }) { frames ->
             val expected = if (BuildConfig.DEBUG) {
                 "声优 春野夕（ASMR.one）\n$details"
             } else {
                 "有 1 项查询失败，稍后可再次检查。"
             }
             assertTrue(nodes().any { it.hasText(expected) })
-
-            click("检查更新")
-            assertEquals(1, checks)
-            click("浏览作品")
-            assertEquals(actor, browsed)
-            click("取消关注")
-            frames.advance(24)
-            assertTrue(follows.isEmpty())
-            assertTrue(SemanticsProperties.Disabled in nodes().single { it.hasText("检查更新") }.config)
-        }
-    }
-
-    @Test
-    fun bannerAndSheetSnoozeWithoutClearingUpdatesAndDispatchWorkActions() {
-        var updates by mutableStateOf(listOf(sourceUpdate, dlsiteUpdate))
-        var bannerSnoozed by mutableStateOf(false)
-        var sheetOpen by mutableStateOf(false)
-        var navigatedToFollows = false
-        val opened = mutableListOf<FollowUpdate>()
-
-        inspect({
-            if (!bannerSnoozed && !sheetOpen) {
-                FollowUpdatesBanner(
-                    updates = updates,
-                    onReview = { sheetOpen = true },
-                    onSnooze = { bannerSnoozed = true },
-                )
-            }
-            if (sheetOpen) {
-                FollowUpdatesSheetContent(
-                    updates = updates,
-                    onOpen = { opened += it },
-                    onAcknowledge = { item -> updates = updates.filterNot { it.key == item.key } },
-                    onAcknowledgeAll = {
-                        updates = emptyList()
-                        sheetOpen = false
-                    },
-                    onSnooze = {
-                        sheetOpen = false
-                        bannerSnoozed = true
-                    },
-                    onNavigateToFollows = {
-                        navigatedToFollows = true
-                        sheetOpen = false
-                    },
-                )
-            }
-        }) { frames ->
-            assertTrue(nodes().any { it.hasText("关注有 2 部新作品") })
-            click("稍后")
-            frames.advance(24)
-            assertTrue(bannerSnoozed)
-            assertEquals(2, updates.size)
-
-            bannerSnoozed = false
-            frames.advance(24)
-            click("查看")
-            frames.advance(24)
-            assertTrue(nodes().any { it.hasText("关注有更新 · 2") })
             assertTrue(nodes().any { it.hasText("ASMR.one · 2026-12-11") })
             assertTrue(nodes().any { it.hasText("DLsite · 2026-12-12") })
             assertTrue(nodes().any { it.hasText("社团 月灯工房、声优 春野夕") })
 
+            click("检查更新")
+            assertEquals(1, checks)
+            click("管理关注")
+            frames.advance(24)
+            assertFalse(reviewing)
+            assertEquals(2, updates.size)
+            reviewing = true
+            frames.advance(24)
             click("查看作品")
             click("在 DLsite 查看")
             assertEquals(listOf(sourceUpdate, dlsiteUpdate), opened)
 
-            click("稍后查看")
+            clickFirst("已读")
             frames.advance(24)
-            assertFalse(sheetOpen)
-            assertEquals(2, updates.size)
-
-            sheetOpen = true
-            frames.advance(24)
-            click("前往关注页")
-            frames.advance(24)
-            assertTrue(navigatedToFollows)
-            assertEquals(2, updates.size)
-
-            sheetOpen = true
-            frames.advance(24)
+            assertEquals(listOf(dlsiteUpdate), updates)
             click("全部已读")
             frames.advance(24)
+            assertTrue(updates.isEmpty())
+            assertTrue(nodes().any { it.hasText("暂无未读的新作提醒") })
+            assertFalse(nodes().any { it.hasText("全部已读") })
+        }
+    }
+
+    @Test
+    fun bookmarksEnableReleaseChecksWithoutFollowingCreators() {
+        val release = dlsiteUpdate.copy(facets = emptyList())
+        var hasBookmarks by mutableStateOf(false)
+        var status by mutableStateOf(FollowCheckUi())
+        var updates by mutableStateOf<List<FollowUpdate>>(emptyList())
+        var opened: FollowUpdate? = null
+        inspect({
+            CalendarUpdatesScreen(
+                follows = emptyList(),
+                updates = updates,
+                check = status,
+                hasBookmarks = hasBookmarks,
+                onCheck = { status = FollowCheckUi(isChecking = true) },
+                onOpenUpdate = { opened = it },
+                onAcknowledgeUpdate = { updates = updates - it },
+                onAcknowledgeAll = { updates = emptyList() },
+                onManageFollows = {},
+            )
+        }) { frames ->
+            assertTrue(SemanticsProperties.Disabled in nodes().single { it.hasText("检查更新") }.config)
+            hasBookmarks = true
+            frames.advance(12)
+            click("检查更新")
+            frames.advance(12)
+            assertTrue(SemanticsProperties.Disabled in nodes().single { it.hasText("正在检查…") }.config)
+            status = FollowCheckUi(failedCount = 1)
+            frames.advance(12)
+            assertTrue(nodes().any { it.hasText("有 1 项查询失败，稍后可再次检查。") })
+
+            status = FollowCheckUi()
+            updates = listOf(release)
+            frames.advance(24)
+            assertEquals(1, nodes().count { it.hasText("收藏的预告已发售") })
+            click("在 DLsite 查看")
+            assertEquals(release, opened)
+            click("已读")
             assertTrue(updates.isEmpty())
         }
     }

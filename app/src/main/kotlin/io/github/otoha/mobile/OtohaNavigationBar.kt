@@ -23,7 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
@@ -47,6 +48,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.center
@@ -59,19 +62,21 @@ private const val INDICATOR_DAMPING = 0.82f
 private const val MAX_BADGE_COUNT = 99
 private const val NAV_ICON_VIEWPORT = 24f
 
-private val BottomNavLabels = listOf("发现", "收藏", "最近", "设置")
+internal const val CALENDAR_TAB = 4
+
+// Keep saved tab IDs independent of their position in the bar.
+private val BottomNavLabels = listOf(0 to "发现", 1 to "收藏", CALENDAR_TAB to "日历", 2 to "最近", 3 to "设置")
 
 /** Keeps the tabs in place while one indicator moves between icons. */
 @Composable
 internal fun OtohaNavigationBar(
     selectedTab: Int?,
-    followUpdateCount: Int,
+    calendarUpdateCount: Int = 0,
     onSelect: (Int) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var bar by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val centers = remember { mutableStateMapOf<Int, Offset>() }
-    val triggers = remember { mutableStateListOf(0, 0, 0, 0) }
     val target = selectedTab?.let { centers[it] }
     NavigationBar(
         modifier = Modifier.heightIn(min = 84.dp)
@@ -81,16 +86,20 @@ internal fun OtohaNavigationBar(
         containerColor = Color.Transparent,
         tonalElevation = 0.dp,
     ) {
-        BottomNavLabels.forEachIndexed { index, label ->
+        BottomNavLabels.forEach { (index, label) ->
             val isSelected = selectedTab == index
+            val hasUpdates = index == CALENDAR_TAB && calendarUpdateCount > 0
+            var trigger by remember { mutableIntStateOf(0) }
             val press = rememberButtonPress()
             NavigationBarItem(
                 selected = isSelected,
                 onClick = {
-                    triggers[index]++
+                    trigger++
                     onSelect(index)
                 },
-                modifier = press.modifier.padding(vertical = 2.dp),
+                modifier = press.modifier.padding(vertical = 2.dp).semantics {
+                    if (hasUpdates) stateDescription = "$calendarUpdateCount 条未读新作提醒"
+                },
                 interactionSource = press.interactionSource,
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = colors.onSecondaryContainer,
@@ -104,25 +113,22 @@ internal fun OtohaNavigationBar(
                         val parent = bar ?: return@onPlaced
                         centers[index] = parent.localPositionOf(icon, icon.size.center.toOffset())
                     }
-                    val navIcon: @Composable () -> Unit = {
+                    BadgedBox(badge = {
+                        if (hasUpdates) {
+                            val count = if (calendarUpdateCount > MAX_BADGE_COUNT) {
+                                "${MAX_BADGE_COUNT}+"
+                            } else {
+                                calendarUpdateCount.toString()
+                            }
+                            Badge { Text(count) }
+                        }
+                    }) {
                         AnimatedNavIcon(
                             index = index,
                             selected = isSelected,
-                            trigger = triggers[index],
+                            trigger = trigger,
                             modifier = iconModifier,
                         )
-                    }
-                    if (index == 1 && followUpdateCount > 0) {
-                        val count = if (followUpdateCount > MAX_BADGE_COUNT) {
-                            "${MAX_BADGE_COUNT}+"
-                        } else {
-                            followUpdateCount.toString()
-                        }
-                        BadgedBox(badge = { Badge { Text(count) } }) {
-                            navIcon()
-                        }
-                    } else {
-                        navIcon()
                     }
                 },
                 label = {
@@ -150,6 +156,7 @@ internal fun AnimatedNavIcon(
     when (index) {
         0 -> AnimatedExploreIcon(selected, trigger, modifier, onDebugProgress)
         1 -> AnimatedFavoriteIcon(selected, trigger, modifier, onDebugProgress)
+        CALENDAR_TAB -> AnimatedCalendarIcon(selected, trigger, modifier, onDebugProgress)
         2 -> AnimatedRecentIcon(selected, trigger, modifier, onDebugProgress)
         else -> AnimatedSettingsIcon(selected, trigger, modifier, onDebugProgress)
     }
@@ -248,6 +255,52 @@ private fun AnimatedFavoriteIcon(
             rotationZ = tilt.value
         },
     )
+}
+
+@Composable
+private fun AnimatedCalendarIcon(
+    selected: Boolean,
+    trigger: Int,
+    modifier: Modifier,
+    onDebugProgress: ((Float) -> Unit)?,
+) {
+    val angle = remember { Animatable(0f) }
+    LaunchedEffect(trigger) {
+        if (trigger == 0 || coroutineContext[MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+        angle.animateTo(-42f, tween(110)) { onDebugProgress?.invoke(value) }
+        angle.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 320f)) { onDebugProgress?.invoke(value) }
+    }
+    val tint = LocalContentColor.current
+    Canvas(
+        modifier = modifier.graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
+            transformOrigin = TransformOrigin(0.5f, 4f / NAV_ICON_VIEWPORT)
+            rotationX = angle.value
+        },
+    ) {
+        scale(size.minDimension / NAV_ICON_VIEWPORT, pivot = Offset.Zero) {
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(3f, 5f),
+                size = Size(18f, 16f),
+                cornerRadius = CornerRadius(2f),
+                style = Stroke(width = 2f),
+            )
+            if (selected) {
+                drawRoundRect(tint, topLeft = Offset(3f, 5f), size = Size(18f, 16f), cornerRadius = CornerRadius(2f))
+            }
+            for (x in listOf(7f, 17f)) {
+                drawLine(tint, Offset(x, 2.5f), Offset(x, 6f), strokeWidth = 2f, cap = StrokeCap.Round)
+            }
+            val ink = if (selected) BlendMode.Clear else BlendMode.SrcOver
+            drawLine(tint, Offset(4f, 9f), Offset(20f, 9f), strokeWidth = 2f, blendMode = ink)
+            for (column in 0..2) {
+                val x = 7f + column * 5f
+                drawCircle(tint, radius = 1.25f, center = Offset(x, 13f), blendMode = ink)
+                drawCircle(tint, radius = 1.25f, center = Offset(x, 17f), blendMode = ink)
+            }
+        }
+    }
 }
 
 @Composable

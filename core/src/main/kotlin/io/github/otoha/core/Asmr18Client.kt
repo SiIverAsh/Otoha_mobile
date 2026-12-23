@@ -160,8 +160,11 @@ class Asmr18Client(
         val workPage = loadDlsiteWorkPage(work.workNumber, remainingTime()) { number ->
             http.getDlsiteTrackPage(number, work.rating)
         }
-        val detailWithReleaseDate = if (workPage == null || workPage.releaseDate.isBlank()) detail else {
-            detail.copy(summary = work.copy(releaseDate = workPage.releaseDate))
+        val publishedDetail = if (workPage == null) detail else {
+            detail.copy(
+                summary = work.copy(releaseDate = workPage.releaseDate.ifBlank { work.releaseDate }),
+                introduction = workPage.introduction,
+            )
         }
         val untimedLists = workPage?.untimedTrackLists.orEmpty()
         var japanesePageLoaded = false
@@ -190,14 +193,14 @@ class Asmr18Client(
         var activeCandidates = workPage?.candidateTrackLists.orEmpty()
         if (activeCandidates.isEmpty()) activeCandidates = loadJapaneseEditionCandidates()
         if (activeCandidates.isEmpty()) activeCandidates = loadAsmrOneCandidates()
-        if (activeCandidates.isEmpty()) return detailWithReleaseDate
+        if (activeCandidates.isEmpty()) return publishedDetail
 
         val playlists = coroutineScope {
             candidates.map { track ->
                 async { track.id to loadMediaPlaylist(track.url, work.workNumber, remainingTime()) }
             }.awaitAll().toMap()
         }
-        if (playlists.values.all { it == null }) return detailWithReleaseDate
+        if (playlists.values.all { it == null }) return publishedDetail
 
         val splitTracks = mutableMapOf<String, List<AudioTrack>>()
         suspend fun trySplitRemaining(candidatePool: List<CandidateTrackList>) {
@@ -219,7 +222,7 @@ class Asmr18Client(
         if (candidates.any { playlists[it.id] != null && splitTracks[it.id]?.all { c -> c.clipStartMs == null } != false }) {
             trySplitRemaining(loadAsmrOneCandidates())
         }
-        return detailWithReleaseDate.copy(tracks = detail.tracks.flatMap { splitTracks[it.id] ?: listOf(it) })
+        return publishedDetail.copy(tracks = detail.tracks.flatMap { splitTracks[it.id] ?: listOf(it) })
     }
 
     private suspend fun loadMediaPlaylist(url: String, workNumber: String, timeout: Duration): String? = try {

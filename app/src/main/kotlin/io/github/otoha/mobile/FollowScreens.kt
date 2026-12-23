@@ -1,6 +1,5 @@
 package io.github.otoha.mobile
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,20 +20,14 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,9 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.otoha.core.FacetValue
-import kotlinx.coroutines.launch
 
-private val UpdatesSheetMaxHeight = 420.dp
 private val UpdateThumbWidth = 68.dp
 private val UpdateThumbHeight = 51.dp
 private val CardCornerShape = RoundedCornerShape(18.dp)
@@ -58,8 +48,10 @@ private val ThumbCornerShape = RoundedCornerShape(10.dp)
 private fun followActionLabel(facet: FacetValue, isFollowed: Boolean): String =
     if (isFollowed) "取消关注${facet.kind.title()}" else "关注${facet.kind.title()}"
 
-private fun FollowUpdate.creatorSummary(): String =
-    facets.distinctBy { it.kind to it.name }.joinToString("、") { "${it.kind.title()} ${it.name}" }
+private fun FollowUpdate.creatorSummary(): String {
+    if (facets.isEmpty()) return "收藏的预告已发售"
+    return facets.distinctBy { it.kind to it.name }.joinToString("、") { "${it.kind.title()} ${it.name}" }
+}
 
 private fun FollowUpdate.originLabel(): String = work?.ref?.source?.displayName() ?: "DLsite"
 
@@ -114,79 +106,79 @@ internal fun FollowCreditsButton(
     }
 }
 
-/** Non-blocking top banner announcing unread releases without interrupting browsing. */
+/** Checks and reviews releases without acknowledging them on exit. */
 @Composable
-internal fun FollowUpdatesBanner(
-    updates: List<FollowUpdate>,
-    onReview: () -> Unit,
-    onSnooze: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val latest = updates.firstOrNull() ?: return
-    val press = rememberButtonPress()
-    val preview = if (updates.size == 1) {
-        "${latest.creatorSummary()} · ${latest.title}"
-    } else {
-        "《${latest.title}》等 ${updates.size} 部作品待查看"
-    }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .then(press.modifier)
-            .clip(CardCornerShape)
-            .clickable(
-                interactionSource = press.interactionSource,
-                indication = ripple(),
-                role = Role.Button,
-                onClickLabel = "查看关注更新",
-                onClick = onReview,
-            ),
-        shape = CardCornerShape,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .animateContentSize()
-                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "关注有 ${updates.size} 部新作品",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = preview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.82f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            OtohaTextButton(onClick = onReview, label = "查看")
-            OtohaTextButton(onClick = onSnooze, label = "稍后")
-        }
-    }
-}
-
-/** Lists unread releases and followed creators, keeping unread items accessible until acknowledged. */
-@Composable
-internal fun FollowedCreatorsScreen(
+internal fun CalendarUpdatesScreen(
     follows: List<FacetValue>,
     updates: List<FollowUpdate>,
     check: FollowCheckUi,
+    hasBookmarks: Boolean,
     onCheck: () -> Unit,
     onOpenUpdate: (FollowUpdate) -> Unit,
     onAcknowledgeUpdate: (FollowUpdate) -> Unit,
     onAcknowledgeAll: () -> Unit,
+    onManageFollows: () -> Unit,
+) {
+    val canCheck = follows.isNotEmpty() || hasBookmarks
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "actions") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (check.isChecking) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    }
+                    OtohaOutlinedButton(
+                        onClick = onCheck,
+                        label = if (check.isChecking) "正在检查…" else "检查更新",
+                        enabled = canCheck && !check.isChecking,
+                    )
+                }
+                OtohaTextButton(onClick = onManageFollows, label = "管理关注")
+                if (updates.isNotEmpty()) {
+                    OtohaTextButton(onClick = onAcknowledgeAll, label = "全部已读")
+                }
+            }
+        }
+        if (canCheck && check.failedCount > 0) {
+            val diagnostics = check.diagnostics.filter { it.facet in follows }
+            if (BuildConfig.DEBUG && diagnostics.isNotEmpty()) {
+                items(diagnostics) { diagnostic ->
+                    val facet = diagnostic.facet
+                    val creator = "${facet.kind.title()} ${facet.name}（${facet.source.displayName()}）"
+                    SelectionContainer { FollowCheckStatus("$creator\n${diagnostic.details}") }
+                }
+            } else {
+                item(key = "check-status") {
+                    FollowCheckStatus("有 ${check.failedCount} 项查询失败，稍后可再次检查。")
+                }
+            }
+        }
+        if (updates.isEmpty() && !check.isChecking) {
+            item(key = "empty") {
+                EmptyState(
+                    if (canCheck) "暂无未读的新作提醒" else "收藏预告或关注社团、声优后，新作提醒会显示在这里。",
+                )
+            }
+        }
+        items(updates, key = FollowUpdate::key) { update ->
+            FollowUpdateCard(
+                update = update,
+                onOpen = { onOpenUpdate(update) },
+                onAcknowledge = { onAcknowledgeUpdate(update) },
+                modifier = Modifier.animateItem(),
+            )
+        }
+    }
+}
+
+/** Lists followed creators for browsing and managing subscriptions. */
+@Composable
+internal fun FollowedCreatorsScreen(
+    follows: List<FacetValue>,
     onOpenFacet: (FacetValue) -> Unit,
     onUnfollow: (FacetValue) -> Unit,
     header: @Composable () -> Unit,
@@ -197,62 +189,13 @@ internal fun FollowedCreatorsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "section-header") { header() }
-        if (updates.isNotEmpty()) {
-            item(key = "updates-heading") {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "新作品动态 · ${updates.size}",
-                        modifier = Modifier.weight(1f).semantics { heading() },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    OtohaTextButton(onClick = onAcknowledgeAll, label = "全部已读")
-                }
-            }
-            items(updates, key = { "update:${it.key}" }) { update ->
-                FollowUpdateCard(
-                    update = update,
-                    onOpen = { onOpenUpdate(update) },
-                    onAcknowledge = { onAcknowledgeUpdate(update) },
-                    modifier = Modifier.animateItem(),
-                )
-            }
-        }
         item(key = "heading") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val headingText = if (follows.isEmpty()) "关注的社团与声优" else "关注的社团与声优 · ${follows.size}"
-                Text(
-                    text = headingText,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (check.isChecking) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                }
-                OtohaTextButton(
-                    onClick = onCheck,
-                    label = if (check.isChecking) "正在检查…" else "检查更新",
-                    enabled = follows.isNotEmpty() && !check.isChecking,
-                )
-            }
-        }
-        if (follows.isNotEmpty() && check.failedCount > 0) {
-            if (BuildConfig.DEBUG && check.diagnostics.isNotEmpty()) {
-                items(check.diagnostics.filter { it.facet in follows }) { diagnostic ->
-                    val facet = diagnostic.facet
-                    val creator = "${facet.kind.title()} ${facet.name}（${facet.source.displayName()}）"
-                    SelectionContainer { FollowCheckStatus("$creator\n${diagnostic.details}") }
-                }
-            } else {
-                item(key = "check-status") {
-                    FollowCheckStatus("有 ${check.failedCount} 项查询失败，稍后可再次检查。")
-                }
-            }
+            Text(
+                text = if (follows.isEmpty()) "关注的社团与声优" else "关注的社团与声优 · ${follows.size}",
+                modifier = Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
         if (follows.isEmpty()) {
             item(key = "empty") { EmptyState("可在作品详情或社团、声优筛选页添加关注。") }
@@ -331,120 +274,8 @@ private fun FollowedCreatorCard(
     }
 }
 
-/** Bottom sheet for reviewing new releases; swiping down keeps unread items for later. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun FollowUpdatesSheet(
-    updates: List<FollowUpdate>,
-    onSnooze: () -> Unit,
-    onOpen: (FollowUpdate) -> Unit,
-    onAcknowledge: (FollowUpdate) -> Unit,
-    onAcknowledgeAll: () -> Unit,
-    onNavigateToFollows: (() -> Unit)? = null,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    var isClosing by remember { mutableStateOf(false) }
-
-    LaunchedEffect(updates.isEmpty()) {
-        if (updates.isEmpty() && !isClosing) onSnooze()
-    }
-
-    fun closeThen(afterClose: () -> Unit) {
-        if (isClosing) return
-        isClosing = true
-        scope.launch {
-            try {
-                sheetState.hide()
-            } finally {
-                isClosing = false
-                afterClose()
-            }
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onSnooze,
-        sheetState = sheetState,
-    ) {
-        FollowUpdatesSheetContent(
-            updates = updates,
-            onOpen = { update ->
-                if (update is FollowUpdate.Source) {
-                    closeThen { onOpen(update) }
-                } else {
-                    onOpen(update)
-                }
-            },
-            onAcknowledge = onAcknowledge,
-            onAcknowledgeAll = { closeThen(onAcknowledgeAll) },
-            onSnooze = { closeThen(onSnooze) },
-            onNavigateToFollows = onNavigateToFollows?.let { navigate -> { closeThen(navigate) } },
-        )
-    }
-}
-
-@Composable
-internal fun FollowUpdatesSheetContent(
-    updates: List<FollowUpdate>,
-    onOpen: (FollowUpdate) -> Unit,
-    onAcknowledge: (FollowUpdate) -> Unit,
-    onAcknowledgeAll: () -> Unit,
-    onSnooze: () -> Unit,
-    onNavigateToFollows: (() -> Unit)? = null,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "关注有更新 · ${updates.size}",
-                    modifier = Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "下滑收起后仍保留在「收藏 → 关注」中",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-            }
-            OtohaTextButton(onClick = onAcknowledgeAll, label = "全部已读")
-        }
-        HorizontalDivider()
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = UpdatesSheetMaxHeight),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(updates, key = FollowUpdate::key) { update ->
-                FollowUpdateCard(
-                    update = update,
-                    onOpen = { onOpen(update) },
-                    onAcknowledge = { onAcknowledge(update) },
-                    modifier = Modifier.animateItem(),
-                )
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onNavigateToFollows != null) {
-                OtohaTextButton(onClick = onNavigateToFollows, label = "前往关注页")
-            }
-            OtohaTextButton(onClick = onSnooze, label = "稍后查看")
-        }
-    }
-}
-
-@Composable
-internal fun FollowUpdateCard(
+private fun FollowUpdateCard(
     update: FollowUpdate,
     onOpen: () -> Unit,
     onAcknowledge: () -> Unit,

@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,6 +34,19 @@ import org.robolectric.annotation.LooperMode
 class OtohaNavigationBarTest {
     @Test
     fun clickingExploreTabSpinsCompassAndReturnsToRestWithoutLayoutShift() {
+        val angles = tabMotion(0)
+        assertTrue("Compass should rotate during animation", angles.any { it in 10f..350f })
+        assertEquals(0f, angles.last(), 0.001f)
+    }
+
+    @Test
+    fun calendarPageTiltsAndReturnsToRest() {
+        val angles = tabMotion(CALENDAR_TAB)
+        assertTrue(angles.any { it < -10f })
+        assertEquals(0f, angles.last(), 0.001f)
+    }
+
+    private fun tabMotion(index: Int): List<Float> {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         var trigger by mutableIntStateOf(0)
         val angles = mutableListOf<Float>()
@@ -40,7 +54,7 @@ class OtohaNavigationBarTest {
             ComposeTestFrames(controller.get()) {
                 MaterialTheme {
                     AnimatedNavIcon(
-                        index = 0,
+                        index = index,
                         selected = true,
                         trigger = trigger,
                         modifier = Modifier.size(26.dp),
@@ -51,8 +65,7 @@ class OtohaNavigationBarTest {
                 frames.advance(4)
                 trigger++
                 frames.advance(90)
-                assertTrue("Compass should rotate during animation", angles.any { it in 10f..350f })
-                assertEquals(0f, angles.last(), 0.001f)
+                return angles
             }
         } finally {
             controller.pause().stop().destroy()
@@ -63,6 +76,7 @@ class OtohaNavigationBarTest {
     fun tappingAllBottomTabsTriggersSelectionWithoutChangingTabDimensions() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         var selected by mutableIntStateOf(0)
+        var unread by mutableIntStateOf(3)
         var root: RootForTest? = null
         try {
             ComposeTestFrames(controller.get()) {
@@ -71,7 +85,7 @@ class OtohaNavigationBarTest {
                 MaterialTheme {
                     OtohaNavigationBar(
                         selectedTab = selected,
-                        followUpdateCount = 3,
+                        calendarUpdateCount = unread,
                         onSelect = { selected = it },
                     )
                 }
@@ -81,13 +95,31 @@ class OtohaNavigationBarTest {
                     .getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
                     .filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Tab }
 
-                val initialSizes = tabs().map { it.size }
-                assertEquals(4, initialSizes.size)
+                fun hasBadge(text: String) = checkNotNull(root).semanticsOwner
+                    .getAllSemanticsNodes(mergingEnabled = false, skipDeactivatedNodes = true)
+                    .any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true }
 
-                for (index in listOf(0, 1, 2, 3)) {
-                    assertTrue(checkNotNull(tabs()[index].config[SemanticsActions.OnClick].action)())
+                val initialSizes = tabs().map { it.size }
+                assertEquals(5, initialSizes.size)
+                assertEquals(
+                    listOf("发现", "收藏", "日历", "最近", "设置"),
+                    tabs().map { it.config[SemanticsProperties.Text].single().text },
+                )
+                assertEquals("3 条未读新作提醒", tabs()[2].config[SemanticsProperties.StateDescription])
+                assertTrue(hasBadge("3"))
+                unread = 100
+                frames.advance(12)
+                assertTrue(hasBadge("99+"))
+                unread = 0
+                frames.advance(12)
+                assertFalse(hasBadge("99+"))
+                assertFalse(SemanticsProperties.StateDescription in tabs()[2].config)
+
+                for ((position, id) in listOf(0, 1, 4, 2, 3).withIndex()) {
+                    assertTrue(checkNotNull(tabs()[position].config[SemanticsActions.OnClick].action)())
                     frames.advance(24)
-                    assertEquals(index, selected)
+                    assertEquals(id, selected)
+                    assertTrue(tabs()[position].config[SemanticsProperties.Selected])
                     assertEquals(initialSizes, tabs().map { it.size })
                 }
             }

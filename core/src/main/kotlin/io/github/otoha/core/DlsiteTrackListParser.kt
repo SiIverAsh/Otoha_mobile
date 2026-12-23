@@ -33,7 +33,7 @@ internal data class CandidateTrackList(
     val variantHint: TrackVariantHint? = null,
 )
 
-/** Track timing and release date from one DLsite product page. */
+/** Track timing, release date and original copy from one product page. */
 internal data class DlsiteWorkPage(
     val tracks: List<DlsiteTrack>,
     val releaseDate: String,
@@ -41,15 +41,10 @@ internal data class DlsiteWorkPage(
         listOfNotNull(tracks.takeIf { it.isNotEmpty() }?.let { CandidateTrackList(it) }),
     val untimedTrackLists: List<List<String>> = emptyList(),
     val japaneseEditionWorkNumber: String = "",
+    val introduction: List<IntroductionBlock> = emptyList(),
 )
 
-/** Loads the optional public track list within the detail request's lookup budget. */
-internal suspend fun loadDlsiteTrackList(
-    workNumber: String,
-    requestTrackPage: suspend (String) -> String,
-): List<DlsiteTrack> = loadDlsiteWorkPage(workNumber, TRACK_LOOKUP_TIMEOUT, requestTrackPage)?.tracks.orEmpty()
-
-/** Reads both fields without issuing a second request for the release date. */
+/** Shares one optional product lookup within the track timing budget. */
 internal suspend fun loadDlsiteWorkPage(
     workNumber: String,
     timeout: Duration,
@@ -258,6 +253,7 @@ internal object DlsiteTrackListParser {
             candidateTrackLists = candidates,
             untimedTrackLists = untimed,
             japaneseEditionWorkNumber = parseJapaneseEditionWorkNumber(document, workNumber),
+            introduction = parseDlsiteIntroduction(document, workNumber),
         )
     }
 

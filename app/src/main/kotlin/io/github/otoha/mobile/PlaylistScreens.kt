@@ -69,7 +69,6 @@ internal fun LibrarySectionHeader(
     playlistCount: Int,
     onSelect: (LibrarySection) -> Unit,
     modifier: Modifier = Modifier,
-    followUpdateCount: Int = 0,
     highlights: Map<LibrarySection, State<Float>> = rememberLibraryHighlights(selected),
 ) {
     FlowRow(
@@ -89,12 +88,11 @@ internal fun LibrarySectionHeader(
             onClick = { onSelect(LibrarySection.PLAYLISTS) },
             label = playlistLabel,
         )
-        val followLabel = if (followUpdateCount > 0) "关注 · $followUpdateCount" else "关注"
         OtohaFilterChip(
             selected = selected == LibrarySection.FOLLOWS,
             selection = highlights.getValue(LibrarySection.FOLLOWS).value,
             onClick = { onSelect(LibrarySection.FOLLOWS) },
-            label = followLabel,
+            label = "关注",
         )
     }
 }

@@ -45,6 +45,26 @@ private data class DlsiteReleaseDate(
     @SerialName("regist_date") val value: String? = null,
 )
 
+@Serializable
+private data class DlsiteSale(
+    val workno: String,
+    @SerialName("on_sale") val onSale: Int,
+    @SerialName("is_reserve_work") val isReservation: Boolean,
+)
+
+/** A scheduled date alone does not mean the edition is available. */
+internal fun parseDlsiteSaleStatus(body: String, workNumber: String): Boolean {
+    val products = try {
+        productJson.decodeFromString<List<DlsiteSale>>(body)
+    } catch (error: SerializationException) {
+        throw SourceException("无法解析 DLsite 发售状态").apply { initCause(error) }
+    }
+    if (products.isEmpty()) return false
+    val product = products.firstOrNull { it.workno.equals(workNumber, ignoreCase = true) }
+        ?: throw SourceException("DLsite 返回的作品编号与 $workNumber 不一致")
+    return product.onSale == 1 && !product.isReservation
+}
+
 /** Reads an edition's release date independently of its optional credits. */
 internal fun parseDlsiteProductReleaseDate(body: String, workNumber: String): String? {
     val products = try {

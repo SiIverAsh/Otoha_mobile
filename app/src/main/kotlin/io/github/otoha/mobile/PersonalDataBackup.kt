@@ -73,6 +73,9 @@ internal object PersonalDataBackupCodec {
             dailyListeningMs = dailyTotals,
             listeningWorkIndex = ListeningWorkIndex(works = works, byDay = byDay),
             follows = data.follows.filter { it.facet.canFollow }.distinctBy { it.facet.key },
+            calendarBookmarks = data.calendarBookmarks
+                .filter { it.announcement.isValid() && (!it.unread || it.released) }
+                .distinctBy { it.announcement.workNumber },
             searchHistory = searchHistory,
             subtitleOverlayPosition = overlayPosition,
             workProgress = workProgress,

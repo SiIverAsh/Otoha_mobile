@@ -14,6 +14,26 @@ class AsmrOneTrackTitlesTest {
     private val ref = WorkRef(SourceId.ASMR_ONE, "362053")
 
     @Test
+    fun keepsTheOriginalIntroductionEvenWithoutMatchingTrackTimes() = runBlocking {
+        val tracks = listOf(audio("Track 01.mp3", 120.0), audio("Track 02.mp3", 340.0))
+            .joinToString(prefix = "[", postfix = "]")
+        var requests = 0
+        val detail = client(tracks) {
+            requests++
+            """
+                <link rel="canonical" href="https://www.dlsite.com/maniax/work/=/product_id/RJ362053.html">
+                <section class="c-productContent">
+                    <div class="c-productContent__text">雨の夜。</div>
+                </section>
+            """.trimIndent()
+        }.detail(ref)
+
+        assertEquals(1, requests)
+        assertEquals(listOf(IntroductionBlock.Paragraph("雨の夜。")), detail.introduction)
+        assertEquals(AsmrOneParser.tracks(tracks, detail.summary.ref), detail.tracks)
+    }
+
+    @Test
     fun detailRenamesAllFourVersionsUsingThePublishedOrder() = runBlocking {
         val titles = listOf("第一話", "第二話", "第三話", "第四話", "第五話", "第六話", "エピローグ")
         val times = listOf("5:10", "19:55", "21:02", "14:47", "15:35", "10:30", "4:47")

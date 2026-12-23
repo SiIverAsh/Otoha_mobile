@@ -12,6 +12,103 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Test
 
 class WorkMetadataRequestTest {
+    private val preview = DlsiteAnnouncement(
+        workNumber = "RJ123456",
+        title = "Preview",
+        url = "https://www.dlsite.com/girls/announce/=/product_id/RJ123456.html",
+        circle = "Circle",
+        actors = emptyList(),
+        description = "",
+        coverUrl = "",
+        releaseDate = "2026-12-24",
+        rating = ContentRating.R18,
+        month = "2026-12",
+        season = 21,
+    )
+
+    @Test
+    fun onlyAnActiveSaleOfTheRequestedEditionTriggersARelease() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        fun sale(active: Int, reserve: Boolean): String =
+            """[{"workno":"RJ123456","on_sale":$active,"is_reserve_work":$reserve}]"""
+
+        assertEquals(true, respondWith(requests, sale(1, false)).isDlsiteReleased(preview))
+        assertEquals("https://www.dlsite.com/girls/api/=/product.json?workno=RJ123456&locale=ja_JP", requests.single())
+        assertEquals(false, respondWith(requests, "[]").isDlsiteReleased(preview))
+        assertEquals(false, respondWith(requests, sale(1, true)).isDlsiteReleased(preview))
+        assertEquals(false, respondWith(requests, sale(0, false)).isDlsiteReleased(preview))
+        assertEquals(false, respondWith(requests, "missing", code = 404).isDlsiteReleased(preview))
+        assertFailsWith<SourceException> { respondWith(requests, "invalid").isDlsiteReleased(preview) }
+        val mismatch = sale(1, false).replace("RJ123456", "RJ654321")
+        assertFailsWith<SourceException> { respondWith(requests, mismatch).isDlsiteReleased(preview) }
+        Unit
+    }
+
+    @Test
+    fun previewLoadsTheOriginalAnnouncementAndRejectsAnotherEdition() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val page = """
+            <link rel="canonical" href="${preview.url}">
+            <section class="c-productContent"><p>発売予告</p><img src="//img.dlsite.jp/voice.jpg"></section>
+        """.trimIndent()
+        val http = respondWith(requests, page)
+        assertEquals(
+            listOf(IntroductionBlock.Paragraph("発売予告"), IntroductionBlock.Image("https://img.dlsite.jp/voice.jpg")),
+            http.getAnnouncementIntroduction(preview),
+        )
+        assertEquals(preview.url, requests.single())
+        val mismatch = respondWith(requests, page.replace("RJ123456", "RJ654321"))
+        assertEquals(emptyList(), mismatch.getAnnouncementIntroduction(preview))
+    }
+
+    @Test
+    fun introductionRequestsTheSelectedEditionAndKeepsItsIllustration() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val url = "https://www.dlsite.com/home/work/=/product_id/RJ01752865.html"
+        val work = WorkSummary(
+            ref = WorkRef(SourceId.ASMR18, "allages/rj01752865"),
+            title = "Work",
+            workNumber = "rj01752865",
+            originalWorkNumber = "RJ123456",
+            rating = ContentRating.GENERAL,
+        )
+        val http = respondWith(
+            requests,
+            """
+                <link rel="canonical" href="$url">
+                <section class="c-productContent">
+                    <h3>物語</h3>
+                    <div class="c-productContent__text">朝<br>夜</div>
+                    <img src="//img.dlsite.jp/cover.jpg">
+                </section>
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            listOf(
+                IntroductionBlock.Heading("物語"),
+                IntroductionBlock.Paragraph("朝\n夜"),
+                IntroductionBlock.Image("https://img.dlsite.jp/cover.jpg"),
+            ),
+            http.getWorkIntroduction(work),
+        )
+        assertEquals(listOf(url), requests.toList())
+    }
+
+    @Test
+    fun introductionSeparatesMissingWorksFromRetryableFailures() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val work = WorkSummary(WorkRef(SourceId.ASMR_ONE, "123456"), "Work", "RJ123456")
+        val missing = respondWith(requests, "Missing", code = 404)
+        assertEquals(emptyList(), missing.getWorkIntroduction(work.copy(workNumber = "../RJ123456")))
+        assertEquals(emptyList(), requests.toList())
+        assertEquals(emptyList(), missing.getWorkIntroduction(work))
+        assertEquals(listOf("https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html"), requests.toList())
+
+        val unavailable = respondWith(requests, "Unavailable", code = 503)
+        assertEquals(503, assertFailsWith<SourceException> { unavailable.getWorkIntroduction(work) }.status)
+    }
+
     @Test
     fun sourceWorkUsesOneNativePageRequestWhenAnOldFavoriteHasNoWorkNumber() = runBlocking {
         val requests = ConcurrentLinkedQueue<String>()

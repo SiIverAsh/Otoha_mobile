@@ -92,7 +92,8 @@ class StartupTest {
 
                 val navTabs = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
                     .filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Tab }
-                assertTrue(navTabs.size == 4)
+                assertTrue(navTabs.size == 5)
+                assertTrue("日历" in discoveryText)
                 val density = activity.resources.displayMetrics.density
                 assertTrue(navTabs.all { it.boundsInRoot.height / density >= 68f })
 

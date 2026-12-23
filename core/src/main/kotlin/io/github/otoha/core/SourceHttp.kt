@@ -7,6 +7,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.time.YearMonth
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -23,6 +24,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.Jsoup
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -228,14 +230,41 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
     internal suspend fun getDlsiteSeries(work: WorkSummary): FacetValue? =
         getDlsiteProduct(work, parse = ::parseDlsiteSeries)
 
+    /** Confirms a sale on the original storefront, excluding preorders. */
+    suspend fun isDlsiteReleased(announcement: DlsiteAnnouncement): Boolean {
+        val section = announcement.url.toHttpUrl().pathSegments.first()
+        return readDlsiteProduct(announcement.workNumber, section) { body, number, _ ->
+            parseDlsiteSaleStatus(body, number)
+        } == true
+    }
+
+    /** Fetches original text and illustrations only for the opened preview. */
+    suspend fun getAnnouncementIntroduction(announcement: DlsiteAnnouncement): List<IntroductionBlock> {
+        val url = announcement.url.toHttpUrl()
+        require(url.isHttps && url.host == "www.dlsite.com" && url.port == 443)
+        val html = readPublishedPage { fetchDlsitePage(url) } ?: return emptyList()
+        return withContext(Dispatchers.Default) {
+            parseDlsiteIntroduction(Jsoup.parse(html, url.toString()), announcement.workNumber)
+        }
+    }
+
     private suspend fun <T> getDlsiteProduct(
         work: WorkSummary,
         number: String = AsmrOneParser.canonicalWorkNumber(work.workNumber.ifBlank { work.ref.id }),
         parse: (String, String, String) -> T?,
     ): T? {
         if (number.isEmpty()) return null
-        val section = dlsiteStorefront(number, work.rating)
-        val url = "https://www.dlsite.com/$section/api/=/product.json".toHttpUrl().newBuilder()
+        return readDlsiteProduct(number, dlsiteStorefront(number, work.rating), parse)
+    }
+
+    private suspend fun <T> readDlsiteProduct(
+        number: String,
+        section: String,
+        parse: (String, String, String) -> T?,
+    ): T? {
+        val url = "https://www.dlsite.com".toHttpUrl().newBuilder()
+            .addPathSegment(section)
+            .addPathSegments("api/=/product.json")
             .addQueryParameter("workno", number)
             .addQueryParameter("locale", "ja_JP")
             .build()
@@ -296,18 +325,55 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
         return fetch(request, dlsiteGate).decodeText()
     }
 
-    /** Reads the original Japanese description so track labels match the published list. */
+    /**
+     * Reads one storefront's voice previews for [season] (1, 11 or 21).
+     * [onPage] receives only new works as each page arrives.
+     * @throws IOException if fetching or parsing any page fails.
+     */
+    suspend fun getDlsiteCalendar(
+        month: YearMonth,
+        storefront: String,
+        season: Int,
+        onPage: (List<DlsiteAnnouncement>) -> Unit = {},
+    ): List<DlsiteAnnouncement> {
+        val query = DlsiteCalendarQuery(month, storefront, season)
+        val seen = mutableSetOf<String>()
+        val works = mutableListOf<DlsiteAnnouncement>()
+        var page = 1
+        while (true) {
+            val html = fetchDlsitePage(query.url(page))
+            val result = withContext(Dispatchers.Default) { query.parse(html, page) }
+            val additions = result.announcements.filter { seen.add(it.workNumber) }
+            works += additions
+            if (additions.isNotEmpty()) onPage(additions)
+            if (!result.hasNext) return works
+            page++
+        }
+    }
+
+    /**
+     * Reads the selected edition's original text and illustration URLs.
+     * A missing page yields no blocks. Transport failures throw IOException.
+     */
+    suspend fun getWorkIntroduction(work: WorkSummary): List<IntroductionBlock> {
+        val number = AsmrOneParser.canonicalWorkNumber(work.workNumber)
+        if (number.isEmpty()) return emptyList()
+        val html = readPublishedPage { getDlsiteTrackPage(number, work.rating) } ?: return emptyList()
+        return withContext(Dispatchers.Default) {
+            parseDlsiteIntroduction(Jsoup.parse(html, "https://www.dlsite.com/"), number)
+        }
+    }
+
+    /** Reads the original product page shared by track and text lookups. */
     internal suspend fun getDlsiteTrackPage(
         workNumber: String,
         rating: ContentRating = ContentRating.UNKNOWN,
     ): String {
-        val baseUrl = if (rating == ContentRating.GENERAL) dlsiteHomeWorkBase else dlsiteManiaxWorkBase
-        val url = baseUrl.newBuilder().addPathSegment("$workNumber.html").build()
-        val request = Request.Builder().url(url)
-            .header("User-Agent", SOURCE_USER_AGENT)
-            .header("Cookie", DLSITE_COOKIE)
+        val storefront = dlsiteStorefront(workNumber, rating)
+        val url = "https://www.dlsite.com/$storefront/work/=/product_id/".toHttpUrl().newBuilder()
+            .addPathSegment("$workNumber.html")
             .build()
-        return fetch(request, dlsiteGate).decodeText()
+        return fetchDlsitePage(url)
     }
 
     /** Subtitle encoding fallback is intentionally separate from JSON/HTML decoding. */
@@ -393,8 +459,6 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
         private const val DLSITE_COOKIE = "locale=ja-jp; adultchecked=1"
         private const val MAX_LANGUAGE_EDITION_BRANCHES = 8
         private const val MAX_ASMR18_EDITION_PROBES = 8
-        private val dlsiteHomeWorkBase = "https://www.dlsite.com/home/work/=/product_id/".toHttpUrl()
-        private val dlsiteManiaxWorkBase = "https://www.dlsite.com/maniax/work/=/product_id/".toHttpUrl()
 
         // Adapted from Otoha internal/subtitle/parse.go (GPL-3.0). Legacy encodings are
         // necessarily heuristic; BOM and valid UTF-8 always take precedence.

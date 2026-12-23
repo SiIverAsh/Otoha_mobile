@@ -74,10 +74,14 @@ class Asmr18ReleaseDateTest {
                     <script>const src='$STREAM_URL';</script>
                 """.trimIndent()
                 PRODUCT_URL -> """
+                    <link rel="canonical" href="$PRODUCT_URL">
                     <table id="work_outline">
                         <tr><th>更新日</th><td>2026年1月14日</td></tr>
                         <tr><th>販売日</th><td><a>2024年2月29日</a></td></tr>
                     </table>
+                    <section class="c-productContent">
+                        <div class="c-productContent__text">作品の紹介</div>
+                    </section>
                 """.trimIndent()
                 else -> error("Unexpected request $url")
             }
@@ -89,6 +93,7 @@ class Asmr18ReleaseDateTest {
         val detail = client.detail(Asmr18Parser.ref(WORK_URL))
 
         assertEquals("2024-02-29", detail.summary.releaseDate)
+        assertEquals(listOf(IntroductionBlock.Paragraph("作品の紹介")), detail.introduction)
         assertEquals(STREAM_URL, detail.tracks.single().url)
         assertEquals(listOf(WORK_URL, PRODUCT_URL), requests.toList())
     }

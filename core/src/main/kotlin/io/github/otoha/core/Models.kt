@@ -1,6 +1,7 @@
 package io.github.otoha.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 enum class SourceId { ASMR_ONE, ASMR18 }
@@ -121,8 +122,25 @@ data class AudioTrack(
     val sourceTrackTitle: String? = null,
 )
 
+/** An ordered part of the current edition's original DLsite introduction. */
+sealed interface IntroductionBlock {
+    /** Section title as published by the creator. */
+    data class Heading(val text: String) : IntroductionBlock
+
+    /** Plain text with the original line breaks. */
+    data class Paragraph(val text: String) : IntroductionBlock
+
+    /** Inline illustration on the DLsite image host. */
+    data class Image(val url: String, val alt: String = "") : IntroductionBlock
+}
+
 @Serializable
-data class WorkDetail(val summary: WorkSummary, val tracks: List<AudioTrack>) {
+data class WorkDetail(
+    val summary: WorkSummary,
+    val tracks: List<AudioTrack>,
+    // Reuse a page already read for tracks without persisting its copy.
+    @Transient val introduction: List<IntroductionBlock> = emptyList(),
+) {
     // Each immediate directory is an explicit version/queue boundary.
     fun queueFor(track: AudioTrack): List<AudioTrack> = tracks.filter { it.directory == track.directory }
 }

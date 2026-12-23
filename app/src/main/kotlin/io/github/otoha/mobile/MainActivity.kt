@@ -150,10 +150,12 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import io.github.otoha.core.AudioTrack
 import io.github.otoha.core.AsmrOneClient
+import io.github.otoha.core.AsmrOneParser
 import io.github.otoha.core.Chapter
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.IntroductionBlock
 import io.github.otoha.core.LanguageEdition
 import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SourceId
@@ -304,20 +306,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
     }
     val followedFacets = remember(personal.follows) { personal.follows.map { it.facet } }
     val followedFacetKeys = remember(followedFacets) { followedFacets.mapTo(mutableSetOf(), FacetValue::key) }
-    val visibleFollowUpdates = remember(personal.followUpdates, personal.showRestricted) {
-        personal.followUpdates.filter { personal.showRestricted || it.rating == ContentRating.GENERAL }
-    }
-    var followUpdatesOpen by rememberSaveable { mutableStateOf(false) }
-    var snoozedFollowKeys by rememberSaveable { mutableStateOf(listOf<String>()) }
-    val snoozedFollowKeySet = remember(snoozedFollowKeys) { snoozedFollowKeys.toHashSet() }
-    LaunchedEffect(visibleFollowUpdates) {
-        val activeKeys = visibleFollowUpdates.mapTo(hashSetOf(), FollowUpdate::key)
-        val retained = snoozedFollowKeys.filter { it in activeKeys }
-        if (retained.size != snoozedFollowKeys.size) snoozedFollowKeys = retained
-    }
-    val snoozeVisibleFollowUpdates: () -> Unit = {
-        snoozedFollowKeys = visibleFollowUpdates.map(FollowUpdate::key)
-        followUpdatesOpen = false
+    val calendarUpdates = remember(personal.followUpdates, personal.calendarBookmarks, personal.showRestricted) {
+        personal.calendarUpdates()
     }
     val uriHandler = LocalUriHandler.current
     val openFollowUpdate: (FollowUpdate) -> Unit = { update ->
@@ -423,6 +413,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     Text(when {
                         inDetail -> "作品详情"
                         searchOpen -> "全局搜索"
+                        tab == CALENDAR_TAB -> "发售日历"
                         else -> "Otoha"
                     }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!inDetail && !searchOpen && incognito) {
@@ -458,20 +449,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     color = MaterialTheme.colorScheme.error)
                 OtohaTextButton(onClick = vm.player::retryConnection, label = "重新连接")
             }
-            val showFollowBanner = visibleFollowUpdates.any { it.key !in snoozedFollowKeySet } &&
-                !followUpdatesOpen && !inDetail && !isDetailDismissing && !searchOpen &&
-                !(tab == 1 && librarySection == LibrarySection.FOLLOWS)
-            AnimatedVisibility(
-                visible = showFollowBanner,
-                enter = expandVertically(PanelSizeSpec, expandFrom = Alignment.Top) + fadeIn(PanelFloatSpec),
-                exit = shrinkVertically(PanelSizeSpec, shrinkTowards = Alignment.Top) + fadeOut(PanelFloatSpec),
-            ) {
-                FollowUpdatesBanner(
-                    updates = visibleFollowUpdates,
-                    onReview = { followUpdatesOpen = true },
-                    onSnooze = snoozeVisibleFollowUpdates,
-                )
-            }
             }
         },
         bottomBar = {
@@ -499,7 +476,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 OtohaNavigationBar(
                     selectedTab = tab.takeUnless { inDetail || searchOpen },
-                    followUpdateCount = visibleFollowUpdates.size,
+                    calendarUpdateCount = calendarUpdates.size,
                 ) { index ->
                     vm.closeDetail()
                     searchOpen = false
@@ -527,7 +504,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
                     selected = librarySection,
                     playlistCount = personal.playlists.size,
                     onSelect = selectLibrarySection,
-                    followUpdateCount = visibleFollowUpdates.size,
                     highlights = highlights,
                 )
             }
@@ -571,12 +547,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 )
                                 librarySection == LibrarySection.FOLLOWS -> FollowedCreatorsScreen(
                                     follows = followedFacets,
-                                    updates = visibleFollowUpdates,
-                                    check = followCheck,
-                                    onCheck = { vm.checkFollowUpdates(force = true) },
-                                    onOpenUpdate = openFollowUpdate,
-                                    onAcknowledgeUpdate = { vm.acknowledgeFollowUpdates(listOf(it)) },
-                                    onAcknowledgeAll = { vm.acknowledgeFollowUpdates(visibleFollowUpdates) },
                                     onOpenFacet = {
                                         vm.browseFollow(it)
                                         tab = 0
@@ -733,6 +703,30 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                         )
                                     })
                             }
+                        }
+                        tab == CALENDAR_TAB -> ReleaseCalendarScreen(
+                            catalog = vm.calendar,
+                            personal = personal,
+                            unreadCount = calendarUpdates.size,
+                            onBookmark = vm::setCalendarBookmarked,
+                            onMessage = vm::message,
+                        ) {
+                            CalendarUpdatesScreen(
+                                follows = followedFacets,
+                                updates = calendarUpdates,
+                                check = followCheck,
+                                hasBookmarks = personal.calendarBookmarks.any {
+                                    !it.released && it.visible(personal.showRestricted)
+                                },
+                                onCheck = { vm.checkFollowUpdates(force = true) },
+                                onOpenUpdate = openFollowUpdate,
+                                onAcknowledgeUpdate = { vm.acknowledgeFollowUpdates(listOf(it)) },
+                                onAcknowledgeAll = { vm.acknowledgeFollowUpdates(calendarUpdates) },
+                                onManageFollows = {
+                                    selectLibrarySection(LibrarySection.FOLLOWS)
+                                    tab = 1
+                                },
+                            )
                         }
                         else -> SettingsScreen(personal.showRestricted, incognito, vm::setRestricted, vm.store::setIncognito,
                             onClear = vm.store::clearHistory, currentMirror = personal.asmrOneApiBaseUrl,
@@ -895,29 +889,6 @@ private fun OtohaAppContent(vm: MainViewModel) {
                 } else null,
             )
         }
-    }
-    if (followUpdatesOpen && visibleFollowUpdates.isNotEmpty() && !inDetail && !isDetailDismissing &&
-        !(playerOpen && active != null) && !linkOpen && playlistTarget == null && state.facetPicker == null
-    ) {
-        FollowUpdatesSheet(
-            updates = visibleFollowUpdates,
-            onSnooze = snoozeVisibleFollowUpdates,
-            onOpen = { update ->
-                if (update is FollowUpdate.Source) snoozeVisibleFollowUpdates()
-                openFollowUpdate(update)
-            },
-            onAcknowledge = { vm.acknowledgeFollowUpdates(listOf(it)) },
-            onAcknowledgeAll = {
-                followUpdatesOpen = false
-                vm.acknowledgeFollowUpdates(visibleFollowUpdates)
-            },
-            onNavigateToFollows = {
-                snoozeVisibleFollowUpdates()
-                searchOpen = false
-                tab = 1
-                selectLibrarySection(LibrarySection.FOLLOWS)
-            },
-        )
     }
 }
 
@@ -1550,8 +1521,25 @@ internal fun DetailScreen(
     savedProgress: WorkProgress? = null,
     onResumeProgress: ((WorkProgress) -> Unit)? = null,
     translatedNames: Map<String, String> = emptyMap(),
+    fetchIntroduction: suspend (WorkSummary) -> List<IntroductionBlock> =
+        LocalContext.current.otohaApplication.http::getWorkIntroduction,
 ) {
     fun displayName(original: String): String = translatedNames[original] ?: original
+
+    val work = detail.summary
+    val number = AsmrOneParser.canonicalWorkNumber(work.workNumber)
+    var expanded by rememberSaveable(work.ref.key, number) { mutableStateOf(false) }
+    var introduction by remember(work.ref.key, number) {
+        mutableStateOf<IntroductionState>(
+            if (detail.introduction.isEmpty()) IntroductionState.Loading
+            else IntroductionState.Loaded(detail.introduction),
+        )
+    }
+    if (expanded && introduction == IntroductionState.Loading) {
+        LaunchedEffect(work.ref.key, number) {
+            introduction = loadWorkIntroduction(work, fetchIntroduction)
+        }
+    }
 
     val tracksByDirectory = remember(detail.tracks) { detail.tracks.groupBy { it.directory } }
     val hasSingleChapterQueue = remember(detail.tracks) { detail.hasSingleChapterQueue() }
@@ -1633,6 +1621,15 @@ internal fun DetailScreen(
                 labels = PlayerInfo.tagLabels(detail.summary),
                 onFacet = onFacet,
                 series = detail.summary.series,
+            )
+        }
+        if (number.isNotEmpty()) {
+            workIntroduction(
+                workNumber = number,
+                expanded = expanded,
+                state = introduction,
+                onToggle = { expanded = !expanded },
+                onRetry = { introduction = IntroductionState.Loading },
             )
         }
         item {

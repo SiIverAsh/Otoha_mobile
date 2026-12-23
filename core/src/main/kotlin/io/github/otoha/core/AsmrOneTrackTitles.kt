@@ -33,7 +33,9 @@ internal suspend fun fillAsmrOneTrackTitles(
         .values.mapNotNull(::completeNumberedGroup)
     if (groups.isEmpty()) return detail
 
-    val entries = loadDlsiteTrackList(detail.summary.workNumber, requestTrackPage)
+    val page = loadDlsiteWorkPage(detail.summary.workNumber, TRACK_LOOKUP_TIMEOUT, requestTrackPage)
+        ?: return detail
+    val entries = page.tracks
     val titlesByIndex = mutableMapOf<Int, String>()
     for (group in groups) {
         if (group.size != entries.size) continue
@@ -43,10 +45,10 @@ internal suspend fun fillAsmrOneTrackTitles(
             if (track.isGeneric) titlesByIndex[track.index] = entry.title
         }
     }
-    if (titlesByIndex.isEmpty()) return detail
-    return detail.copy(tracks = detail.tracks.mapIndexed { index, track ->
+    val tracks = if (titlesByIndex.isEmpty()) detail.tracks else detail.tracks.mapIndexed { index, track ->
         titlesByIndex[index]?.let { track.copy(title = it) } ?: track
-    })
+    }
+    return detail.copy(tracks = tracks, introduction = page.introduction)
 }
 
 private fun completeNumberedGroup(group: List<IndexedValue<AudioTrack>>): List<NumberedTrack>? {

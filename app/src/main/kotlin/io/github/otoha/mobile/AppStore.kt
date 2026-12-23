@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Log
+import io.github.otoha.core.DlsiteAnnouncement
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.PlaybackSnapshot
@@ -144,6 +145,7 @@ data class PersonalData(
     val subtitleOverlayPosition: SubtitleOverlayPosition? = null,
     val workProgress: Map<String, WorkProgress> = emptyMap(),
     val translationLanguage: TranslationLanguage = TranslationLanguage.SIMPLIFIED_CHINESE,
+    val calendarBookmarks: List<CalendarBookmark> = emptyList(),
 )
 
 @Serializable
@@ -162,6 +164,7 @@ private data class PersonalLibraryData(
     val searchHistory: List<String> = emptyList(),
     val subtitleOverlayPosition: SubtitleOverlayPosition? = null,
     val translationLanguage: TranslationLanguage,
+    val calendarBookmarks: List<CalendarBookmark> = emptyList(),
 )
 
 private fun PersonalData.toLibraryData(): PersonalLibraryData = PersonalLibraryData(
@@ -179,6 +182,7 @@ private fun PersonalData.toLibraryData(): PersonalLibraryData = PersonalLibraryD
     searchHistory = searchHistory,
     subtitleOverlayPosition = subtitleOverlayPosition,
     translationLanguage = translationLanguage,
+    calendarBookmarks = calendarBookmarks,
 )
 
 private fun PersonalData.hasPlaybackData(): Boolean =
@@ -375,6 +379,58 @@ class AppStore(
     fun toggleFavorite(work: WorkSummary) = update { data ->
         data.copy(favorites = if (data.favorites.any { it.ref.key == work.ref.key })
             data.favorites.filterNot { it.ref.key == work.ref.key } else listOf(work) + data.favorites)
+    }
+
+    /** Removing a bookmark also dismisses its pending release notice. */
+    internal fun setCalendarBookmarked(announcement: DlsiteAnnouncement, bookmarked: Boolean) =
+        update(sync = true) { data ->
+            val bookmarks = data.calendarBookmarks
+            val current = bookmarks.firstOrNull { it.announcement.workNumber == announcement.workNumber }
+            when {
+                bookmarked && current == null -> data.copy(
+                    calendarBookmarks = listOf(CalendarBookmark(announcement)) + bookmarks,
+                )
+                !bookmarked && current != null -> data.copy(calendarBookmarks = bookmarks - current)
+                else -> data
+            }
+        }
+
+    /** A missing calendar entry alone cannot prove a release or cancellation. */
+    internal fun refreshCalendarBookmarks(announcements: List<DlsiteAnnouncement>) {
+        if (announcements.isEmpty() || data.value.calendarBookmarks.isEmpty()) return
+        val latest = announcements.associateBy { it.workNumber }
+        update(sync = true) { data ->
+            val bookmarks = data.calendarBookmarks.map { bookmark ->
+                val previous = bookmark.announcement
+                val next = latest[previous.workNumber] ?: return@map bookmark
+                if (bookmark.released || next == previous) return@map bookmark
+                val rescheduled = next.month != previous.month || next.season != previous.season ||
+                    next.releaseDate != previous.releaseDate
+                bookmark.copy(announcement = next, checkedAtMs = if (rescheduled) null else bookmark.checkedAtMs)
+            }
+            data.copy(calendarBookmarks = bookmarks)
+        }
+    }
+
+    /** Commit one check batch without reviving removed or rescheduled works. */
+    internal fun recordCalendarChecks(checks: Map<String, CalendarCheck>, checkedAtMs: Long) =
+        update(sync = true) { data ->
+            val bookmarks = data.calendarBookmarks.map { bookmark ->
+                val check = checks[bookmark.announcement.workNumber] ?: return@map bookmark
+                // Removing and re-adding an identical work starts a new reminder.
+                if (bookmark !== check.target || !bookmark.visible(data.showRestricted)) return@map bookmark
+                bookmark.copy(released = check.released, unread = check.released, checkedAtMs = checkedAtMs)
+            }
+            data.copy(calendarBookmarks = bookmarks)
+        }
+
+    /** Only dismiss releases included in the currently visible selection. */
+    internal fun acknowledgeCalendarReleases(workNumbers: Set<String>) = update(sync = true) { data ->
+        val bookmarks = data.calendarBookmarks.map { bookmark ->
+            if (!bookmark.unread || !bookmark.visible(data.showRestricted)) return@map bookmark
+            if (bookmark.announcement.workNumber in workNumbers) bookmark.copy(unread = false) else bookmark
+        }
+        data.copy(calendarBookmarks = bookmarks)
     }
 
     /** Changes the follow by stable source facet ID and clears its pending notices when removed. */
