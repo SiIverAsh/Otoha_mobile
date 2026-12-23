@@ -130,8 +130,8 @@ sealed interface IntroductionBlock {
     /** Plain text with the original line breaks. */
     data class Paragraph(val text: String) : IntroductionBlock
 
-    /** Inline illustration on the DLsite image host. */
-    data class Image(val url: String, val alt: String = "") : IntroductionBlock
+    /** Inline illustration with the original img URL as a fallback for WebP. */
+    data class Image(val url: String, val alt: String = "", val fallbackUrl: String? = null) : IntroductionBlock
 }
 
 @Serializable

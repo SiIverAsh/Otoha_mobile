@@ -18,6 +18,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -148,19 +151,28 @@ private fun IntroductionNotice(message: String) {
 
 @Composable
 private fun IntroductionImage(image: IntroductionBlock.Image) {
+    var url by remember(image) { mutableStateOf(image.url) }
     SubcomposeAsyncImage(
-        model = image.url,
+        model = url,
+        onError = { image.fallbackUrl?.let { url = it } },
         contentDescription = image.alt.ifBlank { "作品介绍配图" },
         modifier = Modifier.fillMaxWidth(),
         contentScale = ContentScale.FillWidth,
-        loading = {
-            // Give the list a measurable row before the image arrives.
-            Box(Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+        loading = { IntroductionImageLoading() },
+        error = {
+            if (image.fallbackUrl != null && it.result.request.data == image.url) {
+                IntroductionImageLoading()
+            } else {
+                IntroductionNotice(if (image.alt.isBlank()) "配图加载失败" else "配图加载失败 · ${image.alt}")
             }
         },
-        error = {
-            IntroductionNotice(if (image.alt.isBlank()) "配图加载失败" else "配图加载失败 · ${image.alt}")
-        },
     )
+}
+
+@Composable
+private fun IntroductionImageLoading() {
+    // Keep the row measurable while loading or switching to the original.
+    Box(Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+    }
 }

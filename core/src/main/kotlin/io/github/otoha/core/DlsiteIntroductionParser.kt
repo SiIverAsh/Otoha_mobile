@@ -4,6 +4,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -62,12 +63,41 @@ private fun matchesProduct(document: Document, edition: String): Boolean {
 }
 
 private fun introductionImage(element: Element): IntroductionBlock.Image? {
-    val source = element.attr("data-src").trim().ifBlank { element.attr("src").trim() }
+    val original = imageUrl(element.attr("data-src")) ?: imageUrl(element.attr("src"))
+    val pictureWebp = if (element.parent()?.normalName() == "picture") {
+        element.previousElementSiblings().firstNotNullOfOrNull { sibling ->
+            if (sibling.normalName() == "source") webpCandidate(sibling) else null
+        }
+    } else null
+    val preferred = pictureWebp ?: webpCandidate(element) ?: original ?: return null
+    return IntroductionBlock.Image(
+        url = preferred.toString(),
+        alt = element.attr("alt").trim(),
+        fallbackUrl = original?.takeUnless { it == preferred }?.toString(),
+    )
+}
+
+private fun webpCandidate(element: Element): HttpUrl? {
+    val type = element.attr("type").trim()
+    if (type.isNotEmpty() && !type.equals("image/webp", ignoreCase = true)) return null
+    for (attribute in listOf("data-srcset", "srcset")) {
+        for (candidate in element.attr(attribute).splitToSequence(',')) {
+            // A srcset URL can be followed by a width or pixel density descriptor.
+            val url = imageUrl(candidate.trim().takeWhile { !it.isWhitespace() }) ?: continue
+            if (type.isNotEmpty() || url.encodedPath.endsWith(".webp", ignoreCase = true)) return url
+        }
+    }
+    return null
+}
+
+private fun imageUrl(value: String): HttpUrl? {
+    val source = value.trim()
+    if (source.isEmpty()) return null
     val absolute = if (source.startsWith("//")) "https:$source" else source
     val url = absolute.toHttpUrlOrNull() ?: return null
     if (!url.isHttps || url.host != "img.dlsite.jp" || url.port != 443) return null
     if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
-    return IntroductionBlock.Image(url.toString(), element.attr("alt").trim())
+    return url
 }
 
 /** Reads inline images in order without modifying the track DOM. */

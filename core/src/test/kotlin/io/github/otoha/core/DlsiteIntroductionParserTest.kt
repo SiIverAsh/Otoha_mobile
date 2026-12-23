@@ -36,13 +36,67 @@ class DlsiteIntroductionParserTest {
         assertEquals(
             listOf(
                 Heading("物語"),
-                Image("https://img.dlsite.jp/parts/RJ123457/a.jpg", "森"),
+                Image("https://img.dlsite.jp/a.webp", "森", "https://img.dlsite.jp/parts/RJ123457/a.jpg"),
                 Paragraph("森の奥へ。\n月が昇る。\n\n雨の音。"),
                 Image("https://img.dlsite.jp/b.jpg"),
                 Paragraph("朝"),
                 Image("https://img.dlsite.jp/c.jpg"),
                 Paragraph("夜"),
             ),
+            blocks,
+        )
+    }
+
+    @Test fun prefersTrustedWebpCandidatesAndKeepsOnlyADistinctOriginal() {
+        val blocks = parse(
+            """
+            <section class="c-productContent">
+              <picture>
+                <source type="image/avif" srcset="//img.dlsite.jp/a.avif">
+                <source type="image/webp" srcset="//example.org/a.webp 1x, //img.dlsite.jp/a.webp?v=2 2x">
+                <img data-src="//img.dlsite.jp/a.jpg" src="data:image/gif;base64,AAAA" alt=" 朝 ">
+              </picture>
+              <img srcset="//img.dlsite.jp/b.WEBP?x=1 480w" src="//img.dlsite.jp/b.png">
+              <picture>
+                <source data-srcset="//img.dlsite.jp/c.webp" type="image/webp">
+                <img src="//img.dlsite.jp/c.webp">
+              </picture>
+              <picture><source srcset="//img.dlsite.jp/d.webp"><img alt="夜"></picture>
+            </section>
+            """,
+        )
+
+        assertEquals(
+            listOf(
+                Image("https://img.dlsite.jp/a.webp?v=2", "朝", "https://img.dlsite.jp/a.jpg"),
+                Image("https://img.dlsite.jp/b.WEBP?x=1", fallbackUrl = "https://img.dlsite.jp/b.png"),
+                Image("https://img.dlsite.jp/c.webp"),
+                Image("https://img.dlsite.jp/d.webp", "夜"),
+            ),
+            blocks,
+        )
+    }
+
+    @Test fun rejectsUnsafeSourcesAndFallbacksWithoutMixingAdjacentPictures() {
+        val blocks = parse(
+            """
+            <section class="c-productContent">
+              <picture>
+                <source type="image/webp" srcset="//img.dlsite.jp/a.webp">
+                <img src="//example.org/a.jpg">
+              </picture>
+              <picture>
+                <source srcset="http://img.dlsite.jp/b.webp, //img.dlsite.jp.example.org/b.webp">
+                <source srcset="//user@img.dlsite.jp/b.webp, //img.dlsite.jp:9443/b.webp">
+                <source srcset="//img.dlsite.jp/b.png">
+                <img src="//img.dlsite.jp/b.jpg">
+              </picture>
+            </section>
+            """,
+        )
+
+        assertEquals(
+            listOf<IntroductionBlock>(Image("https://img.dlsite.jp/a.webp"), Image("https://img.dlsite.jp/b.jpg")),
             blocks,
         )
     }

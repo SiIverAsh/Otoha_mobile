@@ -23,8 +23,10 @@ import coil.Coil
 import coil.ImageLoader
 import coil.decode.DataSource
 import coil.intercept.Interceptor
+import coil.request.ErrorResult
 import coil.request.SuccessResult
 import io.github.otoha.core.IntroductionBlock
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,6 +46,8 @@ class WorkIntroductionTest {
     private var expanded by mutableStateOf(false)
     private var state by mutableStateOf<IntroductionState>(IntroductionState.Loading)
     private var retries = 0
+    private val imageRequests = mutableListOf<String>()
+    private val failingImages = mutableSetOf<String>()
 
     @Test
     fun collapsedHeaderHidesStatusAndOnlyFailuresOfferRetry() {
@@ -79,7 +83,7 @@ class WorkIntroductionTest {
                 listOf(
                     IntroductionBlock.Heading("あらすじ"),
                     IntroductionBlock.Paragraph("雨の夜に"),
-                    IntroductionBlock.Image("https://img.dlsite.jp/night.png", "夜の街"),
+                    IntroductionBlock.Image("https://img.dlsite.jp/night.webp", "夜の街", "https://img.dlsite.jp/night.png"),
                     IntroductionBlock.Paragraph("朝の光"),
                 ),
             )
@@ -88,6 +92,7 @@ class WorkIntroductionTest {
             val heading = root.node("あらすじ")
             val first = root.node("雨の夜に").boundsInRoot
             val image = root.node("夜の街").boundsInRoot
+            assertEquals(listOf("https://img.dlsite.jp/night.webp"), imageRequests)
             val last = root.node("朝の光").boundsInRoot
             assertTrue(heading.config.contains(SemanticsProperties.Heading))
             assertTrue(heading.boundsInRoot.bottom <= first.top)
@@ -101,6 +106,27 @@ class WorkIntroductionTest {
             root.node("作品介绍").click()
             frames.advance(12)
             assertFalse(root.nodes().any { it.hasLabel("あらすじ") || it.hasLabel("夜の街") })
+        }
+    }
+
+    @Test
+    fun failedWebpTriesTheOriginalOnceAndResetsWhenTheIllustrationChanges() {
+        val webp = "https://img.dlsite.jp/night.webp"
+        val original = "https://img.dlsite.jp/night.jpg"
+        val next = "https://img.dlsite.jp/day.webp"
+        failingImages += webp
+        withIntroduction { root, frames, _ ->
+            state = IntroductionState.Loaded(listOf(IntroductionBlock.Image(webp, "夜", original)))
+            root.node("作品介绍").click()
+            frames.advance(24)
+            root.node("夜")
+            assertEquals(listOf(webp, original), imageRequests)
+
+            failingImages += listOf(next, original)
+            state = IntroductionState.Loaded(listOf(IntroductionBlock.Image(next, "朝", original)))
+            frames.advance(24)
+            root.node("配图加载失败 · 朝")
+            assertEquals(listOf(webp, original, next, original), imageRequests)
         }
     }
 
@@ -142,6 +168,11 @@ class WorkIntroductionTest {
             .interceptorDispatcher(Dispatchers.Main.immediate)
             .components {
                 add(Interceptor { chain ->
+                    val url = chain.request.data.toString()
+                    imageRequests += url
+                    if (url in failingImages) {
+                        return@Interceptor ErrorResult(null, chain.request, IOException("Unavailable image"))
+                    }
                     val image = Bitmap.createBitmap(24, 36, Bitmap.Config.ARGB_8888)
                     image.eraseColor(Color.CYAN)
                     SuccessResult(BitmapDrawable(activity.resources, image), chain.request, DataSource.MEMORY)
