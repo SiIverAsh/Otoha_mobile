@@ -20,6 +20,29 @@ class CalendarCatalogTest {
     )
 
     @Test
+    fun cachesAreScopedToOneStoreAndFollowUpdatesDoNotRepeat() = runTest {
+        val requests = mutableListOf<CalendarStore>()
+        val catalog = CalendarCatalog { query ->
+            requests += query.store
+            PreviewPage(listOf(work.copy(store = query.store)), hasNext = false)
+        }
+        for (store in listOf(CalendarStore.HOME, CalendarStore.GIRLS, CalendarStore.HOME)) {
+            var result = CalendarResults()
+            catalog.load(month, today, refresh = false, store = store) { result = it }
+            assertEquals(store, result.works.single().store)
+        }
+        assertEquals(listOf(CalendarStore.HOME, CalendarStore.GIRLS), requests)
+        val creator = Facet(Source.ASMR_ONE, FacetKind.CIRCLE, work.circle, "11")
+        assertTrue(work.matches(creator))
+        val newWork = Work("123456", work.title, work.circle, null, emptyList(), emptyList())
+        val notices = listOf(FollowNotice(newWork, listOf(creator)))
+        val library = Library(follows = listOf(creator)).checkedFeed("A", notices).checkedFeed("B", emptyList())
+        assertTrue(library.followNotices.isEmpty())
+        val updates = library.checkedFeed("B", notices).checkedFeed("B", notices)
+        assertEquals(newWork.key, updates.followNotices.single().key)
+    }
+
+    @Test
     fun retriesOnlyFailedPagesAndKeepsPendingWorksOffTheGrid() = runTest {
         val requests = mutableListOf<Pair<Int, Int>>()
         val pending = work.copy(number = "RJ654321", date = null)

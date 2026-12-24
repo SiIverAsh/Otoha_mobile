@@ -8,7 +8,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
-private const val PRODUCT_API = "https://www.dlsite.com/home/api/=/product.json"
 private val productJson = Json { ignoreUnknownKeys = true }
 
 /** Reading a release notice must not make the work eligible for another one. */
@@ -39,7 +38,8 @@ internal suspend fun checkReleases(
         val work = preview.work
         if (preview.released || today < work.earliestRelease()) continue
         val released = try {
-            val body = fetch("$PRODUCT_API?workno=${work.number}&locale=ja_JP")
+            val api = "https://www.dlsite.com/${work.store.path}/api/=/product.json"
+            val body = fetch("$api?workno=${work.number}&locale=ja_JP")
             isReleased(body, work.number)
         } catch (_: CatalogException) {
             currentCoroutineContext().ensureActive()

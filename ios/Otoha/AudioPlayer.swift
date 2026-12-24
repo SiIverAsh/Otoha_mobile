@@ -7,9 +7,9 @@ import OSLog
 /// Owns the current stream and system controls. Compose owns the queue.
 @MainActor
 final class AudioPlayer: NSObject {
-    /// Position and duration in milliseconds, plus playback intent.
+    /// Position, duration, playback intent and actual playback.
     /// A duration of zero means the stream length is still unknown.
-    var onProgress: ((Int64, Int64, Bool) -> Void)?
+    var onProgress: ((Int64, Int64, Bool, Bool) -> Void)?
     var onError: ((String) -> Void)?
     var onEnded: (() -> Void)?
     var onNext: (() -> Void)?
@@ -24,7 +24,12 @@ final class AudioPlayer: NSObject {
     private var pendingSeek: (id: UUID, target: CMTime)?
     private static let milliseconds: CMTimeScale = 1_000
 
-    func play(url: String, title: String, artist: String, positionMs: Int64, speed: Float) {
+    private var clipStart = CMTime.zero
+
+    func play(
+        url: String, title: String, artist: String, positionMs: Int64,
+        startMs: Int64, durationMs: Int64, speed: Float
+    ) {
         clearItem()
         guard let stream = URL(string: url), stream.scheme?.lowercased() == "https",
             let host = stream.host, !host.isEmpty, stream.user == nil, stream.password == nil
@@ -34,6 +39,10 @@ final class AudioPlayer: NSObject {
         }
 
         let item = AVPlayerItem(url: stream)
+        clipStart = CMTime(value: startMs, timescale: Self.milliseconds)
+        if durationMs > 0 {
+            item.forwardPlaybackEndTime = clipStart + CMTime(value: durationMs, timescale: Self.milliseconds)
+        }
         player.defaultRate = speed
         player.replaceCurrentItem(with: item)
         nowPlaying.nowPlayingInfo = [
@@ -42,7 +51,7 @@ final class AudioPlayer: NSObject {
         ]
         observe(item)
         registerCommands()
-        if positionMs > 0 { seek(positionMs: positionMs) }
+        if positionMs > 0 || startMs > 0 { seek(positionMs: positionMs) }
         resume()
     }
 
@@ -63,7 +72,8 @@ final class AudioPlayer: NSObject {
         }
         interruptedOutput = nil
         wantsPlayback = true
-        if pendingSeek == nil, item.duration.isNumeric, item.currentTime() >= item.duration {
+        let end = endTime(item)
+        if pendingSeek == nil, end.isNumeric, item.currentTime() >= end {
             seek(positionMs: 0)
         }
         player.play()
@@ -72,7 +82,9 @@ final class AudioPlayer: NSObject {
 
     func seek(positionMs: Int64) {
         guard let item = player.currentItem else { return }
-        let target = CMTime(value: max(0, positionMs), timescale: Self.milliseconds)
+        let requested = clipStart + CMTime(value: max(0, positionMs), timescale: Self.milliseconds)
+        let end = endTime(item)
+        let target = end.isNumeric ? min(requested, end) : requested
         // Repeated scrubs can request the same time before completion.
         let seekID = UUID()
         pendingSeek = (seekID, target)
@@ -192,16 +204,22 @@ final class AudioPlayer: NSObject {
         }
     }
 
+    // Compose and lock-screen controls use the chapter's own timeline.
+    private func endTime(_ item: AVPlayerItem) -> CMTime {
+        item.forwardPlaybackEndTime.isNumeric ? item.forwardPlaybackEndTime : item.duration
+    }
+
     private func reportProgress() {
         // An unresolved stream must not displace the last good bookmark.
         guard let item = player.currentItem, item.status == .readyToPlay else { return }
         let current = pendingSeek?.target ?? item.currentTime()
-        let position = current.convertScale(Self.milliseconds, method: .roundTowardZero)
-        let duration = item.duration.convertScale(Self.milliseconds, method: .roundTowardZero)
+        let position = (current - clipStart).convertScale(Self.milliseconds, method: .roundTowardZero)
+        let duration = (endTime(item) - clipStart).convertScale(Self.milliseconds, method: .roundTowardZero)
         onProgress?(
             position.isNumeric ? max(0, position.value) : 0,
             duration.isNumeric ? max(0, duration.value) : 0,
-            player.timeControlStatus != .paused
+            player.timeControlStatus != .paused,
+            player.timeControlStatus == .playing && pendingSeek == nil
         )
     }
 
@@ -211,10 +229,11 @@ final class AudioPlayer: NSObject {
         guard let item = player.currentItem, var info = nowPlaying.nowPlayingInfo else { return }
         let position = pendingSeek?.target ?? item.currentTime()
         if position.isNumeric {
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position.seconds
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, (position - clipStart).seconds)
         }
-        if item.duration.isNumeric {
-            info[MPMediaItemPropertyPlaybackDuration] = item.duration.seconds
+        let duration = endTime(item) - clipStart
+        if duration.isNumeric {
+            info[MPMediaItemPropertyPlaybackDuration] = max(0, duration.seconds)
         }
         info[MPNowPlayingInfoPropertyPlaybackRate] =
             player.timeControlStatus == .playing ? player.rate : 0

@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -63,23 +65,25 @@ import kotlinx.datetime.plus
 private val weekdays = listOf("一", "二", "三", "四", "五", "六", "日")
 
 @Composable
-internal fun ReleaseCalendarScreen(state: CalendarState, session: Listening, unread: Int) {
-    val saved = session.library.previews.associateBy { it.work.number }
+internal fun ReleaseCalendarScreen(
+    state: CalendarState, session: Listening, unread: Int, catalog: Catalog, onOpen: (Work) -> Unit,
+) {
+    val saved = session.library.previews.filter { session.library.visible(it.work) }.associateBy { it.work.number }
     var preview by remember { mutableStateOf<Announcement?>(null) }
     val open: (Announcement) -> Unit = {
         session.markRead(it.number)
         preview = it
     }
     Column {
-        Heading("日历") { Caption("DLsite  ·  全年龄", Modifier.padding(end = 6.dp)) }
+        Heading("日历") { Caption("DLsite  ·  ${state.store.label}", Modifier.padding(end = 6.dp)) }
         Sections(state, unread)
         when (state.section) {
             CalendarSection.SCHEDULE -> Schedule(state, session, saved, open)
-            else -> key(state.section) { SavedList(state, saved.values.toList(), open) }
+            else -> key(state.section) { SavedList(state, session, saved.values.toList(), open, onOpen) }
         }
     }
     preview?.let { work ->
-        PreviewSheet(work, saved[work.number], { session.togglePreview(work) }) { preview = null }
+        PreviewSheet(work, saved[work.number], catalog, { session.togglePreview(work) }) { preview = null }
     }
 }
 
@@ -116,14 +120,20 @@ private fun Schedule(
     val month = state.month
     val today = state.today
     val day = state.selected
-    var result by remember(month, today) { mutableStateOf(CalendarResults()) }
-    var request by remember(month, today) { mutableIntStateOf(0) }
-    LaunchedEffect(month, today, request) {
-        val refresh = request > 0 && result.errors.isEmpty()
-        state.catalog.load(month, today, refresh) { snapshot ->
-            result = snapshot
+    val store = if (session.library.showRestricted) state.store else CalendarStore.HOME
+    val follows = session.library.follows
+    val onlyFollowing = state.onlyFollowing && follows.isNotEmpty()
+    var raw by remember(month, today, store) { mutableStateOf(CalendarResults()) }
+    var request by remember(month, today, store) { mutableIntStateOf(0) }
+    LaunchedEffect(month, today, store, request) {
+        val refresh = request > 0 && raw.errors.isEmpty()
+        state.catalog.load(month, today, refresh, store) { snapshot ->
+            raw = snapshot
             if (!snapshot.loading) session.refreshPreviews(snapshot.works)
         }
+    }
+    val result = remember(raw, onlyFollowing, follows) {
+        if (!onlyFollowing) raw else raw.copy(works = raw.works.filter { follows.any(it::matches) })
     }
     val works = if (day == null) result.dated else result.byDate[day].orEmpty()
     val pending = if (day == null) result.pending else emptyList()
@@ -132,6 +142,18 @@ private fun Schedule(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
+            if (session.library.showRestricted || follows.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (session.library.showRestricted) {
+                        items(CalendarStore.entries) { item ->
+                            FilterChip(store == item, onClick = { state.store = item }, label = { Text(item.label) })
+                        }
+                    }
+                    if (follows.isNotEmpty()) item {
+                        FilterChip(onlyFollowing, onClick = { state.onlyFollowing = !onlyFollowing }, label = { Text("只看关注") })
+                    }
+                }
+            }
             MonthGrid(state, result)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val heading = if (day == null) "即将发售" else "${day.month.number}月${day.day}日"
@@ -174,7 +196,7 @@ private fun MonthGrid(state: CalendarState, result: CalendarResults) {
     val offset = month.dayOfWeek.isoDayNumber - 1
     val days = (next.toEpochDays() - month.toEpochDays()).toInt()
     val weeks = (offset + days + weekdays.lastIndex) / weekdays.size
-    Surface(shape = RoundedCornerShape(24.dp)) {
+    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(start = 6.dp)) {
@@ -249,26 +271,72 @@ private fun DayCell(state: CalendarState, date: LocalDate, count: Int, modifier:
 }
 
 @Composable
-private fun SavedList(state: CalendarState, saved: List<SavedPreview>, open: (Announcement) -> Unit) {
+private fun SavedList(
+    state: CalendarState, session: Listening, saved: List<SavedPreview>,
+    open: (Announcement) -> Unit, onOpen: (Work) -> Unit,
+) {
+    val library = session.library
+    val links = LocalUriHandler.current
+    var linkError by remember { mutableStateOf(false) }
     val notices = state.section == CalendarSection.NOTICES
+    val following = if (!notices) emptyList() else library.followNotices.asReversed()
+        .filter { library.visible(it.work) }.sortedByDescending { it.unread }
     val entries = if (notices) saved.filter { it.released }.sortedByDescending { it.unread } else saved
     LazyColumn(
         contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (notices && saved.isNotEmpty()) {
+        if (notices && (saved.isNotEmpty() || library.follows.isNotEmpty() || following.isNotEmpty())) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Caption("仅在 DLsite 确认开售后提醒", Modifier.weight(1f))
+                    TextButton(onClick = {
+                        session.preferences { current ->
+                            current.copy(
+                                followNotices = current.followNotices.map {
+                                    if (current.visible(it.work)) it.copy(unread = false) else it
+                                },
+                                previews = current.previews.map {
+                                    if (current.visible(it.work)) it.copy(unread = false) else it
+                                },
+                            )
+                        }
+                    }) { Text("全部标为已读") }
+                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = { state.refreshNotices++ }, enabled = !state.checking) {
                         Text(if (state.checking) "检查中…" else "检查更新")
                     }
                 }
-                if (state.failures > 0) Caption("${state.failures} 部作品查询失败，请稍后重试。")
+                if (state.failures > 0) Caption("${state.failures} 项查询失败，请稍后重试。")
             }
         }
-        if (entries.isEmpty()) {
-            item { Message(if (notices) "收藏的预告开售后，会在这里提醒你。" else "点开预告，即可收藏感兴趣的作品。") }
+        if (linkError) item { Caption("无法打开 DLsite，请检查浏览器设置。") }
+        items(following, key = { it.key }) { notice ->
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.fillMaxWidth().clickable {
+                    session.preferences { current ->
+                        current.copy(followNotices = current.followNotices.map {
+                            if (it.key == notice.key) it.copy(unread = false) else it
+                        })
+                    }
+                    if (notice.dlsite == null) {
+                        onOpen(notice.work)
+                    } else {
+                        val url = notice.productUrl()
+                        if (url == null) linkError = true else try {
+                            links.openUri(url)
+                        } catch (_: IllegalArgumentException) {
+                            linkError = true
+                        }
+                    }
+                }.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val origin = if (notice.dlsite == null) notice.work.source.label else "DLsite"
+                    Caption((if (notice.unread) "未读 · " else "") + origin + " · " + notice.creators.joinToString { it.name })
+                    Text(notice.work.title, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (entries.isEmpty() && following.isEmpty()) {
+            item { Message(if (notices) "关注的社团或声优有新作、收藏的预告开售后，会在这里提醒你。" else "点开预告，即可收藏感兴趣的作品。") }
         }
         items(entries, key = { it.work.number }) { PreviewCard(it.work, it, open) }
     }
@@ -276,7 +344,7 @@ private fun SavedList(state: CalendarState, saved: List<SavedPreview>, open: (An
 
 @Composable
 private fun PreviewCard(work: Announcement, saved: SavedPreview?, open: (Announcement) -> Unit) {
-    Surface(shape = RoundedCornerShape(18.dp)) {
+    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
             Modifier.fillMaxWidth().clickable { open(work) }.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -299,7 +367,7 @@ private fun PreviewCard(work: Announcement, saved: SavedPreview?, open: (Announc
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PreviewSheet(work: Announcement, saved: SavedPreview?, toggle: () -> Unit, dismiss: () -> Unit) {
+private fun PreviewSheet(work: Announcement, saved: SavedPreview?, catalog: Catalog, toggle: () -> Unit, dismiss: () -> Unit) {
     val links = LocalUriHandler.current
     var failed by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -332,6 +400,8 @@ private fun PreviewSheet(work: Announcement, saved: SavedPreview?, toggle: () ->
                     }
                 }) { Text("在 DLsite 查看") }
             }
+            val address = if (saved?.released == true) work.url.replace("/announce/", "/work/") else work.url
+            Introduction(work.number, address, catalog)
             if (failed) Caption("无法打开 DLsite，请检查浏览器设置。")
         }
     }

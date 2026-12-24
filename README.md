@@ -2,8 +2,9 @@
 
 > **iOS 开发分支** · [测试与打包](docs/ios-release.md) · [开发路线图](docs/ios-roadmap.md) · [Android 主分支](https://github.com/SiIverAsh/Otoha_mobile/tree/main)
 >
-> iPhone 客户端使用 Compose Multiplatform 和 AVPlayer，首版接入 ASMR.one 全年龄作品。
-> 在「日历」中按日本时间查看 DLsite 全年龄音声预告，收藏后可在应用内接收开售提醒。
+> iPhone 客户端使用 Compose Multiplatform 和 AVPlayer，支持 ASMR.one 与 ASMR18，默认仅显示全年龄作品。
+> 在「发现」组合筛选标签、声优、社团和系列，在「日历」查看 DLsite 预告与关注更新。
+> 「最近」提供续听和收听统计，「设置 → 个人数据」支持导出记录及恢复 iOS 备份。
 > 在 macOS 上用 Xcode 打开 [ios/Otoha.xcodeproj](ios/Otoha.xcodeproj)，或从 Actions 下载未签名 IPA 并自行签名。
 
 ## Android 版

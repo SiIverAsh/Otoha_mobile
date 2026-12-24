@@ -15,7 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.IOException
 
-private const val TEST_URL = "https://api.example/catalog"
+private const val TEST_URL = "https://api.example/api/works"
 private const val TEXT_LIMIT = 4 * 1024 * 1024
 
 class CatalogNetworkTest {
@@ -43,6 +43,24 @@ class CatalogNetworkTest {
             respond("\uFEFF雨音")
         }
         assertEquals("雨音", engine.fetchOnce())
+    }
+
+    @Test
+    fun headersStayScopedToEachSourceAndStorefront() = runTest {
+        MockEngine { request ->
+            assertEquals("https://asmr18.fans", request.headers[HttpHeaders.Origin])
+            respond("")
+        }.fetchOnce("https://asmr18.fans/allages/")
+        MockEngine { request ->
+            assertEquals("locale=ja-jp; adultchecked=1", request.headers[HttpHeaders.Cookie])
+            respond("")
+        }.fetchOnce("https://www.dlsite.com/girls/announce/list/")
+        MockEngine { request ->
+            assertEquals(null, request.headers[HttpHeaders.Origin])
+            assertEquals(null, request.headers[HttpHeaders.Referrer])
+            assertEquals(null, request.headers[HttpHeaders.Cookie])
+            respond("")
+        }.fetchOnce("https://api.github.com/repos/test/releases")
     }
 
     @Test

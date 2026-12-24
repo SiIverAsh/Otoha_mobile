@@ -13,6 +13,23 @@ private const val CACHE_LIMIT = 9
 private val cacheLifetime = 15.minutes
 internal val seasons = mapOf(1 to "上旬", 11 to "中旬", 21 to "下旬")
 
+@Serializable
+internal enum class CalendarStore(val path: String, val label: String) {
+    HOME("home", "全年龄"),
+    MANIAX("maniax", "男性向"),
+    GIRLS("girls", "女性向"),
+    BL("bl", "BL"),
+}
+
+internal fun Library.visible(work: Announcement): Boolean =
+    showRestricted || (work.store == CalendarStore.HOME && !work.restricted)
+
+internal fun Announcement.matches(follow: Facet): Boolean = when (follow.kind) {
+    FacetKind.ACTOR -> actors.any { it.equals(follow.name, ignoreCase = true) }
+    FacetKind.CIRCLE -> circle.equals(follow.name, ignoreCase = true)
+    FacetKind.SERIES, FacetKind.TAG -> false
+}
+
 /** DLsite gives some works a ten-day period without a specific release date. */
 @Serializable
 internal data class Announcement(
@@ -25,8 +42,10 @@ internal data class Announcement(
     val month: LocalDate,
     val season: Int,
     val date: LocalDate?,
+    val store: CalendarStore = CalendarStore.HOME,
+    val restricted: Boolean = false,
 ) {
-    val url: String get() = "https://www.dlsite.com/home/announce/=/product_id/$number.html"
+    val url: String get() = "https://www.dlsite.com/${store.path}/announce/=/product_id/$number.html"
     val label: String
         get() {
             val day = date?.let { "${it.day}日" } ?: seasons.getValue(season)
@@ -56,10 +75,10 @@ internal class CalendarCatalog(
         var skipped = 0
     }
 
-    private val cache = linkedMapOf<Pair<LocalDate, Int>, Window>()
+    private val cache = linkedMapOf<Triple<LocalDate, Int, CalendarStore>, Window>()
 
-    private fun window(month: LocalDate, season: Int, refresh: Boolean): Window {
-        val key = month to season
+    private fun window(month: LocalDate, season: Int, store: CalendarStore, refresh: Boolean): Window {
+        val key = Triple(month, season, store)
         val last = cache.remove(key)
         val started = now()
         val entry = if (last != null && !refresh && started - last.started < cacheLifetime) {
@@ -77,11 +96,12 @@ internal class CalendarCatalog(
         month: LocalDate,
         today: LocalDate,
         refresh: Boolean,
+        store: CalendarStore = CalendarStore.HOME,
         publish: (CalendarResults) -> Unit,
     ) {
         val firstSeason = if (month > today) 1 else seasons.keys.last { it <= today.day }
         val windows = seasons.keys.filter { it >= firstSeason }
-            .associateWith { window(month, it, refresh) }
+            .associateWith { window(month, it, store, refresh) }
         val errors = mutableListOf<String>()
         fun publishSnapshot(loading: Boolean) {
             // New pages take precedence over stale entries, even after a date change.
@@ -95,7 +115,7 @@ internal class CalendarCatalog(
             while (true) {
                 val page = entry.next ?: break
                 val result = try {
-                    read(DlsitePage(month, season, page))
+                    read(DlsitePage(month, season, page, store))
                 } catch (failure: CatalogException) {
                     currentCoroutineContext().ensureActive()
                     errors += "${seasons.getValue(season)}第 $page 页 · ${failure.message}"

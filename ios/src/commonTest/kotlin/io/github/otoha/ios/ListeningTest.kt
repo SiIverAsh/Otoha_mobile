@@ -6,8 +6,16 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Instant
+import kotlin.time.TestTimeSource
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 private class FakeAudioOutput : AudioOutput {
     data class Start(val url: String, val positionMs: Long, val speed: Float)
@@ -19,7 +27,10 @@ private class FakeAudioOutput : AudioOutput {
     var stopped = false
     var onPlay: (() -> Unit)? = null
 
-    override fun play(url: String, title: String, artist: String, positionMs: Long, speed: Float) {
+    override fun play(
+        url: String, title: String, artist: String, positionMs: Long,
+        startMs: Long, durationMs: Long, speed: Float,
+    ) {
         starts.add(Start(url, positionMs, speed))
         paused = false
         stopped = false
@@ -41,6 +52,149 @@ class ListeningTest {
     private val audio = FakeAudioOutput()
     private val saves = mutableListOf<String>()
     private val session = Listening(audio, Library()) { saves.add(it) }
+
+    @Test
+    fun sourcesStaySeparateAndHidingRestrictedContentStopsItsQueue() {
+        val other = work.copy(source = Source.ASMR18, restricted = true)
+        session.preferences { it.copy(showRestricted = true) }
+        session.favorite(work)
+        session.favorite(other)
+        assertTrue(session.savePlaylist(null, "list", work))
+        session.toggleInPlaylist("list", other)
+        assertFalse(session.savePlaylist(null, " list "))
+        assertEquals(2, session.library.playlists.single().works.size)
+        session.select(queue.copy(work = other))
+        session.progress(500, 30000, active = true)
+        session.preferences { it.copy(showRestricted = false) }
+        assertTrue(audio.stopped)
+        assertNull(session.queue)
+        assertEquals(listOf(work), session.library.favorites.filter(session.library::visible))
+        session.select(queue)
+        session.progress(1200, 30000, active = true)
+        assertEquals(listOf(work.key, other.key), session.library.recent.map { it.work.key })
+    }
+
+    @Test
+    fun sleepAtEndOverridesRepeatAndDoesNotAdvanceTheQueue() {
+        session.preferences { it.copy(repeatMode = RepeatMode.ALL) }
+        session.select(queue)
+        session.setTimer(Sleep.TRACK)
+        session.ended()
+        assertEquals(Sleep.OFF, session.sleep)
+        assertFalse(session.playing)
+        assertEquals(1, audio.starts.size)
+        session.select(queue.copy(index = 1))
+        session.ended()
+        assertEquals(0, session.queue?.index)
+    }
+
+    @Test
+    fun rankingDeduplicatesCreditsAndKeepsHiddenWorksOutOfTheList() {
+        val day = LocalDate(2026, 12, 21)
+        val credits = work.copy(voices = listOf("Alice", "Alice", "Bob")).listeningWork()
+        val activity = ListeningActivity(
+            works = mapOf("A" to credits, "B" to credits.copy(restricted = true)),
+            byDay = mapOf("2026-12-20" to mapOf("A" to 500L), "2026-12-21" to mapOf("A" to 100L, "B" to 300L)),
+        )
+        val library = Library(activity = activity)
+        assertEquals(listOf("Alice" to 100L, "Bob" to 100L), library.weeklyRanking(day, actors = true))
+        val all = library.copy(showRestricted = true)
+        assertEquals(listOf("Circle" to 400L), all.weeklyRanking(day, actors = false))
+    }
+
+    private fun timedSession(source: TestTimeSource): Listening {
+        val origin = source.markNow()
+        val start = Instant.parse("2026-12-23T15:59:59Z")
+        val timer = ListeningTimer(source, { start + origin.elapsedNow() }, { TimeZone.of("Asia/Shanghai") })
+        return Listening(audio, Library(), timer) { saves.add(it) }
+    }
+
+    @Test
+    fun activitySplitsLocalMidnightAndExcludesBufferingSeeksAndPauses() {
+        val source = TestTimeSource()
+        val timed = timedSession(source)
+        timed.select(queue)
+        timed.progress(0L, first.durationMs, active = true)
+        source += 2_500.milliseconds
+        timed.progress(22_000L, first.durationMs, active = true, audible = false)
+        source += 10_000.milliseconds
+        timed.progress(22_000L, first.durationMs, active = true)
+        source += 500.milliseconds
+        timed.progress(23_000L, first.durationMs, active = false)
+        source += 5_000.milliseconds
+        timed.checkpoint()
+        val saved = Json.decodeFromString<Library>(saves.last())
+        assertEquals(mapOf(work.key to 1_000L), saved.activity.byDay["2026-12-23"])
+        assertEquals(mapOf(work.key to 2_000L), saved.activity.byDay["2026-12-24"])
+        val json = Json.parseToJsonElement(saved.exportPersonalData()).jsonObject
+        assertEquals(3_000L, json.getValue("listeningTimeMs").jsonPrimitive.long)
+        val daily = json.getValue("dailyListeningMs").jsonObject
+        assertEquals(2_000L, daily.getValue("2026-12-24").jsonPrimitive.long)
+        val byWork = json.getValue("dailyWorkListeningMs").jsonObject
+        assertEquals(1_000L, byWork.getValue("2026-12-23").jsonObject.getValue(work.key).jsonPrimitive.long)
+    }
+
+    @Test
+    fun exportingDuringPlaybackAndSwitchingWorksDoesNotDoubleCountOrExposePrivateActivity() {
+        val source = TestTimeSource()
+        val timed = timedSession(source)
+        timed.favorite(work)
+        timed.select(queue)
+        timed.progress(0L, first.durationMs, active = true)
+        source += 400.milliseconds
+        timed.checkpoint()
+        source += 100.milliseconds
+        val other = work.copy(id = "8")
+        timed.select(queue.copy(work = other))
+        timed.progress(0L, first.durationMs, active = true)
+        source += 300.milliseconds
+        timed.privacy(enabled = true)
+        timed.privacy(enabled = false)
+        source += 2_000.milliseconds
+        timed.progress(12_000L, first.durationMs, active = true)
+        timed.checkpoint()
+        assertEquals(mapOf(work.key to 500L, other.key to 300L), timed.library.activity.byDay.values.single())
+
+        timed.select(queue)
+        timed.progress(0L, first.durationMs, active = true)
+        timed.clearHistory()
+        source += 3_000.milliseconds
+        timed.stop()
+        val cleared = Json.decodeFromString<Library>(saves.last())
+        assertEquals(listOf(work), cleared.favorites)
+        assertTrue(cleared.recent.isEmpty())
+        assertEquals(ListeningActivity(), cleared.activity)
+    }
+
+    @Test
+    fun exportsOldBookmarksAndPreviewsWithoutPrivateSettingsOrLinks() {
+        val old = Json.decodeFromString<Library>("""{"privateMode":true,"speed":1.5}""")
+        val starred = work.copy(coverUrl = "https://private.test/?token=secret")
+        val announcement = Announcement(
+            "RJ123456", "Preview", "Circle", emptyList(), "secret", starred.coverUrl,
+            LocalDate(2027, 1, 1), 11, null,
+        )
+        val library = old.copy(
+            favorites = listOf(starred),
+            recent = listOf(Bookmark(starred, first.id, 123L)),
+            previews = listOf(SavedPreview(announcement)),
+        )
+        val raw = library.exportPersonalData(nowMs = 42L)
+        assertFalse("secret" in raw || "privateMode" in raw || "speed" in raw)
+        val report = Json.parseToJsonElement(raw).jsonObject
+        assertEquals("otoha-personal-data", report.text("format"))
+        assertEquals(42L, report.getValue("exportedAtMs").jsonPrimitive.long)
+        assertEquals("ASMR_ONE:7", report.getValue("favorites").jsonArray.single().jsonPrimitive.content)
+        assertEquals(work.key, report.getValue("recent").jsonArray.single().jsonPrimitive.content)
+        assertEquals("Rain", report.getValue("works").jsonObject.getValue(work.key).jsonObject.text("title"))
+        val progress = report.getValue("workProgress").jsonObject.getValue(work.key).jsonObject
+        assertEquals(123L, progress.getValue("positionMs").jsonPrimitive.long)
+        assertEquals(0L, report.getValue("listeningTimeMs").jsonPrimitive.long)
+        assertTrue(report.getValue("dailyWorkListeningMs").jsonObject.isEmpty())
+        val preview = report.getValue("calendarBookmarks").jsonArray.single().jsonObject
+        assertEquals("RJ123456", preview.text("workNumber"))
+        assertEquals("2027-01", preview.text("month"))
+    }
 
     @Test
     fun queueKeepsFolderOrderAndOnlyAdvancesWithinTheSelectedEdition() {

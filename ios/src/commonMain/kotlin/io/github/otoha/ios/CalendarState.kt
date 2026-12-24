@@ -50,6 +50,8 @@ internal class CalendarState(
         private set
     var selected by mutableStateOf<LocalDate?>(null)
         private set
+    var store by mutableStateOf(CalendarStore.HOME)
+    var onlyFollowing by mutableStateOf(false)
     var section by mutableStateOf(CalendarSection.SCHEDULE)
     var refreshNotices by mutableIntStateOf(0)
     var checking by mutableStateOf(false)
@@ -77,10 +79,11 @@ internal class CalendarState(
         if (selected?.let { it < day } == true) selected = null
     }
 
-    suspend fun checkSaved(session: Listening) {
+    suspend fun checkSaved(session: Listening, source: Catalog) {
         checking = true
         try {
-            failures = checkReleases(session.library.previews, today, fetch, session::released)
+            failures = checkReleases(session.library.previews.filter { session.library.visible(it.work) }, today, fetch, session::released)
+            failures += checkFollows(session, source)
         } finally {
             checking = false
         }
@@ -89,7 +92,7 @@ internal class CalendarState(
 
 /** Only poll in the foreground. Japanese midnight also advances the grid. */
 @Composable
-internal fun MonitorReleases(state: CalendarState, session: Listening) {
+internal fun MonitorReleases(state: CalendarState, session: Listening, source: Catalog) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, state) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -101,12 +104,20 @@ internal fun MonitorReleases(state: CalendarState, session: Listening) {
             }
         }
     }
-    val saved = session.library.previews.map { it.work }
-    LaunchedEffect(lifecycle, state.today, saved, state.refreshNotices) {
+    val library = session.library
+    val saved = library.previews.map { it.work }.filter(library::visible)
+    LaunchedEffect(library.showRestricted) {
+        if (!library.showRestricted) state.store = CalendarStore.HOME
+    }
+    LaunchedEffect(
+        lifecycle, state.today, saved, state.refreshNotices, library.follows,
+        library.showRestricted, library.mirror, session.online, session.revision,
+    ) {
+        if (!session.online) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
-                state.checkSaved(session)
-                if (saved.isEmpty()) break
+                state.checkSaved(session, source)
+                if (saved.isEmpty() && library.follows.isEmpty()) break
                 delay(checkInterval)
             }
         }

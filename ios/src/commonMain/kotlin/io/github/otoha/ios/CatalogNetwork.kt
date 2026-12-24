@@ -24,7 +24,9 @@ import kotlinx.io.readByteArray
 
 private const val REQUEST_TIMEOUT_MS = 20_000L
 private const val MAX_TEXT_BYTES = 4 * 1024 * 1024
-private const val ORIGIN = "https://asmr.one"
+private const val DLSITE = "https://www.dlsite.com/"
+private val restrictedStores = setOf("maniax", "girls", "bl", "pro", "aix")
+private val catalogEndpoint = Regex("""/api/(?:workInfo|tracks|tags|circles|vas|search|works)(?:/|\?|$)""")
 private const val USER_AGENT = "Mozilla/5.0 (compatible; OtohaMobile/0.1)"
 
 /** Fetches catalog metadata and subtitles. AVPlayer owns media I/O. */
@@ -37,19 +39,28 @@ internal class CatalogNetwork(engine: HttpClientEngine? = null) {
 
     suspend fun fetch(url: String): String {
         if (!url.startsWith("https://", ignoreCase = true)) throw CatalogException("音源地址必须使用 HTTPS")
+        val dlsite = url.startsWith(DLSITE)
+        val store = if (dlsite) url.removePrefix(DLSITE).substringBefore('/') else ""
+        val path = url.substringAfter("://").substringAfter('/', "").substringBefore('?')
+        val origin = when {
+            url.startsWith("https://asmr18.fans/") || approvedStream.matches(url) -> "https://asmr18.fans"
+            catalogEndpoint.containsMatchIn("/$path") -> "https://asmr.one"
+            else -> null
+        }
         return try {
             client.prepareGet(url) {
                 header(HttpHeaders.UserAgent, USER_AGENT)
-                if (url.startsWith("https://www.dlsite.com/home/")) {
+                if (dlsite) {
+                    val cookie = if (store in restrictedStores) "locale=ja-jp; adultchecked=1" else "locale=ja-jp"
                     header(HttpHeaders.AcceptLanguage, "ja-JP")
-                    header(HttpHeaders.Cookie, "locale=ja-jp")
-                } else {
-                    header(HttpHeaders.Referrer, "$ORIGIN/")
-                    header(HttpHeaders.Origin, ORIGIN)
+                    header(HttpHeaders.Cookie, cookie)
+                } else if (origin != null) {
+                    header(HttpHeaders.Referrer, "$origin/")
+                    header(HttpHeaders.Origin, origin)
                 }
             }.execute { response ->
                 val missing = response.status == HttpStatusCode.NotFound || response.status == HttpStatusCode.Gone
-                if (missing && url.startsWith("https://www.dlsite.com/home/api/=/product.json?")) {
+                if (missing && dlsite && path == "$store/api/=/product.json") {
                     "[]"
                 } else {
                     response.readCatalogText()
@@ -80,10 +91,10 @@ private fun HttpClientConfig<*>.configureCatalog() {
 
 private suspend fun HttpResponse.readCatalogText(): String {
     if (headers["CF-Mitigated"].equals("challenge", ignoreCase = true)) {
-        throw CatalogException("音源要求访问验证，请稍后重试")
+        throw CatalogException("音源要求访问验证，请稍后重试", status = status.value, challenge = true)
     }
-    if (status == HttpStatusCode.TooManyRequests) throw CatalogException("请求过于频繁，请稍后重试")
-    if (!status.isSuccess()) throw CatalogException("音源返回 HTTP ${status.value}，请稍后重试")
+    if (status == HttpStatusCode.TooManyRequests) throw CatalogException("请求过于频繁，请稍后重试", status = status.value)
+    if (!status.isSuccess()) throw CatalogException("音源返回 HTTP ${status.value}，请稍后重试", status = status.value)
     if ((contentLength() ?: 0L) > MAX_TEXT_BYTES) throw CatalogException("音源响应过大")
     // Streaming also caps chunked responses with no Content-Length.
     val bytes = bodyAsChannel().readRemaining(MAX_TEXT_BYTES + 1L).readByteArray()

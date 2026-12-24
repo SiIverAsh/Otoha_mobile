@@ -6,7 +6,6 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.number
 
 private const val MAX_PAGES = 100
-private const val HOME = "https://www.dlsite.com/home/announce"
 private val expectedDate = Regex("""([0-9]{4})年([0-9]{1,2})月([0-9]{1,2}日|[上中下]旬)\s*発売予定""")
 private val workNumber = Regex("""RJ(?:[0-9]{6}|[0-9]{8})""")
 
@@ -16,8 +15,11 @@ internal data class PreviewPage(
     val skippedCount: Int = 0,
 )
 
-/** One page in a ten-day DLsite period, scoped to the all-ages store. */
-internal class DlsitePage(val month: LocalDate, val season: Int, val page: Int) {
+/** One page in a ten-day DLsite period, scoped to the chosen storefront. */
+internal class DlsitePage(
+    val month: LocalDate, val season: Int, val page: Int, val store: CalendarStore = CalendarStore.HOME,
+) {
+    private val base = "https://www.dlsite.com/${store.path}/announce"
     init {
         require(month.day == 1 && month.year in 1..9999 && season in seasons) { "无效的 DLsite 预告月份或旬" }
         require(page in 1..MAX_PAGES) { "无效的 DLsite 预告页码" }
@@ -27,7 +29,7 @@ internal class DlsitePage(val month: LocalDate, val season: Int, val page: Int) 
     private val heading = "${month.year}年${month.month.number.toString().padStart(2, '0')}月$period"
 
     val url: String = buildString {
-        append("$HOME/list/=/year/${month.year}/mon/${month.month.number}/season/")
+        append("$base/list/=/year/${month.year}/mon/${month.month.number}/season/")
         append(season.toString().padStart(2, '0'))
         if (page > 1) append("/page/$page")
     }
@@ -73,13 +75,15 @@ internal class DlsitePage(val month: LocalDate, val season: Int, val page: Int) 
 
     private fun parseCard(card: Element): Announcement? {
         val category = card.selectFirst(".work_category") ?: throw CatalogException("DLsite 预告缺少作品类型")
-        if (!category.hasClass("type_SOU") || card.selectFirst(".icon_R15, .icon_ADL, .icon_R18") != null) return null
+        if (!category.hasClass("type_SOU")) return null
+        val restricted = card.selectFirst(".icon_R15, .icon_ADL, .icon_R18") != null
+        if (store == CalendarStore.HOME && restricted) return null
         val expected = card.selectFirst(".expected_date")?.text() ?: throw CatalogException("DLsite 预告缺少预计发售日")
         if (expected == "販売中" || expected.endsWith("未定")) return null
         val link = card.selectFirst(".work_name > a[href]") ?: throw CatalogException("DLsite 预告缺少作品链接")
         val address = link.absUrl("href")
         val number = address.substringAfterLast('/').removeSuffix(".html")
-        if (!workNumber.matches(number) || address != "$HOME/=/product_id/$number.html") {
+        if (!workNumber.matches(number) || address != "$base/=/product_id/$number.html") {
             throw CatalogException("DLsite 预告链接与分区不符")
         }
         val title = link.text().ifBlank { throw CatalogException("DLsite 预告缺少标题") }
@@ -93,6 +97,8 @@ internal class DlsitePage(val month: LocalDate, val season: Int, val page: Int) 
             month = month,
             season = season,
             date = parseDate(expected),
+            store = store,
+            restricted = restricted || store != CalendarStore.HOME,
         )
     }
 
