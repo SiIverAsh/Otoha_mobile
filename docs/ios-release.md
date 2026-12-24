@@ -16,7 +16,9 @@ open ios/Otoha.xcodeproj
 
 选择 **Otoha** 方案和 iPhone 模拟器，按 **Run**。
 Xcode 在编译 Swift 前执行 `embedAndSignAppleFrameworkForXcode`，自动构建并链接静态框架 `OtohaKit`。
-可以在 **Edit Scheme → Run → Arguments** 添加 `--offline-preview`，使用 Debug 构建检查离线首页。
+可以在 **Edit Scheme → Run → Arguments** 添加 `--offline-preview`，用 Debug 构建检查两个音源的目录、标签多选、收藏和日历空状态。
+预览使用内置样例，不提供音频，不会写入本机资料库。
+测试真实搜索、推荐、日历数据或播放前请移除该参数。
 在真机上运行时，在 **Signing & Capabilities** 选择自己的开发团队，按需更换为该团队可用的 Bundle ID。
 
 ## 获取测试构建

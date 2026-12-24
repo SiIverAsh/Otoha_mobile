@@ -13,12 +13,19 @@ import platform.UIKit.UIViewController
 
 private const val LIBRARY_KEY = "otoha.library.v1"
 
+/** Debug launch metadata. Missing fixtures must never fall through to a live host. */
+interface CatalogPreview {
+    fun response(url: String): String?
+}
+
 /** iPhone entry point. Swift forwards the AVPlayer events on the main thread. */
-class OtohaApp(audio: AudioOutput, preview: String?) {
+class OtohaApp(audio: AudioOutput, preview: CatalogPreview?) {
     private val preferences = NSUserDefaults.standardUserDefaults
     private val network = if (preview == null) CatalogNetwork() else null
-    private val calendar = network?.let { CalendarState(it::fetch, Dispatchers.Default) }
-    private val catalog = Catalog { url -> preview ?: checkNotNull(network).fetch(url) }
+    private val catalog = Catalog { url ->
+        network?.fetch(url) ?: preview?.response(url) ?: throw CatalogException("离线预览不提供这项在线内容。")
+    }
+    private val calendar = CalendarState(catalog::requestText, Dispatchers.Default)
     private var unreadable by mutableStateOf<String?>(null)
     private val listening = Listening(audio, load()) { json ->
         if (network != null && unreadable == null) preferences.setObject(json, forKey = LIBRARY_KEY)

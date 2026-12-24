@@ -36,23 +36,74 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         client.close()
     }
 
-    // The smoke test renders through the same parser without contacting a host.
-    private var previewCatalog: String? {
+    private var previewCatalog: CatalogPreview? {
         #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--offline-preview") {
-                return """
-                    {"works":[
-                      {"id":1,"age_category_string":"general","title":"落雨时分，海边的末班车","name":"水色放送室"},
-                      {"id":2,"age_category_string":"general","title":"夏日庭院的风铃","name":"青葉音声"},
-                      {"id":3,"age_category_string":"general","title":"夜读书店","name":"小灯社"},
-                      {"id":4,"age_category_string":"general","title":"月光下的灯塔","name":"白波スタジオ"}
-                    ]}
-                    """
+                return OfflineCatalog()
             }
         #endif
         return nil
     }
 }
+
+#if DEBUG
+    /// Exercise the real directory and facet parsers without media or network access.
+    private final class OfflineCatalog: CatalogPreview {
+        private let tags = #"[{"id":1,"name":"环境音"},{"id":2,"name":"自然"}]"#
+        private let cast = #"[{"id":"a","name":"青空"}]"#
+        private let circles = ["水色放送室", "青葉音声", "小灯社", "白波スタジオ"]
+        private let titles = ["落雨时分，海边的末班车", "夏日庭院的风铃", "夜读书店", "月光下的灯塔"]
+
+        private func circle(_ index: Int) -> String {
+            #"{"id":\#(index + 1),"name":"\#(circles[index])"}"#
+        }
+
+        private func work(_ index: Int) -> String {
+            """
+            {"id":\(index + 1),"age_category_string":"general","title":"\(titles[index])",
+             "circle":\(circle(index)),"vas":\(cast),"tags":\(tags)}
+            """
+        }
+
+        func response(url: String) -> String? {
+            guard let address = URL(string: url) else { return nil }
+            let path = address.path
+            if address.host == "asmr18.fans" {
+                if path.contains("/rj") { return nil }
+                return """
+                    <body class="archive tag search-results"><div id="main">
+                    <a href="/genre/rain/">环境音</a><a href="/genre/nature/">自然</a>
+                    <a href="/cv/sky/">青空</a><a href="/circle/water/">水色放送室</a>
+                    <a href="/series/coast/">海岸</a>
+                    <div class="post-list"><a href="/allages/rj000001/">海岸的雨声</a></div>
+                    </div></body>
+                    """
+            }
+            if address.host == "www.dlsite.com" {
+                if path.contains("/announce/list/") {
+                    return #"<div id="main_inner"><p class="title_message_only">販売予定作品はありません</p></div>"#
+                }
+                return path.hasSuffix("/product.json") ? "[]" : nil
+            }
+            guard path.hasPrefix("/api/") else { return nil }
+            switch path {
+            case "/api/tags": return tags
+            case "/api/vas": return cast
+            case "/api/circles": return "[" + circles.indices.map(circle).joined(separator: ",") + "]"
+            default: break
+            }
+            if path.contains("/tracks/") { return "[]" }
+            if path.contains("/workInfo/") {
+                guard let id = Int(address.lastPathComponent), id > 0, id <= titles.count else { return nil }
+                return work(id - 1)
+            }
+            let works = titles.indices.filter { index in
+                !path.contains("$circle:") || path.contains("$circle:\(circles[index])$")
+            }
+            return #"{"works":[\#(works.map(work).joined(separator: ","))]}"#
+        }
+    }
+#endif
 
 @MainActor
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {

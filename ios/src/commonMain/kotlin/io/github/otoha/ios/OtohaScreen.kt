@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun OtohaScreen(
-    catalog: Catalog, session: Listening, readError: Boolean, calendar: CalendarState?, files: AppFiles,
+    catalog: Catalog, session: Listening, readError: Boolean, calendar: CalendarState, files: AppFiles,
 ) {
     var tab by remember { mutableStateOf(0) }
     val library = session.library
@@ -54,7 +54,7 @@ internal fun OtohaScreen(
     }
     val captions = rememberCaptions(session, catalog)
     var player by remember { mutableStateOf(false) }
-    if (calendar != null) MonitorReleases(calendar, session, catalog)
+    MonitorReleases(calendar, session, catalog)
     val unread = library.previews.count { it.unread && library.visible(it.work) } +
         library.followNotices.count { it.unread && library.visible(it.work) }
     val open: (Work) -> Unit = { path = path + it }
@@ -90,11 +90,7 @@ internal fun OtohaScreen(
                         tab == 1 -> FavoritesScreen(session, catalog, open, onFollow)
                         tab == 2 -> RecentScreen(session, catalog, open, expand)
                         tab == 3 -> SettingsScreen(session, files, readError, catalog)
-                        tab == CALENDAR_TAB -> if (calendar != null) {
-                            ReleaseCalendarScreen(calendar, session, unread, catalog, open)
-                        } else {
-                            Message("离线预览不连接 DLsite，请正常启动应用查看发售日历。")
-                        }
+                        tab == CALENDAR_TAB -> ReleaseCalendarScreen(calendar, session, unread, catalog, open)
                     }
                     if (work != null) key(work.key) {
                         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
