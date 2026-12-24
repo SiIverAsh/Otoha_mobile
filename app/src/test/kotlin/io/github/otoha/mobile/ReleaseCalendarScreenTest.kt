@@ -1,9 +1,11 @@
 package io.github.otoha.mobile
 
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -11,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.core.view.drawToBitmap
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.DlsiteAnnouncement
 import io.github.otoha.core.DlsiteCalendarPage
@@ -27,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
@@ -34,6 +38,47 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class ReleaseCalendarScreenTest {
     private var root: RootForTest? = null
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun dateHighlightSlidesAcrossWeeksAndCanReverseWithoutMovingTheGrid() {
+        val month = YearMonth.from(LocalDate.now(releaseTimeZone)).plusMonths(1)
+        val catalog = CalendarCatalog(
+            read = { _, _ -> DlsiteCalendarPage(emptyList(), hasNext = false) },
+            introduction = { error("Unexpected introduction") },
+            onLoaded = {},
+        )
+        withCalendar(catalog) {
+            click("下个月")
+            val first = "${month.monthValue}月8日，0部预告"
+            val last = "${month.monthValue}月22日，0部预告"
+            click(first)
+            val start = checkNotNull(node(first)).boundsInRoot
+            val end = checkNotNull(node(last)).boundsInRoot
+            assertDayCentered("8", first)
+            val color = otohaColors(dark = true).primary.toArgb()
+            fun highlightTop(): Int {
+                val bitmap = checkNotNull(root as? View).drawToBitmap()
+                val x = start.center.x.toInt()
+                return (start.top.toInt() until end.bottom.toInt()).first { bitmap.getPixel(x, it) == color }
+            }
+            val initial = highlightTop()
+            click(last, frames = 6)
+            val middle = highlightTop()
+            assertTrue("Expected an intermediate highlight at $middle", middle > initial && middle < end.top)
+            assertNotNull(node("${month.monthValue}月22日 · 0 部"))
+            click(first, frames = 36)
+            assertEquals(initial, highlightTop())
+            assertEquals(start, checkNotNull(node(first)).boundsInRoot)
+            click(last, frames = 36)
+            assertDayCentered("22", last)
+            assertEquals(end.top, highlightTop().toFloat(), 1f)
+            click(last, frames = 5)
+            assertTrue(highlightTop().toFloat() in (end.top + 1f)..end.center.y)
+            advance(16)
+            assertNotNull(node("即将发售 · 0 部"))
+        }
+    }
 
     @Test
     fun monthAndDayFiltersSurviveOpeningRemindersAndTodayReturnsToTheCurrentDay() {
@@ -55,7 +100,9 @@ class ReleaseCalendarScreenTest {
             click("下个月")
             assertNotNull(node("即将发售 · 2 部"))
             val count = reads.size
-            click("${next.monthValue}月3日，1部预告")
+            val third = "${next.monthValue}月3日，1部预告"
+            click(third)
+            assertDayCentered("3", third)
             assertNotNull(node("预告 3"))
             assertNull(node("预告 2"))
             click("只看关注")
@@ -125,6 +172,15 @@ class ReleaseCalendarScreenTest {
         }
     }
 
+    private fun assertDayCentered(day: String, label: String) {
+        val cell = checkNotNull(node(label)).boundsInRoot
+        val number = checkNotNull(root).semanticsOwner
+            .getAllSemanticsNodes(mergingEnabled = false, skipDeactivatedNodes = true)
+            .single { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == day }
+        assertEquals(cell.center.x, number.boundsInRoot.center.x, 1f)
+        assertEquals(cell.center.y, number.boundsInRoot.center.y, 1f)
+    }
+
     private fun node(label: String): SemanticsNode? = checkNotNull(root).semanticsOwner
         .getAllSemanticsNodes(mergingEnabled = true, skipDeactivatedNodes = true)
         .singleOrNull {
@@ -132,10 +188,10 @@ class ReleaseCalendarScreenTest {
                 it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
         }
 
-    private fun ComposeTestFrames.click(label: String) {
+    private fun ComposeTestFrames.click(label: String, frames: Int = 24) {
         val target = checkNotNull(node(label)) { "Missing $label" }
         assertTrue(checkNotNull(target.config[SemanticsActions.OnClick].action)())
-        advance(24)
+        advance(frames)
     }
 
     private fun withCalendar(catalog: CalendarCatalog, checks: ComposeTestFrames.() -> Unit) {
@@ -144,7 +200,7 @@ class ReleaseCalendarScreenTest {
             ComposeTestFrames(controller.get()) {
                 val view = LocalView.current
                 SideEffect { root = view as? RootForTest }
-                MaterialTheme {
+                MaterialTheme(colorScheme = otohaColors(dark = true)) {
                     ReleaseCalendarScreen(
                         catalog = catalog,
                         personal = PersonalData(),
