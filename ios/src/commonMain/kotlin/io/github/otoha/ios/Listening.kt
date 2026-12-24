@@ -28,6 +28,7 @@ internal data class Library(
     val recent: List<Bookmark> = emptyList(),
     val privateMode: Boolean = false,
     val speed: Float = 1f,
+    val previews: List<SavedPreview> = emptyList(),
 )
 
 internal data class Queue(val work: Work, val tracks: List<Track>, val index: Int) {
@@ -73,6 +74,38 @@ internal class Listening(
         val others = library.favorites.filterNot { it.id == work.id }
         val next = if (others.size == library.favorites.size) listOf(work) + others else others
         update(library.copy(favorites = next))
+    }
+
+    fun togglePreview(work: Announcement) {
+        val current = library.previews
+        val others = current.filterNot { it.work.number == work.number }
+        val next = if (current.size == others.size) listOf(SavedPreview(work)) + others else others
+        update(library.copy(previews = next))
+    }
+
+    fun refreshPreviews(works: List<Announcement>) {
+        if (library.previews.isEmpty()) return
+        val latest = works.associateBy(Announcement::number)
+        val next = library.previews.map { saved ->
+            val work = latest[saved.work.number]
+            if (work != null && !saved.released && work != saved.work) saved.copy(work = work) else saved
+        }
+        if (next != library.previews) update(library.copy(previews = next))
+    }
+
+    fun released(target: SavedPreview) {
+        // A late lookup cannot mark a removed or rescheduled preview.
+        val next = library.previews.map {
+            if (it === target) it.copy(released = true, unread = true) else it
+        }
+        if (next != library.previews) update(library.copy(previews = next))
+    }
+
+    fun markRead(number: String) {
+        val next = library.previews.map {
+            if (it.work.number == number && it.unread) it.copy(unread = false) else it
+        }
+        if (next != library.previews) update(library.copy(previews = next))
     }
 
     fun privacy(enabled: Boolean) {

@@ -20,6 +20,21 @@ private const val TEXT_LIMIT = 4 * 1024 * 1024
 
 class CatalogNetworkTest {
     @Test
+    fun dlsiteUsesJapaneseAndOnlyMissingProductsAreTreatedAsNotOnSale() = runTest {
+        val engine = MockEngine { request ->
+            assertEquals("ja-JP", request.headers[HttpHeaders.AcceptLanguage])
+            assertEquals("locale=ja-jp", request.headers[HttpHeaders.Cookie])
+            assertEquals(null, request.headers[HttpHeaders.Origin])
+            assertEquals(null, request.headers[HttpHeaders.Referrer])
+            respond("", status = HttpStatusCode.NotFound)
+        }
+        val home = "https://www.dlsite.com/home/"
+        assertEquals("[]", engine.fetchOnce(home + "api/=/product.json?workno=RJ123456"))
+        val missing = MockEngine { respond("", status = HttpStatusCode.NotFound) }
+        assertFailsWith<CatalogException> { missing.fetchOnce(home + "announce/list/") }
+    }
+
+    @Test
     fun sendsSourceHeadersAndReadsUtf8() = runTest {
         val engine = MockEngine { request ->
             assertEquals("https://asmr.one/", request.headers["Referer"])

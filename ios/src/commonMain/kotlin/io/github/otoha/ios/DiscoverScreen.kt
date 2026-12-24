@@ -206,14 +206,17 @@ private val palettes = listOf(
 )
 
 @Composable
-internal fun Cover(work: Work, modifier: Modifier) {
-    val palette = palettes[work.id.hashCode().mod(palettes.size)]
+internal fun Cover(work: Work, modifier: Modifier) = Cover(work.id, work.coverUrl, modifier)
+
+@Composable
+internal fun Cover(id: String, coverUrl: String?, modifier: Modifier) {
+    val palette = palettes[id.hashCode().mod(palettes.size)]
     Box(modifier.clip(RoundedCornerShape(14.dp)).background(Brush.verticalGradient(palette))) {
         // Keep missing covers distinct even when names are translated.
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val flipped = work.id.hashCode() % 2 == 0
+            val flipped = id.hashCode() % 2 == 0
             drawCircle(Color(0xFFFFF1CC), h * 0.14f, Offset(w * if (flipped) 0.34f else 0.68f, h * 0.38f))
             repeat(4) { layer ->
                 val level = h * (0.48f + layer * 0.11f)
@@ -228,9 +231,9 @@ internal fun Cover(work: Work, modifier: Modifier) {
                 drawPath(hills, palette.first().copy(alpha = 0.32f + layer * 0.16f))
             }
         }
-        if (work.coverUrl != null) {
+        if (coverUrl != null) {
             AsyncImage(
-                model = work.coverUrl,
+                model = coverUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

@@ -27,7 +27,7 @@ private const val MAX_TEXT_BYTES = 4 * 1024 * 1024
 private const val ORIGIN = "https://asmr.one"
 private const val USER_AGENT = "Mozilla/5.0 (compatible; OtohaMobile/0.1)"
 
-/** Fetches ASMR.one metadata and subtitles. AVPlayer owns media I/O. */
+/** Fetches catalog metadata and subtitles. AVPlayer owns media I/O. */
 internal class CatalogNetwork(engine: HttpClientEngine? = null) {
     private val client = if (engine == null) {
         HttpClient { configureCatalog() }
@@ -40,9 +40,21 @@ internal class CatalogNetwork(engine: HttpClientEngine? = null) {
         return try {
             client.prepareGet(url) {
                 header(HttpHeaders.UserAgent, USER_AGENT)
-                header(HttpHeaders.Referrer, "$ORIGIN/")
-                header(HttpHeaders.Origin, ORIGIN)
-            }.execute { response -> response.readCatalogText() }
+                if (url.startsWith("https://www.dlsite.com/home/")) {
+                    header(HttpHeaders.AcceptLanguage, "ja-JP")
+                    header(HttpHeaders.Cookie, "locale=ja-jp")
+                } else {
+                    header(HttpHeaders.Referrer, "$ORIGIN/")
+                    header(HttpHeaders.Origin, ORIGIN)
+                }
+            }.execute { response ->
+                val missing = response.status == HttpStatusCode.NotFound || response.status == HttpStatusCode.Gone
+                if (missing && url.startsWith("https://www.dlsite.com/home/api/=/product.json?")) {
+                    "[]"
+                } else {
+                    response.readCatalogText()
+                }
+            }
         } catch (error: URLParserException) {
             throw CatalogException("音源地址无效，请重新打开作品", error)
         } catch (error: SendCountExceedException) {

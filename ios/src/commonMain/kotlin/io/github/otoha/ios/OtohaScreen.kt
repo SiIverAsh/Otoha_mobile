@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,8 +58,9 @@ import androidx.compose.ui.unit.sp
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     DISCOVER("发现", Icons.Default.Home),
+    CALENDAR("日历", Icons.Default.DateRange),
     SAVED("收藏", Icons.Default.Favorite),
-    RECENT("最近", Icons.Default.DateRange),
+    RECENT("最近", Icons.AutoMirrored.Filled.List),
     SETTINGS("设置", Icons.Default.Settings),
 }
 
@@ -80,11 +84,13 @@ private val dark = darkColorScheme(
 )
 
 @Composable
-internal fun OtohaScreen(catalog: Catalog, session: Listening, readError: Boolean) {
+internal fun OtohaScreen(catalog: Catalog, session: Listening, readError: Boolean, calendar: CalendarState?) {
     var tab by remember { mutableStateOf(Tab.DISCOVER) }
     var work by remember { mutableStateOf<Work?>(null) }
     var player by remember { mutableStateOf(false) }
     val discovery = remember { Discovery() }
+    if (calendar != null) MonitorReleases(calendar, session)
+    val unread = session.library.previews.count { it.unread }
     val open: (Work) -> Unit = { work = it }
     val expand = { player = true }
     MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dark else light) {
@@ -102,12 +108,17 @@ internal fun OtohaScreen(catalog: Catalog, session: Listening, readError: Boolea
                     when {
                         selectedWork != null -> WorkScreen(selectedWork, catalog, session, { work = null }, expand)
                         tab == Tab.DISCOVER -> DiscoverScreen(discovery, catalog, session, open)
+                        tab == Tab.CALENDAR -> if (calendar != null) {
+                            ReleaseCalendarScreen(calendar, session, unread)
+                        } else {
+                            Message("离线预览不连接 DLsite，请正常启动应用查看发售日历。")
+                        }
                         tab == Tab.SETTINGS -> Settings(session)
                         else -> Shelf(tab, session.library, open)
                     }
                 }
                 if (session.queue != null) MiniPlayer(session, expand)
-                if (work == null) TabBar(tab) { tab = it }
+                if (work == null) TabBar(tab, unread) { tab = it }
             }
             if (player && session.queue != null) {
                 Surface(Modifier.safeDrawingPadding(), color = MaterialTheme.colorScheme.background) {
@@ -119,7 +130,7 @@ internal fun OtohaScreen(catalog: Catalog, session: Listening, readError: Boolea
 }
 
 @Composable
-private fun TabBar(current: Tab, onSelect: (Tab) -> Unit) {
+private fun TabBar(current: Tab, unread: Int, onSelect: (Tab) -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         shape = RoundedCornerShape(34.dp),
@@ -136,7 +147,13 @@ private fun TabBar(current: Tab, onSelect: (Tab) -> Unit) {
                         .clickable(role = Role.Tab) { onSelect(tab) }.padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(tab.icon, null, Modifier.size(22.dp), tint)
+                    if (tab == Tab.CALENDAR && unread > 0) {
+                        BadgedBox(badge = { Badge { Text(unread.toString()) } }) {
+                            Icon(tab.icon, null, Modifier.size(22.dp), tint)
+                        }
+                    } else {
+                        Icon(tab.icon, null, Modifier.size(22.dp), tint)
+                    }
                     Text(tab.label, color = tint, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -232,6 +249,8 @@ private fun Settings(session: Listening) {
     HeadingSection("设置") {
         Text("ASMR.one", fontWeight = FontWeight.Bold)
         Caption("仅显示明确标为全年龄的作品。搜索词会发送给音源。")
+        Text("DLsite 发售日历", fontWeight = FontWeight.Bold)
+        Caption("按日本时间查看全年龄音声预告。应用在前台时会向 DLsite 查询到期收藏的开售状态。")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("无痕聆听")

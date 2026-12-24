@@ -1,6 +1,7 @@
 package io.github.otoha.ios
 
 import androidx.compose.ui.window.ComposeUIViewController
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import platform.Foundation.NSUserDefaults
@@ -12,6 +13,7 @@ private const val LIBRARY_KEY = "otoha.library.v1"
 class OtohaApp(audio: AudioOutput, preview: String?) {
     private val preferences = NSUserDefaults.standardUserDefaults
     private val network = if (preview == null) CatalogNetwork() else null
+    private val calendar = network?.let { CalendarState(it::fetch, Dispatchers.Default) }
     private val catalog = Catalog { url -> preview ?: checkNotNull(network).fetch(url) }
     private var readError = false
     private val listening = Listening(audio, load()) { json ->
@@ -31,7 +33,7 @@ class OtohaApp(audio: AudioOutput, preview: String?) {
     }
 
     fun viewController(): UIViewController = ComposeUIViewController {
-        OtohaScreen(catalog, listening, readError)
+        OtohaScreen(catalog, listening, readError, calendar)
     }
 
     fun progress(positionMs: Long, durationMs: Long, playing: Boolean) =
