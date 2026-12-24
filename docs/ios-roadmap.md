@@ -1,7 +1,17 @@
 # Otoha Mobile · iOS 开发路线图
 
-计划用 SwiftUI 和 AVPlayer 开发原生 iPhone 客户端，让用户无需自建服务器就能搜索、收听和收藏音声。
-目前处于规划阶段，尚未确定发布日期。
+首版采用 Compose Multiplatform 和 AVPlayer，iPhone 直接访问 ASMR.one，无需自建服务器。
+目前提供开发构建，尚未确定正式发布日期。
+构建方式见 [iOS 测试与打包](ios-release.md)。
+
+## 当前实现
+
+- Compose 页面支持全年龄作品浏览、搜索、分页、收藏、最近收听和无痕聆听。
+- 播放器支持同目录队列、拖动、倍速、字幕跳转和断点续听。
+  AVPlayer 负责音频输出和系统媒体控制。
+- `ios/` 是独立的 Gradle 工程，复用根目录 Wrapper，保留现有 Android 模块。
+  `commonMain` 包含界面、网络、解析和播放状态，`iosMain` 负责 UIKit 入口与本机记录。
+  Swift 宿主接收播放指令并将进度、系统事件和错误回传给 Compose。
 
 ## 首版目标
 

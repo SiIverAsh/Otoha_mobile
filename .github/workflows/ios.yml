@@ -1,0 +1,162 @@
+name: iOS
+
+on:
+  push:
+    branches: ['**']
+    tags: ['ios-v*']
+    paths:
+      - 'ios/**'
+      - 'gradlew'
+      - 'gradle/wrapper/**'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'gradlew'
+      - 'gradle/wrapper/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    name: Test on macOS and package iOS
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.app/Contents/Developer
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Check Xcode and release tag
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          if [[ "$GITHUB_REF_TYPE" == tag && ! "$GITHUB_REF_NAME" =~ ^ios-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a tag of the form ios-vX.Y.Z"
+            exit 1
+          fi
+      - name: Run shared tests on the JVM and iOS simulator
+        run: |
+          set -euo pipefail
+          ./gradlew -p ios --stacktrace jvmTest iosSimulatorArm64Test
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          for target in ("jvmTest", "iosSimulatorArm64Test"):
+              count = 0
+              for report in (Path("ios/build/test-results") / target).glob("TEST-*.xml"):
+                  for case in ET.parse(report).iter("testcase"):
+                      if case.find("skipped") is None:
+                          count += 1
+              if not count:
+                  raise SystemExit(f"No tests ran for {target}")
+              print(f"{target} passed {count} tests")
+          PY
+      - name: Build and launch on an iPhone simulator
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl create Otoha-Test com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
+            com.apple.CoreSimulator.SimRuntime.iOS-26-4)"
+          xcodebuild -project ios/Otoha.xcodeproj -scheme Otoha -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath "$RUNNER_TEMP/Simulator" build
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/Simulator/Build/Products/Debug-iphonesimulator/Otoha.app"
+          launched="$(xcrun simctl launch "$device" io.github.otoha.mobile --offline-preview)"
+          sleep 10
+          ps -ww -p "${launched##* }" -o comm= | grep -E '(^|/)Otoha$'
+          xcrun simctl io "$device" screenshot ios/build/launch.png
+          xcrun simctl shutdown "$device"
+      - name: Upload test reports and launch screenshot
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios-test-reports
+          path: |
+            ios/build/reports/tests/
+            ios/build/test-results/
+            ios/build/launch.png
+          retention-days: 14
+      - name: Archive Release for physical iPhones and verify the unsigned IPA
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/Otoha.xcarchive"
+          settings=("CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            settings+=("MARKETING_VERSION=${GITHUB_REF_NAME#ios-v}")
+          fi
+          xcodebuild -project ios/Otoha.xcodeproj -scheme Otoha -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$archive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO "${settings[@]}" archive
+
+          app="$archive/Products/Applications/Otoha.app"
+          xcrun lipo -verify_arch arm64 "$app/Otoha"
+          plist="$app/Info.plist"
+          [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == io.github.otoha.mobile ]]
+          [[ "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$plist")" == iPhoneOS ]]
+          [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "$GITHUB_RUN_NUMBER" ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "${GITHUB_REF_NAME#ios-v}" ]]
+          fi
+
+          mkdir -p "$RUNNER_TEMP/Payload" ios/build/release
+          ditto "$app" "$RUNNER_TEMP/Payload/Otoha.app"
+          cd ios/build/release
+          ipa=Otoha-iOS-unsigned.ipa
+          ditto -c -k --keepParent --norsrc "$RUNNER_TEMP/Payload" "$ipa"
+          unzip -tq "$ipa"
+          unzip -p "$ipa" Payload/Otoha.app/Otoha | cmp - "$app/Otoha"
+          shasum -a 256 "$ipa" > SHA256SUMS
+      - name: Upload unsigned device build
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios-release-unsigned
+          path: |
+            ios/build/release/Otoha-iOS-unsigned.ipa
+            ios/build/release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish tagged iOS prerelease
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/ios-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: ios-release-unsigned
+      - name: Verify checksum and publish the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          tag_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)"
+          [[ "$tag_commit" == "$GITHUB_SHA" ]]
+          gh release create "$GITHUB_REF_NAME" Otoha-iOS-unsigned.ipa SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+            --title "Otoha Mobile $GITHUB_REF_NAME" \
+            --notes "iPhone 真机未签名构建。安装前需使用自己的 Apple 开发者证书和描述文件签名。"

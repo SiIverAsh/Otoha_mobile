@@ -1,7 +1,11 @@
 # Otoha Mobile 🎧
 
-> 本分支用于规划 iOS 版，目前尚无可安装版本。
-> 查看 [iOS 开发路线图](docs/ios-roadmap.md) 或返回 [Android 主分支](https://github.com/SiIverAsh/Otoha_mobile/tree/main)。
+> **iOS 开发分支** · [测试与打包](docs/ios-release.md) · [开发路线图](docs/ios-roadmap.md) · [Android 主分支](https://github.com/SiIverAsh/Otoha_mobile/tree/main)
+>
+> iPhone 客户端使用 Compose Multiplatform 和 AVPlayer，首版接入 ASMR.one 全年龄作品。
+> 在 macOS 上用 Xcode 打开 [ios/Otoha.xcodeproj](ios/Otoha.xcodeproj)，或从 Actions 下载未签名 IPA 并自行签名。
+
+## Android 版
 
 在 Android 上搜索、收藏和收听 ASMR.one 与 ASMR18 的音声作品。
 
