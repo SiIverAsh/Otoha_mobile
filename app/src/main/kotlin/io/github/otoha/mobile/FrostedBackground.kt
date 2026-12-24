@@ -46,6 +46,8 @@ private val SampleBlurRadius = 8.dp
 private val FrostedBorderBlurRadius = 4.dp
 private val FrostedBorderBlurStroke = 3.dp
 private val FrostedBorderSheenStroke = 0.75.dp
+private val FrostedPillBlurRadius = 3.5.dp
+private val FrostedPillBlurStroke = 2.5.dp
 
 /** Matte card surface with gentle translucency over blurred artwork. */
 internal val ColorScheme.frostedSurface: Color
@@ -60,7 +62,32 @@ internal val ColorScheme.panelBorder: BorderStroke
  * of a hard opaque border.
  */
 @Composable
-internal fun Modifier.frostedCardBorder(cornerRadius: Dp): Modifier {
+internal fun Modifier.frostedCardBorder(cornerRadius: Dp): Modifier = frostedGlassRim(
+    shape = RoundedCornerShape(cornerRadius),
+    blurRadius = FrostedBorderBlurRadius,
+    blurStroke = FrostedBorderBlurStroke,
+    resolveRadiusPx = { cornerRadius.toPx() },
+)
+
+/**
+ * Clips to a pill shape and draws a soft blurred frosted-glass rim for chips
+ * and outlined action buttons.
+ */
+@Composable
+internal fun Modifier.frostedPillBorder(): Modifier = frostedGlassRim(
+    shape = RoundedCornerShape(50),
+    blurRadius = FrostedPillBlurRadius,
+    blurStroke = FrostedPillBlurStroke,
+    resolveRadiusPx = { size.height / 2f },
+)
+
+@Composable
+private fun Modifier.frostedGlassRim(
+    shape: RoundedCornerShape,
+    blurRadius: Dp,
+    blurStroke: Dp,
+    resolveRadiusPx: androidx.compose.ui.draw.CacheDrawScope.() -> Float,
+): Modifier {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val blurColor = if (isDark) {
         Color.White.copy(alpha = 0.14f)
@@ -80,17 +107,17 @@ internal fun Modifier.frostedCardBorder(cornerRadius: Dp): Modifier {
             Color.Black.copy(alpha = 0.06f),
         )
     }
-    return clip(RoundedCornerShape(cornerRadius)).drawWithCache {
-        val radiusPx = cornerRadius.toPx()
+    return clip(shape).drawWithCache {
+        val radiusPx = resolveRadiusPx()
         val corner = CornerRadius(radiusPx)
         val sheenStroke = Stroke(width = FrostedBorderSheenStroke.toPx())
         val sheenBrush = Brush.verticalGradient(sheenColors, startY = 0f, endY = size.height)
         val blurPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
             style = AndroidPaint.Style.STROKE
-            strokeWidth = FrostedBorderBlurStroke.toPx()
+            strokeWidth = blurStroke.toPx()
             color = blurColor.toArgb()
             maskFilter = BlurMaskFilter(
-                FrostedBorderBlurRadius.toPx().coerceAtLeast(1f),
+                blurRadius.toPx().coerceAtLeast(1f),
                 BlurMaskFilter.Blur.NORMAL,
             )
         }

@@ -116,13 +116,12 @@ private fun IntroductionHeader(expanded: Boolean, onToggle: () -> Unit) {
     Surface(
         onClick = onToggle,
         interactionSource = press.interactionSource,
-        modifier = press.modifier.semantics {
+        modifier = press.modifier.frostedCardBorder(12.dp).semantics {
             role = Role.Button
             stateDescription = if (expanded) "已展开" else "已折叠"
         },
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.frostedSurface,
-        border = MaterialTheme.colorScheme.panelBorder,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Row(

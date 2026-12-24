@@ -1649,10 +1649,9 @@ internal fun DetailScreen(
             item(key = "resume-progress") {
                 val (track, progress) = matchedProgress
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().frostedCardBorder(16.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    border = MaterialTheme.colorScheme.panelBorder,
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1746,10 +1745,13 @@ private fun DetailTrackButton(
                 onLongClickLabel = OPEN_COPY_MENU_LABEL,
             )
         }
+        val trackShape = RoundedCornerShape(12.dp)
         Card(
-            modifier = press.modifier,
+            modifier = press.modifier.then(
+                if (onPlay != null) Modifier.frostedCardBorder(12.dp) else Modifier,
+            ),
+            shape = trackShape,
             colors = cardColors,
-            border = if (onPlay != null) MaterialTheme.colorScheme.panelBorder else null,
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().then(actions).padding(16.dp),
@@ -2815,9 +2817,8 @@ internal fun AudioInfoCard(
     val tagLabels = remember(work.tags) { PlayerInfo.tagLabels(work) }
     Surface(
         color = MaterialTheme.colorScheme.frostedSurface,
-        border = MaterialTheme.colorScheme.panelBorder,
         shape = RoundedCornerShape(18.dp),
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().frostedCardBorder(18.dp),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),

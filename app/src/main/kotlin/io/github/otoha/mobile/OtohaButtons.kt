@@ -193,15 +193,22 @@ internal fun OtohaOutlinedButton(
 ) {
     val press = rememberButtonPress()
     val focused by press.interactionSource.collectIsFocusedAsState()
+    val colors = MaterialTheme.colorScheme
+    val frostedModifier = if (enabled && !focused) Modifier.frostedPillBorder() else Modifier
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.then(press.modifier),
+        modifier = modifier.then(press.modifier).then(frostedModifier),
         enabled = enabled,
         interactionSource = press.interactionSource,
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = colors.frostedSurface.copy(alpha = 0.65f),
+        ),
         border = if (enabled && focused) {
-            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            BorderStroke(2.dp, colors.primary)
+        } else if (!enabled) {
+            ButtonDefaults.outlinedButtonBorder(enabled = false)
         } else {
-            ButtonDefaults.outlinedButtonBorder(enabled = enabled)
+            null
         },
         contentPadding = ButtonContentPadding,
     ) {
@@ -356,11 +363,10 @@ internal fun WorkFacetChip(
             )
         }
         Surface(
-            modifier = feedback.minimumInteractiveComponentSize(),
+            modifier = feedback.minimumInteractiveComponentSize().frostedPillBorder(),
             shape = ChipOutline,
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.46f),
             contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Box(
                 modifier = gestures

@@ -106,9 +106,9 @@ private fun SeriesAlbum(
     var expanded by rememberSaveable { mutableStateOf(true) }
     val chevronAngle by animateFloatAsState(if (expanded) 180f else 0f, label = "series chevron")
     Surface(
+        modifier = Modifier.frostedCardBorder(20.dp),
         shape = RoundedCornerShape(20.dp),
-        color = colors.surfaceContainer,
-        border = colors.panelBorder,
+        color = colors.frostedSurface,
     ) {
         Column {
             Row(
