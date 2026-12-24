@@ -58,10 +58,15 @@ import coil3.compose.AsyncImage
 internal class Discovery {
     var input by mutableStateOf("")
     var query by mutableStateOf("")
+        private set
     var page by mutableStateOf(1)
+        private set
     var result by mutableStateOf<CatalogPage?>(null)
+        private set
     var error by mutableStateOf<String?>(null)
+        private set
     var grid by mutableStateOf(LazyGridState())
+        private set
 
     fun reload(number: Int) {
         result = null
@@ -74,18 +79,24 @@ internal class Discovery {
         query = input.trim()
         reload(1)
     }
+
+    suspend fun load(catalog: Catalog) {
+        if (result != null) return
+        // Reload replaces the grid before Compose cancels the old job.
+        val request = grid
+        error = null
+        try {
+            val response = catalog.browse(query, page)
+            if (request === grid) result = response
+        } catch (failure: CatalogException) {
+            if (request === grid) error = failure.message
+        }
+    }
 }
 
 @Composable
 internal fun DiscoverScreen(state: Discovery, catalog: Catalog, session: Listening, onOpen: (Work) -> Unit) {
-    LaunchedEffect(state.grid) {
-        if (state.result != null) return@LaunchedEffect
-        try {
-            state.result = catalog.browse(state.query, state.page)
-        } catch (error: CatalogException) {
-            state.error = error.message
-        }
-    }
+    LaunchedEffect(state.grid) { state.load(catalog) }
     Column {
         Heading("发现") {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -113,6 +113,8 @@ jobs:
           [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == io.github.otoha.mobile ]]
           [[ "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$plist")" == iPhoneOS ]]
           [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "$GITHUB_RUN_NUMBER" ]]
+          scene=UIApplicationSceneManifest.UISceneConfigurations.UIWindowSceneSessionRoleApplication
+          [[ "$(plutil -extract "$scene.0.UISceneDelegateClassName" raw "$plist")" == Otoha.SceneDelegate ]]
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "${GITHUB_REF_NAME#ios-v}" ]]
           fi

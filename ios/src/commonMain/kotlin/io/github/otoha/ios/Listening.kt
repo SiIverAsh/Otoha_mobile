@@ -61,6 +61,7 @@ internal class Listening(
 
     // Once revoked, only a new user selection may start recording again.
     private var canRecord = false
+    private var ready = false
     private var lastSavedMs = 0L
 
     private fun update(next: Library) {
@@ -85,33 +86,36 @@ internal class Listening(
     }
 
     fun select(selection: Queue, offset: Long = 0L) {
+        checkpoint()
         canRecord = !library.privateMode
         start(selection, offset)
     }
 
     private fun start(selection: Queue, offset: Long) {
         val track = selection.current
+        ready = false
         queue = selection
         error = null
         durationMs = track.durationMs
         positionMs = offset.takeIf { it >= 0 && (durationMs == 0L || it < durationMs) } ?: 0L
         playing = true
         audio.play(track.url, track.title, selection.work.circle, positionMs, library.speed)
-        if (error == null) checkpoint()
     }
 
     fun progress(position: Long, duration: Long, active: Boolean) {
         if (queue == null || error != null) return
+        val firstReport = !ready
+        ready = true
         val paused = playing && !active
         playing = active
         positionMs = position.coerceAtLeast(0L)
         if (duration > 0) durationMs = duration
-        if (paused || kotlin.math.abs(positionMs - lastSavedMs) >= SAVE_INTERVAL_MS) checkpoint()
+        if (firstReport || paused || kotlin.math.abs(positionMs - lastSavedMs) >= SAVE_INTERVAL_MS) checkpoint()
     }
 
     fun checkpoint() {
         val item = queue ?: return
-        if (!canRecord || error != null) return
+        if (!canRecord || !ready || error != null) return
         lastSavedMs = positionMs
         val mark = Bookmark(item.work, item.current.id, positionMs)
         if (mark == library.recent.firstOrNull()) return
@@ -145,7 +149,10 @@ internal class Listening(
     fun skip(delta: Int) {
         val item = queue ?: return
         val target = item.index + delta
-        if (target in item.tracks.indices) start(item.copy(index = target), 0L)
+        if (target in item.tracks.indices) {
+            checkpoint()
+            start(item.copy(index = target), 0L)
+        }
     }
 
     fun ended() {

@@ -76,6 +76,29 @@ class CatalogTest {
     }
 
     @Test
+    fun siblingFoldersCannotShareIdsOrQueuesEvenWhenTheirNamesCollide() = runTest {
+        val names = listOf("SE", "SE", "SE (2)", "", "未命名", "SE")
+        val folders = names.mapIndexed { index, title ->
+            """
+                {"type":"folder","title":"$title","children":[
+                    {"type":"audio","title":"Rain","hash":"same","mediaStreamUrl":"https://cdn.example/$index"}
+                ]}
+            """.trimIndent()
+        }
+        val catalog = Catalog { url ->
+            if (url.endsWith("/workInfo/7")) WORK else folders.joinToString(prefix = "[", postfix = "]")
+        }
+        val detail = catalog.detail("7")
+        assertEquals(names.size, detail.tracks.distinctBy { it.id }.size)
+        assertEquals(names.size, detail.tracks.distinctBy { it.directory }.size)
+        assertEquals(listOf("SE"), detail.tracks.first().directory)
+        assertEquals(listOf("SE (2)"), detail.tracks[2].directory)
+        for (track in detail.tracks) {
+            assertEquals(listOf(track), detail.queueFor(track.id)?.tracks)
+        }
+    }
+
+    @Test
     fun refreshPreservesIdsAcrossCdnChangesAndKeepsSubtitlesInTheirFolder() = runTest {
         var host = "a.example"
         val catalog = Catalog { url ->

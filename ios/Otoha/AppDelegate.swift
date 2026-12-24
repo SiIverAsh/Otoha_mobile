@@ -4,16 +4,11 @@ import UIKit
 @main
 @MainActor
 final class AppDelegate: UIResponder, UIApplicationDelegate {
-    var window: UIWindow?
     private let audio = AudioPlayer()
-    private var client: OtohaApp?
 
-    func application(
-        _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
-    ) -> Bool {
+    // Keep the audio session alive if UIKit disconnects the window.
+    fileprivate lazy var client: OtohaApp = {
         let app = OtohaApp(audio: audio, preview: previewCatalog)
-        client = app
         audio.onProgress = { [weak app] position, duration, active in
             app?.progress(positionMs: position, durationMs: duration, playing: active)
         }
@@ -22,19 +17,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         audio.onPrevious = { [weak app] in app?.previous() }
         audio.onNext = { [weak app] in app?.next() }
 
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = app.viewController()
-        self.window = window
-        window.makeKeyAndVisible()
-        return true
-    }
-
-    func applicationDidEnterBackground(_ application: UIApplication) {
-        client?.checkpoint()
-    }
+        return app
+    }()
 
     func applicationWillTerminate(_ application: UIApplication) {
-        client?.close()
+        client.close()
     }
 
     // The smoke test renders through the same parser without contacting a host.
@@ -55,7 +42,32 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
-extension AudioPlayer: AudioOutput {
+@MainActor
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private weak var client: OtohaApp?
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        guard let scene = scene as? UIWindowScene,
+            let delegate = UIApplication.shared.delegate as? AppDelegate
+        else { return }
+        client = delegate.client
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = delegate.client.viewController()
+        self.window = window
+        window.makeKeyAndVisible()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        client?.checkpoint()
+    }
+}
+
+extension AudioPlayer: @MainActor AudioOutput {
     func changeSpeed(speed: Float) {
         setSpeed(speed)
     }

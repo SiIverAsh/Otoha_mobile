@@ -193,7 +193,8 @@ final class AudioPlayer: NSObject {
     }
 
     private func reportProgress() {
-        guard let item = player.currentItem else { return }
+        // An unresolved stream must not displace the last good bookmark.
+        guard let item = player.currentItem, item.status == .readyToPlay else { return }
         let current = pendingSeek?.target ?? item.currentTime()
         let position = current.convertScale(Self.milliseconds, method: .roundTowardZero)
         let duration = item.duration.convertScale(Self.milliseconds, method: .roundTowardZero)

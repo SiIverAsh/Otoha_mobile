@@ -14,15 +14,16 @@ internal fun parseTracks(workId: String, tree: JsonArray): List<Track> = buildLi
         if (directory.size > MAX_FOLDER_DEPTH) throw CatalogException("作品目录嵌套过深")
         val files = nodes.filterIsInstance<JsonObject>()
         val subtitles = siblingSubtitles(files)
+        val folders = FolderNames(files)
         val occurrences = mutableMapOf<String, Int>()
         // Length prefixes disambiguate literal and nested paths.
         val scope = directory.joinToString("") { "${it.length}:$it" }
         for (file in files) {
-            val title = file.text("title").ifEmpty { "未命名" }
+            val title = file.entryTitle()
             when (file.text("type")) {
                 "folder" -> {
                     val children = file["children"] as? JsonArray ?: continue
-                    visit(children, directory + title)
+                    visit(children, directory + folders.next(title))
                 }
                 "audio" -> {
                     val url = file.mediaUrl("mediaStreamUrl", "mediaDownloadUrl", "streamLowQualityUrl") ?: continue
@@ -46,6 +47,21 @@ internal fun parseTracks(workId: String, tree: JsonArray): List<Track> = buildLi
         }
     }
     visit(tree, emptyList())
+}
+
+private fun JsonObject.entryTitle(): String = text("title").ifEmpty { "未命名" }
+
+// Preserve literal names such as "SE (2)" even if they appear later.
+private class FolderNames(files: List<JsonObject>) {
+    private val reserved = files.asSequence().filter { it.text("type") == "folder" }.map { it.entryTitle() }.toSet()
+    private val lastIndex = mutableMapOf<String, Int>()
+
+    fun next(title: String): String {
+        var index = (lastIndex[title] ?: 0) + 1
+        while (index > 1 && "$title ($index)" in reserved) index++
+        lastIndex[title] = index
+        return if (index == 1) title else "$title ($index)"
+    }
 }
 
 private fun siblingSubtitles(files: List<JsonObject>): Map<String, String> = buildMap {

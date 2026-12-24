@@ -52,6 +52,7 @@ class ListeningTest {
         session.skip(-1)
         session.ended()
         session.skip(1)
+        session.progress(0L, second.durationMs, active = true)
         assertEquals(listOf(first.url, second.url), audio.starts.map { it.url })
         assertEquals(second.id, session.library.recent.single().trackId)
         session.progress(28_000L, 30_000L, active = true)
@@ -96,6 +97,7 @@ class ListeningTest {
     @Test
     fun progressCheckpointsAtFiveSecondsOnPauseAndOnStopWithoutDuplicateWrites() {
         session.select(queue)
+        session.progress(0L, first.durationMs, active = true)
         session.progress(4_999L, 0L, active = true)
         assertEquals(1, saves.size)
         session.progress(5_000L, 0L, active = true)
@@ -136,6 +138,21 @@ class ListeningTest {
     }
 
     @Test
+    fun failedAsynchronousLoadPreservesPreviousBookmarkEvenWhenBackgrounded() {
+        session.select(queue)
+        session.progress(12_000L, 30_000L, active = true)
+        val previous = Bookmark(work, first.id, 12_000L)
+        assertEquals(previous, session.library.recent.single())
+        session.skip(1)
+        session.checkpoint()
+        session.fail("Stream expired")
+        assertEquals(previous, session.library.recent.single())
+        session.toggle()
+        session.progress(240L, 20_000L, active = true)
+        assertEquals(Bookmark(work, second.id, 240L), session.library.recent.single())
+    }
+
+    @Test
     fun failedStartNeverCreatesHistoryAndRetryKeepsTheLastValidPosition() {
         audio.onPlay = { session.fail("Unavailable") }
         session.select(queue, offset = 2_000L)
@@ -151,12 +168,14 @@ class ListeningTest {
         assertNull(session.error)
         assertTrue(session.playing)
         assertEquals(2_000L, audio.starts.last().positionMs)
+        session.progress(2_000L, first.durationMs, active = true)
         assertEquals(2_000L, session.library.recent.single().positionMs)
     }
 
     @Test
     fun leavingPrivateModeDoesNotRestoreRecordingOnRetryOrAutomaticAdvance() {
         session.select(queue, offset = 3_000L)
+        session.progress(3_000L, first.durationMs, active = true)
         val previous = session.library.recent
         session.privacy(enabled = true)
         session.progress(12_000L, 30_000L, active = true)
@@ -170,6 +189,8 @@ class ListeningTest {
         assertEquals(count, saves.size)
         assertEquals(previous, session.library.recent)
         session.select(queue.copy(index = 1))
+        assertEquals(previous, session.library.recent)
+        session.progress(0L, second.durationMs, active = true)
         assertEquals(second.id, session.library.recent.single().trackId)
     }
 
