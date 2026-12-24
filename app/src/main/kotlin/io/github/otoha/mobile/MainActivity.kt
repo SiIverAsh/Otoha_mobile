@@ -2108,9 +2108,10 @@ private fun SettingsScreen(
         HorizontalDivider()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("个人数据", style = MaterialTheme.typography.titleMedium)
+            PersonalDataExportSettings(personalData, onMessage)
             Text(
-                "数据仅保存在本机，可导出备份或清除收听记录",
-                style = MaterialTheme.typography.bodyMedium,
+                "如需在应用内恢复数据和设置，请使用「导出备份」。",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary,
             )
             FlowRow(
