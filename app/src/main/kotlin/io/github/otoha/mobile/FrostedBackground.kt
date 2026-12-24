@@ -1,5 +1,7 @@
 package io.github.otoha.mobile
 
+import android.graphics.BlurMaskFilter
+import android.graphics.Paint as AndroidPaint
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -19,19 +22,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.otoha.core.WorkSummary
 
 private const val BLUR_SAMPLE = 0.25f
 private val SampleBlurRadius = 8.dp
+private val FrostedBorderBlurRadius = 4.dp
+private val FrostedBorderBlurStroke = 3.dp
+private val FrostedBorderSheenStroke = 0.75.dp
 
 /** Matte card surface with gentle translucency over blurred artwork. */
 internal val ColorScheme.frostedSurface: Color
@@ -40,6 +54,67 @@ internal val ColorScheme.frostedSurface: Color
 /** Keeps panel edges softer than the controls they enclose. */
 internal val ColorScheme.panelBorder: BorderStroke
     get() = BorderStroke(1.dp, outlineVariant.copy(alpha = 0.64f))
+
+/**
+ * Clips to [cornerRadius] and draws a soft blurred frosted-glass rim instead
+ * of a hard opaque border.
+ */
+@Composable
+internal fun Modifier.frostedCardBorder(cornerRadius: Dp): Modifier {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val blurColor = if (isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.Black.copy(alpha = 0.07f)
+    }
+    val sheenColors = if (isDark) {
+        listOf(
+            Color.White.copy(alpha = 0.15f),
+            Color.White.copy(alpha = 0.05f),
+            Color.White.copy(alpha = 0.02f),
+        )
+    } else {
+        listOf(
+            Color.Black.copy(alpha = 0.07f),
+            Color.Black.copy(alpha = 0.03f),
+            Color.Black.copy(alpha = 0.06f),
+        )
+    }
+    return clip(RoundedCornerShape(cornerRadius)).drawWithCache {
+        val radiusPx = cornerRadius.toPx()
+        val corner = CornerRadius(radiusPx)
+        val sheenStroke = Stroke(width = FrostedBorderSheenStroke.toPx())
+        val sheenBrush = Brush.verticalGradient(sheenColors, startY = 0f, endY = size.height)
+        val blurPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.STROKE
+            strokeWidth = FrostedBorderBlurStroke.toPx()
+            color = blurColor.toArgb()
+            maskFilter = BlurMaskFilter(
+                FrostedBorderBlurRadius.toPx().coerceAtLeast(1f),
+                BlurMaskFilter.Blur.NORMAL,
+            )
+        }
+        onDrawWithContent {
+            drawContent()
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawRoundRect(
+                    0f,
+                    0f,
+                    size.width,
+                    size.height,
+                    radiusPx,
+                    radiusPx,
+                    blurPaint,
+                )
+            }
+            drawRoundRect(
+                brush = sheenBrush,
+                cornerRadius = corner,
+                style = sheenStroke,
+            )
+        }
+    }
+}
 
 /** A clean matte background without synthetic gradient blooms. */
 @Composable

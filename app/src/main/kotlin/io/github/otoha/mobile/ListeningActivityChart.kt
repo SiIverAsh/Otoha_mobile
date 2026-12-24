@@ -990,7 +990,7 @@ private fun ListeningDayWorkCard(
         modifier = Modifier
             .fillMaxWidth()
             .then(press.modifier)
-            .clip(shape)
+            .frostedCardBorder(18.dp)
             .clickable(
                 interactionSource = press.interactionSource,
                 indication = ripple(),
@@ -999,8 +999,7 @@ private fun ListeningDayWorkCard(
                 onClick = onClick,
             ),
         shape = shape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = MaterialTheme.colorScheme.panelBorder,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.frostedSurface),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),

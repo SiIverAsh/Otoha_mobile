@@ -85,10 +85,9 @@ internal fun AnnouncementCard(
 ) {
     val press = rememberButtonPress()
     Surface(
-        modifier = press.modifier.fillMaxWidth(),
+        modifier = press.modifier.fillMaxWidth().frostedCardBorder(18.dp),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = MaterialTheme.colorScheme.panelBorder,
+        color = MaterialTheme.colorScheme.frostedSurface,
         onClick = onOpen,
         interactionSource = press.interactionSource,
     ) {

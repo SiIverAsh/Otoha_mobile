@@ -1350,20 +1350,21 @@ internal fun WorkCard(
     val shape = RoundedCornerShape(18.dp)
     Box(modifier.fillMaxWidth(), propagateMinConstraints = true) {
         Card(
-            modifier = Modifier.fillMaxWidth().then(press.modifier).clip(shape).combinedClickable(
-                interactionSource = press.interactionSource,
-                indication = ripple(),
-                role = Role.Button,
-                onClickLabel = "打开作品详情",
-                onLongClickLabel = "查看作品资料",
-                onLongClick = { showMetadata = true },
-                onClick = {
-                    selectCover?.invoke(work, origin)
-                    onClick()
-                },
-            ),
+            modifier = Modifier.fillMaxWidth().then(press.modifier)
+                .frostedCardBorder(18.dp)
+                .combinedClickable(
+                    interactionSource = press.interactionSource,
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClickLabel = "打开作品详情",
+                    onLongClickLabel = "查看作品资料",
+                    onLongClick = { showMetadata = true },
+                    onClick = {
+                        selectCover?.invoke(work, origin)
+                        onClick()
+                    },
+                ),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.frostedSurface),
-            border = MaterialTheme.colorScheme.panelBorder,
             shape = shape,
         ) {
             WorkCardContent(work, showSource, releaseDate, metadata, origin)

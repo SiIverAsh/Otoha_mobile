@@ -1,5 +1,7 @@
 package io.github.otoha.mobile
 
+import android.graphics.BlurMaskFilter
+import android.graphics.Paint as AndroidPaint
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,16 +37,21 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.res.painterResource
@@ -61,6 +68,10 @@ import kotlin.math.abs
 private const val INDICATOR_DAMPING = 0.82f
 private const val MAX_BADGE_COUNT = 99
 private const val NAV_ICON_VIEWPORT = 24f
+private val IndicatorGlowBlur = 6.dp
+private val IndicatorRimBlur = 3.dp
+private val IndicatorRimBlurStroke = 2.dp
+private val IndicatorRimSheenStroke = 0.75.dp
 
 internal const val CALENDAR_TAB = 4
 
@@ -441,20 +452,105 @@ private fun Modifier.tabIndicator(target: Offset): Modifier {
         label = "navigation trailing edge",
     )
     val colors = MaterialTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
     return drawWithCache {
         val pill = Size(minOf(64.dp.toPx(), size.width / BottomNavLabels.size), 34.dp.toPx())
-        val radius = CornerRadius(pill.height / 2f)
-        val fill = colors.secondaryContainer
-        val rim = Stroke(width = 1.dp.toPx())
-        val border = colors.outline
+        val radiusPx = pill.height / 2f
+        val radius = CornerRadius(radiusPx)
+        val fillBrush = Brush.verticalGradient(
+            colors = if (isDark) {
+                listOf(
+                    colors.secondaryContainer.copy(alpha = 0.86f),
+                    colors.secondaryContainer.copy(alpha = 0.64f),
+                )
+            } else {
+                listOf(
+                    colors.secondaryContainer.copy(alpha = 0.90f),
+                    colors.secondaryContainer.copy(alpha = 0.72f),
+                )
+            },
+            startY = 0f,
+            endY = pill.height,
+        )
+        val frostSheen = Brush.verticalGradient(
+            colors = if (isDark) {
+                listOf(Color.White.copy(alpha = 0.08f), Color.Transparent)
+            } else {
+                listOf(Color.White.copy(alpha = 0.42f), Color.Transparent)
+            },
+            startY = 0f,
+            endY = pill.height,
+        )
+        val rimBrush = Brush.verticalGradient(
+            colors = if (isDark) {
+                listOf(
+                    Color.White.copy(alpha = 0.18f),
+                    Color.White.copy(alpha = 0.05f),
+                    Color.White.copy(alpha = 0.02f),
+                )
+            } else {
+                listOf(
+                    Color.Black.copy(alpha = 0.08f),
+                    Color.Black.copy(alpha = 0.03f),
+                    Color.Black.copy(alpha = 0.06f),
+                )
+            },
+            startY = 0f,
+            endY = pill.height,
+        )
+        val rimStroke = Stroke(width = IndicatorRimSheenStroke.toPx())
+        val glowPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.FILL
+            color = colors.onSurface.copy(alpha = if (isDark) 0.08f else 0.05f).toArgb()
+            maskFilter = BlurMaskFilter(
+                IndicatorGlowBlur.toPx().coerceAtLeast(1f),
+                BlurMaskFilter.Blur.NORMAL,
+            )
+        }
+        val blurredRimPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.STROKE
+            strokeWidth = IndicatorRimBlurStroke.toPx()
+            color = if (isDark) {
+                Color.White.copy(alpha = 0.16f).toArgb()
+            } else {
+                Color.Black.copy(alpha = 0.09f).toArgb()
+            }
+            maskFilter = BlurMaskFilter(
+                IndicatorRimBlur.toPx().coerceAtLeast(1f),
+                BlurMaskFilter.Blur.NORMAL,
+            )
+        }
         val maxStretch = pill.width / 2f
         onDrawBehind {
             val stretch = (trailingX - leading.x).coerceIn(-maxStretch, maxStretch)
             val bounds = Size(pill.width + abs(stretch), pill.height)
             val left = leading.x - pill.width / 2f + minOf(stretch, 0f)
             translate(left, leading.y - pill.height / 2f) {
-                drawRoundRect(fill, size = bounds, cornerRadius = radius)
-                drawRoundRect(border, size = bounds, cornerRadius = radius, style = rim)
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawRoundRect(
+                        0f,
+                        0f,
+                        bounds.width,
+                        bounds.height,
+                        radiusPx,
+                        radiusPx,
+                        glowPaint,
+                    )
+                }
+                drawRoundRect(fillBrush, size = bounds, cornerRadius = radius)
+                drawRoundRect(frostSheen, size = bounds, cornerRadius = radius)
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawRoundRect(
+                        0f,
+                        0f,
+                        bounds.width,
+                        bounds.height,
+                        radiusPx,
+                        radiusPx,
+                        blurredRimPaint,
+                    )
+                }
+                drawRoundRect(rimBrush, size = bounds, cornerRadius = radius, style = rimStroke)
             }
         }
     }
