@@ -21,6 +21,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -358,21 +359,25 @@ class AppStore(
 
     private fun writeAtomicFile(target: AtomicFile, content: String) {
         val base = target.baseFile
-        val staging = File(base.parentFile, "${base.name}.new")
-        var opened = false
-        try {
-            FileOutputStream(staging).use { stream ->
-                opened = true
-                stream.write(content.toByteArray(Charsets.UTF_8))
-                stream.fd.sync()
+        val lock = fileWriteLocks.computeIfAbsent(base.absolutePath) { Any() }
+        synchronized(lock) {
+            base.parentFile?.mkdirs()
+            val staging = File(base.parentFile, "${base.name}.new")
+            var opened = false
+            try {
+                FileOutputStream(staging).use { stream ->
+                    opened = true
+                    stream.write(content.toByteArray(Charsets.UTF_8))
+                    stream.fd.sync()
+                }
+                // Report a failed replacement to the caller instead of acknowledging a stale write.
+                Files.move(staging.toPath(), base.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (error: IOException) {
+                if (opened && !staging.delete() && staging.exists()) {
+                    Log.w("AppStore", "Could not remove an incomplete ${base.name} write")
+                }
+                throw error
             }
-            // Report a failed replacement to the caller instead of acknowledging a stale write.
-            Files.move(staging.toPath(), base.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (error: IOException) {
-            if (opened && !staging.delete() && staging.exists()) {
-                Log.w("AppStore", "Could not remove an incomplete ${base.name} write")
-            }
-            throw error
         }
     }
 
@@ -851,6 +856,7 @@ class AppStore(
     }
 
     internal companion object {
+        private val fileWriteLocks = ConcurrentHashMap<String, Any>()
         val checkpointWriter = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "otoha-checkpoint-io").apply { isDaemon = true }
         }
