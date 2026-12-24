@@ -108,7 +108,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO "${settings[@]}" archive
 
           app="$archive/Products/Applications/Otoha.app"
-          xcrun lipo -verify_arch arm64 "$app/Otoha"
+          xcrun lipo "$app/Otoha" -verify_arch arm64
           plist="$app/Info.plist"
           [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == io.github.otoha.mobile ]]
           [[ "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$plist")" == iPhoneOS ]]
