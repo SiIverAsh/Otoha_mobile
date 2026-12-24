@@ -88,6 +88,7 @@ internal fun AnnouncementCard(
         modifier = press.modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
+        border = MaterialTheme.colorScheme.panelBorder,
         onClick = onOpen,
         interactionSource = press.interactionSource,
     ) {

@@ -64,6 +64,18 @@ class ThemePersistenceTest {
         assertTrue(contrast(dark.onPrimaryContainer, dark.primaryContainer) >= 4.5f)
     }
 
+    @Test fun `control edges remain distinct and focus is stronger than selection in both themes`() {
+        for (colors in listOf(otohaColors(dark = true), otohaColors(dark = false))) {
+            val idle = contrast(colors.outlineVariant, colors.surfaceContainer)
+            val selected = contrast(colors.outline, colors.primaryContainer)
+            val focused = contrast(colors.primary, colors.surfaceContainer)
+            assertTrue("Idle edge contrast: $idle", idle >= 3f)
+            assertTrue("Selected edge contrast: $selected", selected > idle)
+            assertTrue("Focus contrast: $focused", focused > selected)
+            assertTrue(contrast(colors.outline, colors.secondaryContainer) >= 3f)
+        }
+    }
+
     private fun contrast(a: Color, b: Color): Float =
         (maxOf(a.luminance(), b.luminance()) + .05f) / (minOf(a.luminance(), b.luminance()) + .05f)
 }

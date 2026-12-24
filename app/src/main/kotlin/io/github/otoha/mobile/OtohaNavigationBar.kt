@@ -446,7 +446,7 @@ private fun Modifier.tabIndicator(target: Offset): Modifier {
         val radius = CornerRadius(pill.height / 2f)
         val fill = colors.secondaryContainer
         val rim = Stroke(width = 1.dp.toPx())
-        val border = colors.outlineVariant.copy(alpha = 0.25f)
+        val border = colors.outline
         val maxStretch = pill.width / 2f
         onDrawBehind {
             val stretch = (trailingX - leading.x).coerceIn(-maxStretch, maxStretch)

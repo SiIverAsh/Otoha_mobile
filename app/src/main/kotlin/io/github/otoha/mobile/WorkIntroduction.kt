@@ -122,6 +122,7 @@ private fun IntroductionHeader(expanded: Boolean, onToggle: () -> Unit) {
         },
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.frostedSurface,
+        border = MaterialTheme.colorScheme.panelBorder,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Row(

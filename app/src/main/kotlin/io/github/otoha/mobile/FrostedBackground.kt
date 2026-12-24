@@ -1,6 +1,7 @@
 package io.github.otoha.mobile
 
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +36,10 @@ private val SampleBlurRadius = 8.dp
 /** Matte card surface with gentle translucency over blurred artwork. */
 internal val ColorScheme.frostedSurface: Color
     get() = surfaceContainer.copy(alpha = 0.94f)
+
+/** Keeps panel edges softer than the controls they enclose. */
+internal val ColorScheme.panelBorder: BorderStroke
+    get() = BorderStroke(1.dp, outlineVariant.copy(alpha = 0.64f))
 
 /** A clean matte background without synthetic gradient blooms. */
 @Composable

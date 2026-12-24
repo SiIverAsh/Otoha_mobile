@@ -27,6 +27,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -637,6 +638,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                                 modifier = Modifier.fillMaxWidth(),
                                                 shape = shape,
                                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                                                border = MaterialTheme.colorScheme.panelBorder,
                                             ) {
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -1000,6 +1002,7 @@ internal fun CatalogScreen(
                             modifier = Modifier.animateItem().widthIn(max = 240.dp)
                                 .floatingTag(wave, index).chipPress(press),
                             shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             label = { ButtonLabel("${value.kind.title()}：${value.name}", maxLines = 1) },
                             trailingIcon = { Text("×") },
                             interactionSource = press.interactionSource,
@@ -1360,6 +1363,7 @@ internal fun WorkCard(
                 },
             ),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.frostedSurface),
+            border = MaterialTheme.colorScheme.panelBorder,
             shape = shape,
         ) {
             WorkCardContent(work, showSource, releaseDate, metadata, origin)
@@ -1647,6 +1651,7 @@ internal fun DetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    border = MaterialTheme.colorScheme.panelBorder,
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1740,7 +1745,11 @@ private fun DetailTrackButton(
                 onLongClickLabel = OPEN_COPY_MENU_LABEL,
             )
         }
-        Card(modifier = press.modifier, colors = cardColors) {
+        Card(
+            modifier = press.modifier,
+            colors = cardColors,
+            border = if (onPlay != null) MaterialTheme.colorScheme.panelBorder else null,
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().then(actions).padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2375,6 +2384,7 @@ internal fun PlayerScreen(
         }
         Surface(
             color = MaterialTheme.colorScheme.frostedSurface,
+            border = MaterialTheme.colorScheme.panelBorder,
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -2459,6 +2469,7 @@ internal fun PlayerScreen(
         // Cue length can change mid-track without moving the playback controls.
         if (state.track?.subtitle != null) Surface(
             color = MaterialTheme.colorScheme.frostedSurface,
+            border = MaterialTheme.colorScheme.panelBorder,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                 .clickable(onClickLabel = "查看字幕时间轴", role = Role.Button) { subtitlesOpen = true },
@@ -2651,7 +2662,7 @@ private fun PlayerChapterRow(
     Row(
         Modifier.fillMaxWidth().then(press.modifier)
             .clip(RoundedCornerShape(12.dp))
-            .selectionTint(isCurrent, colors.frostedSurface)
+            .selectionTint(isCurrent, colors.primaryContainer)
             .clickable(
                 enabled = enabled,
                 interactionSource = press.interactionSource,
@@ -2727,7 +2738,7 @@ private fun PlayerQueueRow(
     CopyMenuAnchor(text = track.title, modifier = Modifier.fillMaxWidth()) { openCopyMenu ->
         Row(
             Modifier.fillMaxWidth().then(press.modifier).clip(RoundedCornerShape(12.dp))
-                .selectionTint(isCurrent, colors.frostedSurface)
+                .selectionTint(isCurrent, colors.primaryContainer)
                 .combinedClickable(
                     enabled = enabled,
                     interactionSource = press.interactionSource,
@@ -2802,6 +2813,7 @@ internal fun AudioInfoCard(
     val tagLabels = remember(work.tags) { PlayerInfo.tagLabels(work) }
     Surface(
         color = MaterialTheme.colorScheme.frostedSurface,
+        border = MaterialTheme.colorScheme.panelBorder,
         shape = RoundedCornerShape(18.dp),
         modifier = modifier.fillMaxWidth(),
     ) {

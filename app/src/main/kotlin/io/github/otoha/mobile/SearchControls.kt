@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -63,7 +64,7 @@ internal fun SearchQueryField(draft: String, onDraft: (String) -> Unit, onSearch
         shape = CircleShape,
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = colors.surfaceContainer,
-            unfocusedContainerColor = colors.surfaceContainer,
+            unfocusedContainerColor = colors.surfaceContainerLow,
             unfocusedBorderColor = colors.outlineVariant,
         ),
         singleLine = true,
@@ -115,12 +116,11 @@ internal fun SearchSourceSelector(
                     LayoutDirection.Ltr -> position.value
                     LayoutDirection.Rtl -> sources.lastIndex - position.value
                 }
-                drawRoundRect(
-                    color = colors.primaryContainer,
-                    topLeft = Offset(width * index, 0f),
-                    size = Size(width, size.height),
-                    cornerRadius = CornerRadius(size.height / 2f),
-                )
+                val origin = Offset(width * index, 0f)
+                val bounds = Size(width, size.height)
+                val radius = CornerRadius(size.height / 2f)
+                drawRoundRect(colors.primaryContainer, origin, bounds, radius)
+                drawRoundRect(colors.outline, origin, bounds, radius, style = Stroke(1.dp.toPx()))
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {

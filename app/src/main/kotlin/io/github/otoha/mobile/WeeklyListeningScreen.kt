@@ -141,6 +141,7 @@ private fun WeekSummary(week: WeeklyListening, isCurrentWeek: Boolean, onDisplay
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
+        border = MaterialTheme.colorScheme.panelBorder,
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(

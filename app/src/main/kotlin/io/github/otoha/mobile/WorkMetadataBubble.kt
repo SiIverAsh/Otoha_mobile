@@ -1,6 +1,5 @@
 package io.github.otoha.mobile
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -100,7 +99,7 @@ internal fun WorkMetadataBubble(
         shape = RoundedCornerShape(26.dp),
         containerColor = colors.surface,
         shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+        border = colors.panelBorder,
     ) {
         MetadataHeader(work)
         Column(

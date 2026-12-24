@@ -1,6 +1,5 @@
 package io.github.otoha.mobile
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -228,6 +227,7 @@ private fun PlaylistSummaryCard(
         ),
         shape = shape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = MaterialTheme.colorScheme.panelBorder,
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -496,7 +496,7 @@ private fun PlaylistEditableWorkRow(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        border = MaterialTheme.colorScheme.panelBorder,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -599,7 +599,7 @@ internal fun AddToPlaylistSheet(
                                 .fillMaxWidth()
                                 .then(press.modifier)
                                 .clip(RoundedCornerShape(12.dp))
-                                .selectionTint(checked, MaterialTheme.colorScheme.frostedSurface)
+                                .selectionTint(checked, MaterialTheme.colorScheme.primaryContainer)
                                 .clickable(
                                     interactionSource = press.interactionSource,
                                     indication = androidx.compose.material3.ripple(),

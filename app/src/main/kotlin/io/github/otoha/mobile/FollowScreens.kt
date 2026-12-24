@@ -248,6 +248,7 @@ private fun FollowedCreatorCard(
             ),
         shape = CardCornerShape,
         color = MaterialTheme.colorScheme.surfaceContainer,
+        border = MaterialTheme.colorScheme.panelBorder,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
@@ -301,6 +302,7 @@ private fun FollowUpdateCard(
             ),
         shape = CardCornerShape,
         color = MaterialTheme.colorScheme.surfaceContainer,
+        border = MaterialTheme.colorScheme.panelBorder,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 6.dp),

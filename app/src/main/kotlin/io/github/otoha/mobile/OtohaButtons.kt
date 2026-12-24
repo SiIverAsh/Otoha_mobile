@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.IconButton
@@ -190,11 +192,17 @@ internal fun OtohaOutlinedButton(
     enabled: Boolean = true,
 ) {
     val press = rememberButtonPress()
+    val focused by press.interactionSource.collectIsFocusedAsState()
     OutlinedButton(
         onClick = onClick,
         modifier = modifier.then(press.modifier),
         enabled = enabled,
         interactionSource = press.interactionSource,
+        border = if (enabled && focused) {
+            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            ButtonDefaults.outlinedButtonBorder(enabled = enabled)
+        },
         contentPadding = ButtonContentPadding,
     ) {
         ButtonLabel(label)
@@ -289,10 +297,12 @@ internal fun OtohaFilterChip(
 ) {
     val press = rememberButtonPress()
     val colors = MaterialTheme.colorScheme
+    val focused by press.interactionSource.collectIsFocusedAsState()
     // The spring can overshoot, but color channels must stay in range.
     val amount = selection.coerceIn(0f, 1f)
     val fill = lerp(colors.frostedSurface, colors.primaryContainer, amount)
-    val outline = lerp(colors.outlineVariant, colors.primary.copy(alpha = 0.32f), amount)
+    val outline = if (focused) colors.primary else lerp(colors.outlineVariant, colors.outline, amount)
+    val strokeWidth = if (focused && enabled) 2.dp else 1.dp
     val ink = lerp(colors.onSurfaceVariant, colors.onPrimaryContainer, amount)
     FilterChip(
         selected = selected,
@@ -307,7 +317,8 @@ internal fun OtohaFilterChip(
             selected = selected,
             borderColor = outline,
             selectedBorderColor = outline,
-            selectedBorderWidth = 1.dp,
+            borderWidth = strokeWidth,
+            selectedBorderWidth = strokeWidth,
         ),
         colors = FilterChipDefaults.filterChipColors(
             containerColor = fill,
@@ -349,7 +360,7 @@ internal fun WorkFacetChip(
             shape = ChipOutline,
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.46f),
             contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Box(
                 modifier = gestures

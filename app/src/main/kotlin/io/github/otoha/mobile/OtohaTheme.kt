@@ -23,7 +23,7 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK;
 }
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF1A1A1A),
+    primary = Color(0xFF101010),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFE5E5E5),
     onPrimaryContainer = Color(0xFF141414),
@@ -45,8 +45,8 @@ private val LightColors = lightColorScheme(
     surfaceContainerLow = Color(0xFFFAFAFA),
     surfaceContainerHigh = Color(0xFFEEEEEE),
     surfaceContainerHighest = Color(0xFFE3E3E3),
-    outline = Color(0xFF858585),
-    outlineVariant = Color(0xFFD6D6D6),
+    outline = Color(0xFF656565),
+    outlineVariant = Color(0xFF8C8C8C),
     inverseSurface = Color(0xFF222222),
     inverseOnSurface = Color(0xFFF5F5F5),
     error = Color(0xFFB83232),
@@ -56,14 +56,14 @@ private val LightColors = lightColorScheme(
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFFE5E5E5),
+    primary = Color.White,
     onPrimary = Color(0xFF141414),
-    primaryContainer = Color(0xFF2E2E2E),
-    onPrimaryContainer = Color(0xFFF0F0F0),
+    primaryContainer = Color(0xFF393939),
+    onPrimaryContainer = Color.White,
     secondary = Color(0xFFA8A8A8),
     onSecondary = Color(0xFF1A1A1A),
-    secondaryContainer = Color(0xFF262626),
-    onSecondaryContainer = Color(0xFFE0E0E0),
+    secondaryContainer = Color(0xFF343434),
+    onSecondaryContainer = Color.White,
     tertiary = Color(0xFF949494),
     onTertiary = Color(0xFF171717),
     tertiaryContainer = Color(0xFF242424),
@@ -78,8 +78,8 @@ private val DarkColors = darkColorScheme(
     surfaceContainerLow = Color(0xFF141414),
     surfaceContainerHigh = Color(0xFF232323),
     surfaceContainerHighest = Color(0xFF2C2C2C),
-    outline = Color(0xFF7A7A7A),
-    outlineVariant = Color(0xFF333333),
+    outline = Color(0xFFBDBDBD),
+    outlineVariant = Color(0xFF787878),
     inverseSurface = Color(0xFFE8E8E8),
     inverseOnSurface = Color(0xFF161616),
     error = Color(0xFFE57373),

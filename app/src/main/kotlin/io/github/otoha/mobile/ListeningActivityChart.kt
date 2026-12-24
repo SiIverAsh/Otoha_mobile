@@ -8,7 +8,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -267,7 +266,7 @@ internal fun ListeningActivityChart(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        border = MaterialTheme.colorScheme.panelBorder,
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
@@ -310,7 +309,7 @@ internal fun ListeningActivityChart(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.background.copy(alpha = 0.65f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    border = MaterialTheme.colorScheme.panelBorder,
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -795,7 +794,7 @@ internal fun ListeningDayScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                border = MaterialTheme.colorScheme.panelBorder,
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(18.dp),
@@ -853,6 +852,7 @@ internal fun ListeningDayScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = MaterialTheme.colorScheme.panelBorder,
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -885,6 +885,7 @@ internal fun ListeningDayScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = MaterialTheme.colorScheme.panelBorder,
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -930,6 +931,7 @@ internal fun ListeningDayScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = MaterialTheme.colorScheme.panelBorder,
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -998,6 +1000,7 @@ private fun ListeningDayWorkCard(
             ),
         shape = shape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = MaterialTheme.colorScheme.panelBorder,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),

@@ -142,7 +142,7 @@ private fun FacetPickerOption(
     Row(
         modifier = Modifier.fillMaxWidth().then(press.modifier)
             .clip(RoundedCornerShape(12.dp))
-            .selectionTint(isSelected, MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.62f))
+            .selectionTint(isSelected, MaterialTheme.colorScheme.secondaryContainer)
             .then(interaction)
             .padding(horizontal = 12.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
