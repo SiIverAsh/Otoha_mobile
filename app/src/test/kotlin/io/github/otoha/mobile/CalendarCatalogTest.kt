@@ -153,7 +153,10 @@ class CalendarCatalogTest {
         assertEquals(listOf(previous, replacement), results.last().works)
         assertEquals(listOf(CalendarPageFailure(21, 2, "访问验证（HTTP 503）")), results.last().failures)
         catalog.load(current, refresh = false) { results += it }
-        assertEquals(listOf(1 to 1, 11 to 1, 21 to 1, 21 to 1, 21 to 1, 21 to 2, 21 to 2), requests)
+        assertEquals(
+            listOf(1 to 1, 11 to 1, 21 to 1, 1 to 1, 11 to 1, 21 to 1, 21 to 1, 21 to 2, 21 to 2),
+            requests,
+        )
         assertEquals(CalendarResults(listOf(replacement), loading = false), results.last())
     }
 
