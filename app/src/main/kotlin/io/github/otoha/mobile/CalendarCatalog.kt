@@ -150,7 +150,7 @@ internal class CalendarSchedule(
     showRestricted: Boolean,
     follows: List<FollowSubscription>,
     onlyFollowing: Boolean,
-    today: LocalDate,
+    private val today: LocalDate,
 ) {
     private val names = follows.groupBy({ it.facet.kind }, { it.facet.name.trim().lowercase() })
         .mapValues { it.value.toSet() }
