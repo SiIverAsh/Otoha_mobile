@@ -69,7 +69,7 @@ internal fun SavedPreviews(bookmarks: List<CalendarBookmark>, onOpen: (DlsiteAnn
             AnnouncementCard(
                 work = bookmark.announcement,
                 saved = true,
-                released = bookmark.released,
+                released = bookmark.released || bookmark.announcement.released,
                 onOpen = { onOpen(bookmark.announcement) },
             )
         }
@@ -155,7 +155,7 @@ internal fun AnnouncementSheet(
     onDismiss: () -> Unit,
 ) {
     val uri = LocalUriHandler.current
-    val released = bookmark?.released == true
+    val released = bookmark?.released == true || work.released
     var expanded by remember(work) { mutableStateOf(false) }
     var introduction by remember(work) { mutableStateOf<IntroductionState>(IntroductionState.Loading) }
     var request by remember(work) { mutableIntStateOf(0) }

@@ -23,9 +23,12 @@ internal data class CalendarWindow(val month: YearMonth, val storefront: String,
 
 internal data class CalendarQuery(val month: YearMonth, val storefront: String, val today: LocalDate) {
     // DLsite groups previews by ten-day periods, including the full last week.
-    val windows: List<CalendarWindow> = seasonStarts.mapIndexedNotNull { index, start ->
-        val end = seasonStarts.getOrNull(index + 1)?.minus(1) ?: month.lengthOfMonth()
-        if (month.atDay(end) < today) null else CalendarWindow(month, storefront, start)
+    // Past periods of the current month are kept so released works stay
+    // visible; whole past months are not browsable.
+    val windows: List<CalendarWindow> = if (month < YearMonth.from(today)) {
+        emptyList()
+    } else {
+        seasonStarts.map { CalendarWindow(month, storefront, it) }
     }
 }
 
@@ -64,12 +67,17 @@ internal class CalendarCatalog(
     suspend fun load(query: CalendarQuery, refresh: Boolean, publish: (CalendarResults) -> Unit) {
         val windows = prepareWindows(query, refresh)
         val failures = mutableListOf<CalendarPageFailure>()
-        val today = query.today.toString()
         fun emit(loading: Boolean) {
             val works = linkedMapOf<String, DlsiteAnnouncement>()
             for (entry in windows.values) works.putAll(entry.visible)
-            val visible = works.values.filter { it.releaseDate.isEmpty() || it.releaseDate >= today }
-            publish(CalendarResults(visible, loading, failures.toList(), windows.values.sumOf { it.skippedCount }))
+            publish(
+                CalendarResults(
+                    works.values.toList(),
+                    loading,
+                    failures.toList(),
+                    windows.values.sumOf { it.skippedCount },
+                ),
+            )
         }
 
         if (windows.values.any { it.works.isNotEmpty() || it.previous.isNotEmpty() }) emit(loading = true)
@@ -133,12 +141,16 @@ internal class CalendarCatalog(
     }
 }
 
-/** Groups each visible voice work once, keeping approximate dates off the day grid. */
+/**
+ * Groups each visible voice work once, keeping approximate dates off the day
+ * grid and released works in their own period sections.
+ */
 internal class CalendarSchedule(
     works: List<DlsiteAnnouncement>,
     showRestricted: Boolean,
     follows: List<FollowSubscription>,
     onlyFollowing: Boolean,
+    today: LocalDate,
 ) {
     private val names = follows.groupBy({ it.facet.kind }, { it.facet.name.trim().lowercase() })
         .mapValues { it.value.toSet() }
@@ -150,9 +162,23 @@ internal class CalendarSchedule(
     private val visible = works.filter {
         (showRestricted || it.rating == ContentRating.GENERAL) && (!onlyFollowing || isFollowed(it))
     }
-    val dated = visible.filter { it.releaseDate.isNotEmpty() }.sortedBy { it.releaseDate }
+
+    // A dated work whose day has passed counts as released even before
+    // DLsite flips its label to on sale.
+    private fun isReleased(work: DlsiteAnnouncement): Boolean =
+        work.released || (work.releaseDate.isNotEmpty() && LocalDate.parse(work.releaseDate) < today)
+
+    val dated = visible.filter { !isReleased(it) && it.releaseDate.isNotEmpty() }.sortedBy { it.releaseDate }
     val byDate = dated.groupBy { LocalDate.parse(it.releaseDate) }
-    val pending = visible.filter { it.releaseDate.isEmpty() }.sortedBy { it.season }
+    val pending = visible.filter { !isReleased(it) && it.releaseDate.isEmpty() }.sortedBy { it.season }
+
+    /** Released works grouped by period start (1, 11 or 21), in period order. */
+    val releasedBySeason: Map<Int, List<DlsiteAnnouncement>> = visible.filter(::isReleased)
+        .groupBy { it.season }
+        .toSortedMap()
+        .mapValues { (_, released) ->
+            released.sortedWith(compareBy({ it.releaseDate.isEmpty() }, { it.releaseDate }, { it.title }))
+        }
 }
 
 internal val DlsiteAnnouncement.productUrl: String

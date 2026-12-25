@@ -36,14 +36,14 @@ class CalendarCatalogTest {
     private val actor = FacetValue(SourceId.ASMR18, FacetKind.ACTOR, "2", "Hana")
 
     @Test
-    fun windowsIncludeTheLastDayOfEachPeriodAndSkipPastMonths() {
+    fun windowsKeepPastPeriodsOfTheCurrentMonthAndSkipPastMonths() {
         fun seasons(day: Int) = query.copy(today = month.atDay(day)).windows.map { it.season }
 
         assertEquals(listOf(1, 11, 21), seasons(10))
-        assertEquals(listOf(11, 21), seasons(11))
-        assertEquals(listOf(11, 21), seasons(20))
-        assertEquals(listOf(21), seasons(21))
-        assertEquals(listOf(21), seasons(29))
+        assertEquals(listOf(1, 11, 21), seasons(11))
+        assertEquals(listOf(1, 11, 21), seasons(20))
+        assertEquals(listOf(1, 11, 21), seasons(21))
+        assertEquals(listOf(1, 11, 21), seasons(29))
         assertTrue(query.copy(month = month.minusMonths(1)).windows.isEmpty())
         assertEquals(listOf(1, 11, 21), query.copy(month = month.plusMonths(1)).windows.map { it.season })
     }
@@ -60,9 +60,10 @@ class CalendarCatalogTest {
             read = { window, page ->
                 requests += window.season to page
                 when {
+                    window.season == 1 -> DlsiteCalendarPage(emptyList(), hasNext = false)
                     window.season == 11 -> DlsiteCalendarPage(listOf(yesterday, today), hasNext = false)
                     page == 1 -> DlsiteCalendarPage(listOf(pending), hasNext = true, skippedCount = 1)
-                    requests.size == 3 -> throw SourceException("Unexpected page")
+                    requests.size == 4 -> throw SourceException("Unexpected page")
                     else -> DlsiteCalendarPage(listOf(confirmed), hasNext = false)
                 }
             },
@@ -71,17 +72,20 @@ class CalendarCatalogTest {
         )
         val results = mutableListOf<CalendarResults>()
         catalog.load(query, refresh = false) { results += it }
-        assertEquals(CalendarResults(listOf(today)), results.first())
-        assertEquals(listOf(today, pending), results.last().works)
+        assertEquals(CalendarResults(emptyList()), results.first())
+        assertEquals(listOf(yesterday, today, pending), results.last().works)
         assertFalse(results.last().loading)
         assertEquals(listOf(CalendarPageFailure(21, 2, "页面格式异常")), results.last().failures)
         assertEquals(1, results.last().skippedCount)
-        assertEquals(listOf(listOf(yesterday, today)), completed)
+        assertEquals(listOf(emptyList(), listOf(yesterday, today)), completed)
 
         catalog.load(query, refresh = false) { results += it }
-        assertEquals(listOf(11 to 1, 21 to 1, 21 to 2, 21 to 2), requests)
-        assertEquals(listOf(listOf(yesterday, today), listOf(confirmed)), completed)
-        assertEquals(CalendarResults(listOf(today, confirmed), loading = false, skippedCount = 1), results.last())
+        assertEquals(listOf(1 to 1, 11 to 1, 21 to 1, 21 to 2, 21 to 2), requests)
+        assertEquals(listOf(emptyList(), listOf(yesterday, today), listOf(confirmed)), completed)
+        assertEquals(
+            CalendarResults(listOf(yesterday, today, confirmed), loading = false, skippedCount = 1),
+            results.last(),
+        )
     }
 
     @Test
@@ -93,9 +97,11 @@ class CalendarCatalogTest {
             read = { window, page ->
                 requests += window.season to page
                 when {
+                    window.season == 1 -> DlsiteCalendarPage(emptyList(), hasNext = false)
                     window.season == 21 -> DlsiteCalendarPage(listOf(pending), hasNext = false)
                     page == 1 -> DlsiteCalendarPage(emptyList(), hasNext = true)
-                    requests.size == 2 -> throw SourceException("Busy", status = 429, retryAfter = "4")
+                    requests.count { it.first == 11 } == 2 ->
+                        throw SourceException("Busy", status = 429, retryAfter = "4")
                     else -> throw SocketTimeoutException("private host")
                 }
             },
@@ -105,7 +111,7 @@ class CalendarCatalogTest {
         )
         val results = mutableListOf<CalendarResults>()
         catalog.load(query, refresh = false) { results += it }
-        assertEquals(listOf(11 to 1, 11 to 2, 11 to 2, 11 to 2, 21 to 1), requests)
+        assertEquals(listOf(1 to 1, 11 to 1, 11 to 2, 11 to 2, 11 to 2, 21 to 1), requests)
         assertEquals(listOf(4_000L, 2_000L), waits)
         assertEquals(listOf(CalendarPageFailure(11, 2, "请求超时")), results.last().failures)
         assertEquals(listOf(pending), results.last().works)
@@ -116,16 +122,22 @@ class CalendarCatalogTest {
         val current = query.copy(today = month.atDay(21))
         val previous = announcement("RJ000001", season = 21, day = 24)
         val replacement = announcement("RJ000002", season = 21, day = 25)
-        val requests = mutableListOf<Int>()
+        val requests = mutableListOf<Pair<Int, Int>>()
+        var scripted = 0
         val catalog = CalendarCatalog(
-            read = { _, page ->
-                requests += page
-                when (requests.size) {
-                    1 -> DlsiteCalendarPage(listOf(previous), hasNext = false)
-                    2 -> throw IOException("Unavailable")
-                    3 -> DlsiteCalendarPage(listOf(replacement), hasNext = true)
-                    4 -> throw SourceException("Verification", status = 503, challenge = true)
-                    else -> DlsiteCalendarPage(emptyList(), hasNext = false)
+            read = { window, page ->
+                requests += window.season to page
+                if (window.season != 21) {
+                    DlsiteCalendarPage(emptyList(), hasNext = false)
+                } else {
+                    scripted++
+                    when (scripted) {
+                        1 -> DlsiteCalendarPage(listOf(previous), hasNext = false)
+                        2 -> throw IOException("Unavailable")
+                        3 -> DlsiteCalendarPage(listOf(replacement), hasNext = true)
+                        4 -> throw SourceException("Verification", status = 503, challenge = true)
+                        else -> DlsiteCalendarPage(emptyList(), hasNext = false)
+                    }
                 }
             },
             wait = { error("Unexpected retry") },
@@ -141,12 +153,12 @@ class CalendarCatalogTest {
         assertEquals(listOf(previous, replacement), results.last().works)
         assertEquals(listOf(CalendarPageFailure(21, 2, "访问验证（HTTP 503）")), results.last().failures)
         catalog.load(current, refresh = false) { results += it }
-        assertEquals(listOf(1, 1, 1, 2, 2), requests)
+        assertEquals(listOf(1 to 1, 11 to 1, 21 to 1, 21 to 1, 21 to 1, 21 to 2, 21 to 2), requests)
         assertEquals(CalendarResults(listOf(replacement), loading = false), results.last())
     }
 
     @Test
-    fun cachedPagesFilterPastDaysAndRespectRefreshExpiryAndStorefront() = runBlocking {
+    fun cachedPagesKeepPastDaysAndRespectRefreshExpiryAndStorefront() = runBlocking {
         var now = 0L
         val current = query.copy(today = month.atDay(21))
         val dated = announcement("RJ000001", season = 21, day = 21)
@@ -164,18 +176,19 @@ class CalendarCatalogTest {
         val results = mutableListOf<CalendarResults>()
         catalog.load(current, refresh = false) { results += it }
         assertEquals(listOf(dated, pending), results.last().works)
+        assertEquals(3, requests.size)
         now = Duration.ofMinutes(14).toMillis()
         catalog.load(current.copy(today = month.atDay(22)), refresh = false) { results += it }
-        assertEquals(listOf(pending), results.last().works)
-        assertEquals(1, requests.size)
+        assertEquals(listOf(dated, pending), results.last().works)
+        assertEquals(3, requests.size)
 
         now = Duration.ofMinutes(15).toMillis()
         catalog.load(current, refresh = false) {}
-        assertEquals(2, requests.size)
+        assertEquals(6, requests.size)
         catalog.load(current, refresh = true) {}
-        assertEquals(3, requests.size)
+        assertEquals(9, requests.size)
         catalog.load(current.copy(storefront = "girls"), refresh = false) {}
-        assertEquals(listOf("home", "home", "home", "girls"), requests.map { it.storefront })
+        assertEquals(List(9) { "home" } + List(3) { "girls" }, requests.map { it.storefront })
     }
 
     @Test
@@ -183,11 +196,11 @@ class CalendarCatalogTest {
         val current = query.copy(today = month.atEndOfMonth())
         val pending = announcement("RJ000001", season = 21)
         val results = mutableListOf<CalendarResults>()
-        val requests = mutableListOf<Int>()
+        val requests = mutableListOf<Pair<Int, Int>>()
         var completed = 0
         val catalog = CalendarCatalog(
-            read = { _, page ->
-                requests += page
+            read = { window, page ->
+                requests += window.season to page
                 if (requests.size == 2) awaitCancellation()
                 if (page == 1) DlsiteCalendarPage(listOf(pending), hasNext = true)
                 else DlsiteCalendarPage(emptyList(), hasNext = false)
@@ -202,8 +215,8 @@ class CalendarCatalogTest {
         assertEquals(CalendarResults(listOf(pending)), results.single())
         assertEquals(0, completed)
         catalog.load(current, refresh = false) { results += it }
-        assertEquals(listOf(1, 2, 2), requests)
-        assertEquals(1, completed)
+        assertEquals(listOf(1 to 1, 1 to 2, 1 to 2, 11 to 1, 11 to 2, 21 to 1, 21 to 2), requests)
+        assertEquals(3, completed)
         assertEquals(CalendarResults(listOf(pending), loading = false), results.last())
     }
 
@@ -220,13 +233,29 @@ class CalendarCatalogTest {
         )
         val works = listOf(restricted, late, wrongRole, first, second, early)
         val follows = listOf(FollowSubscription("a", circle), FollowSubscription("b", actor))
-        val followed = CalendarSchedule(works, showRestricted = false, follows = follows, onlyFollowing = true)
+        val followed = CalendarSchedule(works, false, follows, onlyFollowing = true, today = month.atDay(1))
         assertEquals(listOf(first, second), followed.dated)
         assertEquals(mapOf(month.atDay(4) to listOf(first, second)), followed.byDate)
         assertEquals(listOf(early, late), followed.pending)
-        val all = CalendarSchedule(works, showRestricted = true, follows = emptyList(), onlyFollowing = false)
+        val all = CalendarSchedule(works, true, emptyList(), onlyFollowing = false, today = month.atDay(1))
         assertEquals(listOf(first, second, wrongRole, restricted), all.dated)
         assertFalse(month.atDay(21) in all.byDate)
+    }
+
+    @Test
+    fun scheduleGroupsReleasedWorksByPeriodAndKeepsUpcomingSeparate() {
+        val onSale = announcement("RJ000001", season = 1).copy(released = true)
+        val pastDated = announcement("RJ000002", season = 11, day = 14)
+        val todayWork = announcement("RJ000003", season = 11, day = 20)
+        val upcoming = announcement("RJ000004", season = 21, day = 25)
+        val approximate = announcement("RJ000005", season = 21)
+        val overdueApproximate = announcement("RJ000006", season = 1)
+        val works = listOf(upcoming, approximate, pastDated, onSale, todayWork, overdueApproximate)
+        val schedule = CalendarSchedule(works, true, emptyList(), onlyFollowing = false, today = month.atDay(20))
+
+        assertEquals(listOf(todayWork, upcoming), schedule.dated)
+        assertEquals(listOf(overdueApproximate, approximate), schedule.pending)
+        assertEquals(mapOf(1 to listOf(onSale), 11 to listOf(pastDated)), schedule.releasedBySeason)
     }
 
     @Test

@@ -202,8 +202,8 @@ private fun CalendarMonth(
         results = results.copy(loading = true, failures = emptyList())
         catalog.load(query, refresh) { results = it }
     }
-    val schedule = remember(results.works, personal.showRestricted, personal.follows, following) {
-        CalendarSchedule(results.works, personal.showRestricted, personal.follows, following)
+    val schedule = remember(results.works, personal.showRestricted, personal.follows, following, today) {
+        CalendarSchedule(results.works, personal.showRestricted, personal.follows, following, today)
     }
     val works = if (day == null) schedule.dated else schedule.byDate[day].orEmpty()
     LazyColumn(
@@ -269,7 +269,11 @@ private fun CalendarMonth(
                 }
             }
         }
-        if (works.isEmpty() && (day != null || schedule.pending.isEmpty()) && !results.failed) {
+        if (
+            works.isEmpty() &&
+            (day != null || (schedule.pending.isEmpty() && schedule.releasedBySeason.isEmpty())) &&
+            !results.failed
+        ) {
             item(key = "empty") {
                 EmptyState(
                     when {
@@ -289,6 +293,25 @@ private fun CalendarMonth(
             item(key = "pending") { CalendarHeading("具体日期待定 · ${schedule.pending.size} 部") }
             items(schedule.pending, key = { it.workNumber }) { work ->
                 AnnouncementCard(work, saved = work.workNumber in saved, onOpen = { onOpen(work) })
+            }
+        }
+        if (day == null) {
+            // Released works only know their period, so they group by period
+            // instead of landing on a specific day.
+            schedule.releasedBySeason.forEach { (season, releasedWorks) ->
+                item(key = "released-$season") {
+                    CalendarHeading(
+                        "${month.monthValue}月${calendarSeasonLabel(season)} · 已发售 · ${releasedWorks.size} 部",
+                    )
+                }
+                items(releasedWorks, key = { it.workNumber }) { work ->
+                    AnnouncementCard(
+                        work,
+                        saved = work.workNumber in saved,
+                        released = true,
+                        onOpen = { onOpen(work) },
+                    )
+                }
             }
         }
     }

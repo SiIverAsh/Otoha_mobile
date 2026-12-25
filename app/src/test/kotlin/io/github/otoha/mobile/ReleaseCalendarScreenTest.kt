@@ -172,6 +172,26 @@ class ReleaseCalendarScreenTest {
         }
     }
 
+    @Test
+    fun releasedWorksOfTheCurrentMonthGroupByPeriod() {
+        val month = YearMonth.from(LocalDate.now(releaseTimeZone))
+        val released = preview(month, 2).copy(releaseDate = "", released = true)
+        val catalog = CalendarCatalog(
+            read = { window, _ ->
+                val works = if (window.month == month && window.season == 1) listOf(released) else emptyList()
+                DlsiteCalendarPage(works, hasNext = false)
+            },
+            introduction = { error("Introductions must be loaded on demand") },
+            onLoaded = {},
+        )
+        withCalendar(catalog) {
+            assertNotNull(node("即将发售 · 0 部"))
+            assertNotNull(node("${month.monthValue}月上旬 · 已发售 · 1 部"))
+            assertNotNull(node("已发售"))
+            assertNotNull(node("预告 2"))
+        }
+    }
+
     private fun assertDayCentered(day: String, label: String) {
         val cell = checkNotNull(node(label)).boundsInRoot
         val number = checkNotNull(root).semanticsOwner
