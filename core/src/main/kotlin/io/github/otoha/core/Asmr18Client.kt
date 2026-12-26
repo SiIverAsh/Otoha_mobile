@@ -147,7 +147,16 @@ class Asmr18Client(
     override suspend fun detail(ref: WorkRef): WorkDetail {
         require(ref.source == source) { "作品音源不匹配" }
         val url = Asmr18Parser.pageUrl(ref.pageUrl.ifBlank { "${Asmr18Parser.baseUrl}/${ref.id}/" })
-        val detail = Asmr18Parser.parseWork(url, request(url, source))
+        val html = request(url, source)
+        val detail = try {
+            Asmr18Parser.parseWork(url, html)
+        } catch (error: SourceException) {
+            // Newer works carry no statically parseable source on the main
+            // page; the standalone embed player still does.
+            val embed = if (error.noPlayableSource) Asmr18Parser.embedUrl(html) else null
+            if (embed == null) throw error
+            Asmr18Parser.parseWork(url, html, request(embed, source))
+        }
         val candidates = detail.tracks.filter { it.clipStartMs == null }
         if (candidates.isEmpty()) return detail
 

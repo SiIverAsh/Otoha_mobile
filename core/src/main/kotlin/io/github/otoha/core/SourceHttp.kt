@@ -35,6 +35,8 @@ class SourceException(
     val status: Int? = null,
     val retryAfter: String? = null,
     val challenge: Boolean = false,
+    /** The page parsed, but no supported playback source was found on it. */
+    val noPlayableSource: Boolean = false,
 ) : IOException(message)
 
 fun SourceId.requestHeaders(): Map<String, String> {
