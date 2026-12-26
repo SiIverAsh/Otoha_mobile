@@ -172,7 +172,7 @@ class MainViewModel internal constructor(
     )
 
     val store = app.store
-    val autoBackup = app.autoBackup
+    internal val autoBackup = app.autoBackup
     val player = PlayerConnection(app, store, deferInitialConnect = deferPlayerConnect)
     private val mutableState = MutableStateFlow(MainUi())
     val state = mutableState.asStateFlow()
