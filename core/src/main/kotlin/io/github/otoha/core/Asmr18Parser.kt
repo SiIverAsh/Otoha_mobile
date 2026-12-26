@@ -18,6 +18,25 @@ object Asmr18Parser {
     private val packed = Regex("\\}\\('(.*?)',(\\d+),(\\d+),'(.*?)'\\.split\\('\\|'\\),0,\\{\\}\\)\\)", RegexOption.DOT_MATCHES_ALL)
     private val word = Regex("\\b[0-9a-zA-Z]+\\b")
     private val mediaUrl = Regex("https?://[^\\s'\"\\\\<>]+\\.m3u8(?:\\?[^\\s'\"\\\\<>]*)?")
+    // WordPress exposes the post id in the body class, the shortlink and any
+    // embed reference; the body class names this work, so it wins.
+    private val postIdPatterns = listOf(
+        Regex("\\bpostid-([0-9]{1,10})\\b"),
+        Regex("asmr18\\.fans/embed/([0-9]{1,10})/"),
+        Regex("[?&]p=([0-9]{1,10})\\b"),
+        Regex("\\bid=[\"']post-([0-9]{1,10})[\"']"),
+    )
+
+    /**
+     * The standalone player page for this work, when the work page names its
+     * post id. Newer works initialize the main-page player lazily and carry no
+     * statically parseable source there, while the embed player still does.
+     */
+    fun embedUrl(html: String): String? {
+        val id = postIdPatterns.firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }
+            ?: return null
+        return "$baseUrl/embed/$id/"
+    }
 
     fun pageUrl(raw: String): String {
         val uri = try { URI(raw.trim()) } catch (_: Exception) {
@@ -234,7 +253,7 @@ object Asmr18Parser {
         return CatalogPage(works.values.toList(), page, next)
     }
 
-    fun parseWork(raw: String, html: String): WorkDetail {
+    fun parseWork(raw: String, html: String, embedHtml: String? = null): WorkDetail {
         val workRef = ref(raw)
         rejectChallenge(html)
         val document = Jsoup.parse(html, workRef.pageUrl)
@@ -290,11 +309,32 @@ object Asmr18Parser {
                 )
             }
         }
-        if (tracks.isEmpty()) throw SourceException("ASMR18 未找到受支持的 HLS 播放源，页面或 CDN 可能已变化")
+        if (tracks.isEmpty() && embedHtml != null) {
+            // The embed player is a single-version page; its sources keep the
+            // same whitelist. Chapters still come from the work page below.
+            rejectChallenge(embedHtml)
+            val urls = mediaUrl.findAll(unpack(embedHtml)).map { it.value }
+                .filter(::validMediaUrl).filter { seen.add(it) }.toList()
+            urls.forEachIndexed { urlIndex, url ->
+                val stableId = "embed-${urlIndex + 1}"
+                tracks += AudioTrack(
+                    id = stableId,
+                    title = if (urls.size > 1) "$title (${urlIndex + 1})" else title,
+                    url = url,
+                    directory = listOf(stableId),
+                    isHls = true,
+                )
+            }
+        }
+        if (tracks.isEmpty()) throw SourceException(
+            "ASMR18 未找到受支持的 HLS 播放源，页面或 CDN 可能已变化", noPlayableSource = true)
         // Page-level cues cannot be assigned to a particular version on multi-stream pages.
         val onlyTrack = tracks.singleOrNull()
         val scopedTracks = if (onlyTrack != null && onlyTrack.chapters.isEmpty()) {
             val chapters = parseChapterAnchors(chapterAnchors[null].orEmpty())
+                // An embed-sourced track is the only version, so cues scoped
+                // to the (source-less) main-page tab still belong to it.
+                .ifEmpty { parseChapterAnchors(document.select("#chapter a[data-value]")) }
                 .ifEmpty { parseAsmr18DescriptionChapters(document) }
             listOf(onlyTrack.copy(chapters = chapters))
         } else {

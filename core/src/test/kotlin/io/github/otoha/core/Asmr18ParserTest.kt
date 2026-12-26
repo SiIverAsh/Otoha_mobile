@@ -1,5 +1,6 @@
 package io.github.otoha.core
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -158,6 +159,68 @@ class Asmr18ParserTest {
         expectFailure<SourceException> {
             Asmr18Parser.parseWork("https://asmr18.fans/allages/rj123456/", "<h1>Missing</h1><script>https://evil.test/a.m3u8</script>")
         }
+    }
+
+    @Test fun embedPlayerSuppliesSourceWhenMainPageHasNone() {
+        // Newer works: lazy main-page player, one tab, chapter cues, no source.
+        val html = """
+            <body class="single postid-33666"><h1>New Work</h1>
+            <div class="tab_content" id="file1_content"><video></video>
+            <div id="chapter"><a data-value="0">Intro<span>00:00:00</span></a>
+            <a data-value="216">Second<span>00:03:36</span></a></div></div></body>
+        """.trimIndent()
+        assertEquals("https://asmr18.fans/embed/33666/", Asmr18Parser.embedUrl(html))
+        val missing = expectFailure<SourceException> {
+            Asmr18Parser.parseWork("https://asmr18.fans/boys/rj01726963/", html)
+        }
+        assertTrue(missing.noPlayableSource)
+
+        val embed = "<script>const src='https://cdn5.cloudintech.net/file/RJ01726963/full.m3u8';</script>"
+        val work = Asmr18Parser.parseWork("https://asmr18.fans/boys/rj01726963/", html, embed)
+        assertEquals(listOf("Intro", "Second"), work.tracks.map { it.title })
+        assertEquals(listOf(0L, 216_000L), work.tracks.map { it.clipStartMs })
+        assertTrue(work.tracks.all {
+            it.isHls && it.url == "https://cdn5.cloudintech.net/file/RJ01726963/full.m3u8"
+        })
+        assertEquals(setOf("embed-1"), work.tracks.map { it.sourceTrackId }.toSet())
+    }
+
+    @Test fun embedFallbackKeepsWhitelistAndEmbedUrlNeedsPostId() {
+        val html = "<h1>New Work</h1><link rel='shortlink' href='https://asmr18.fans/?p=34164'>"
+        assertEquals("https://asmr18.fans/embed/34164/", Asmr18Parser.embedUrl(html))
+        assertEquals("https://asmr18.fans/embed/19862/",
+            Asmr18Parser.embedUrl("<iframe src='https://asmr18.fans/embed/19862/'></iframe>"))
+        assertNull(Asmr18Parser.embedUrl("<h1>No ids here</h1>"))
+        // The body class names this work even if another embed is referenced.
+        assertEquals("https://asmr18.fans/embed/33666/", Asmr18Parser.embedUrl(
+            "<body class='postid-33666'><iframe src='https://asmr18.fans/embed/19862/'></iframe>"))
+        expectFailure<SourceException> {
+            Asmr18Parser.parseWork("https://asmr18.fans/boys/rj01709957/", html,
+                "<script>const src='https://evil.test/file/a.m3u8';</script>")
+        }
+    }
+
+    @Test fun detailFetchesEmbedOnlyWhenMainPageHasNoSource() = runBlocking {
+        val requests = mutableListOf<String>()
+        val client = Asmr18Client(request = { url, _ ->
+            requests += url
+            when (url) {
+                "https://asmr18.fans/boys/rj01726963/" -> """
+                    <body class="postid-33666"><h1>New Work</h1>
+                    <div class="tab_content" id="file1_content"><video></video>
+                    <div id="chapter"><a data-value="0">Intro</a>
+                    <a data-value="216">Second</a></div></div></body>
+                """.trimIndent()
+                "https://asmr18.fans/embed/33666/" ->
+                    "<script>const src='https://cdn5.cloudintech.net/file/RJ01726963/full.m3u8';</script>"
+                else -> error("Unexpected URL $url")
+            }
+        })
+        val detail = client.detail(Asmr18Parser.ref("https://asmr18.fans/boys/rj01726963/"))
+        assertEquals(
+            listOf("https://asmr18.fans/boys/rj01726963/", "https://asmr18.fans/embed/33666/"),
+            requests)
+        assertEquals(listOf("Intro", "Second"), detail.tracks.map { it.title })
     }
 
     @Test fun catalogDeduplicatesCardsAndDoesNotFollowRelatedCategories() {
