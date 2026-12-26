@@ -256,7 +256,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
     SubtitleOverlayPermissionObserver(vm.store)
     val state by vm.state.collectAsStateWithLifecycle()
     val personal by vm.store.data.collectAsStateWithLifecycle()
-    val autoBackup by (application as OtohaApplication).autoBackup.state.collectAsStateWithLifecycle()
+    val autoBackup by vm.autoBackup.state.collectAsStateWithLifecycle()
     val followCheck by vm.followCheck.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val incognito by vm.store.incognito.collectAsStateWithLifecycle()
@@ -749,12 +749,12 @@ private fun OtohaAppContent(vm: MainViewModel) {
                             onMessage = vm::message,
                             autoBackup = autoBackup,
                             onAutoBackupEnabled = { enabled ->
-                                val manager = (application as OtohaApplication).autoBackup
+                                val manager = vm.autoBackup
                                 manager.setEnabled(enabled)
                                 if (enabled) vm.viewModelScope.launch { manager.backupNow() }
                             },
                             onAutoBackupFolder = { uri ->
-                                val manager = (application as OtohaApplication).autoBackup
+                                val manager = vm.autoBackup
                                 manager.setFolder(uri)
                                 manager.setEnabled(true)
                                 vm.viewModelScope.launch {
@@ -764,7 +764,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 }
                             },
                             onAutoBackupNow = {
-                                val manager = (application as OtohaApplication).autoBackup
+                                val manager = vm.autoBackup
                                 vm.viewModelScope.launch {
                                     vm.message(
                                         if (manager.backupNow(force = true)) "备份完成"
