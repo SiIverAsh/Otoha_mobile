@@ -45,6 +45,7 @@ class OtohaApplication : Application(), ImageLoaderFactory {
             asyncLifecycleCheckpoints = true,
         )
     }
+    internal val autoBackup by lazy { AutoBackupManager(this, store) }
     internal val audioMeter = PlaybackAudioMeter()
     internal val crashReports by lazy { CrashReports(this) }
     internal val http by lazy { SourceHttp(httpClient) }
@@ -69,6 +70,7 @@ class OtohaApplication : Application(), ImageLoaderFactory {
             crashReports.prewarm()
             store.data.value
         }
+        autoBackup.start(appScope)
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)

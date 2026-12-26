@@ -145,6 +145,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -167,7 +168,10 @@ import io.github.otoha.core.WorkSummary
 import io.github.otoha.core.requestHeaders
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -252,6 +256,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
     SubtitleOverlayPermissionObserver(vm.store)
     val state by vm.state.collectAsStateWithLifecycle()
     val personal by vm.store.data.collectAsStateWithLifecycle()
+    val autoBackup by (application as OtohaApplication).autoBackup.state.collectAsStateWithLifecycle()
     val followCheck by vm.followCheck.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val incognito by vm.store.incognito.collectAsStateWithLifecycle()
@@ -741,7 +746,31 @@ private fun OtohaAppContent(vm: MainViewModel) {
                                 vm.store.importPersonalData(imported)
                                 vm.message("个人数据已导入")
                             },
-                            onMessage = vm::message)
+                            onMessage = vm::message,
+                            autoBackup = autoBackup,
+                            onAutoBackupEnabled = { enabled ->
+                                val manager = (application as OtohaApplication).autoBackup
+                                manager.setEnabled(enabled)
+                                if (enabled) vm.viewModelScope.launch { manager.backupNow() }
+                            },
+                            onAutoBackupFolder = { uri ->
+                                val manager = (application as OtohaApplication).autoBackup
+                                manager.setFolder(uri)
+                                manager.setEnabled(true)
+                                vm.viewModelScope.launch {
+                                    vm.message(
+                                        if (manager.backupNow(force = true)) "自动备份已开启，首次备份完成"
+                                        else "备份文件夹已选择，首次备份失败，请看设置里的提示")
+                                }
+                            },
+                            onAutoBackupNow = {
+                                val manager = (application as OtohaApplication).autoBackup
+                                vm.viewModelScope.launch {
+                                    vm.message(
+                                        if (manager.backupNow(force = true)) "备份完成"
+                                        else "备份失败，请看设置里的提示")
+                                }
+                            })
                     }
                 }
             }
@@ -2007,6 +2036,10 @@ private fun SettingsScreen(
     personalData: PersonalData = PersonalData(),
     onImportData: (PersonalData) -> Unit = {},
     onMessage: (String) -> Unit = {},
+    autoBackup: AutoBackupState = AutoBackupState(),
+    onAutoBackupEnabled: (Boolean) -> Unit = {},
+    onAutoBackupFolder: (android.net.Uri) -> Unit = {},
+    onAutoBackupNow: () -> Unit = {},
 ) {
     var clearOpen by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<PersonalData?>(null) }
@@ -2058,6 +2091,11 @@ private fun SettingsScreen(
             result.onSuccess { pendingImport = it }
                 .onFailure { onMessage(it.message ?: "导入失败，请确认备份文件格式") }
         }
+    }
+    val backupFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) onAutoBackupFolder(uri)
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -2130,6 +2168,39 @@ private fun SettingsScreen(
                     label = "导入备份",
                 )
                 OtohaOutlinedButton(onClick = { clearOpen = true }, label = "清除收听记录")
+            }
+            SettingSwitch(
+                "自动备份",
+                "数据变化后自动写入所选文件夹，卸载应用也不会丢；保留最近 7 天的每日备份",
+                autoBackup.enabled,
+                onAutoBackupEnabled,
+            )
+            Text(
+                when {
+                    autoBackup.folderUri == null -> "尚未选择备份文件夹"
+                    autoBackup.lastError != null -> "上次备份失败：${autoBackup.lastError}"
+                    autoBackup.lastBackupMs > 0L -> "备份文件夹：${autoBackup.folderName ?: "已选择"} · 上次备份 " +
+                        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+                            .withZone(ZoneId.systemDefault())
+                            .format(Instant.ofEpochMilli(autoBackup.lastBackupMs))
+                    else -> "备份文件夹：${autoBackup.folderName ?: "已选择"} · 尚未备份"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OtohaOutlinedButton(
+                    onClick = { backupFolderLauncher.launch(null) },
+                    label = if (autoBackup.folderUri == null) "选择备份文件夹" else "更换备份文件夹",
+                )
+                OtohaOutlinedButton(
+                    onClick = onAutoBackupNow,
+                    label = "立即备份",
+                    enabled = autoBackup.folderUri != null,
+                )
             }
         }
         HorizontalDivider()
