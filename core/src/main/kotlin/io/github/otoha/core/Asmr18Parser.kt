@@ -2,7 +2,12 @@ package io.github.otoha.core
 
 import java.net.URI
 import java.net.URLEncoder
+import java.util.Base64
 import java.util.Locale
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
@@ -15,6 +20,8 @@ object Asmr18Parser {
     val categories = setOf("allages", "boys", "girls")
     private val workPath = Regex("^/(boys|girls|allages)/(rj(?:[0-9]{8}|[0-9]{6}))/$")
     private val cdnHost = Regex("^cdn[0-9]+\\.cloudintech\\.net$")
+    private val signedDirectory = Regex("^/s/[A-Za-z0-9_-]+/[0-9]+/(RJ(?:[0-9]{8}|[0-9]{6}))/")
+    private val playlistFile = Regex("""[A-Za-z0-9_+().~-]+\.m3u8""")
     private val packed = Regex("\\}\\('(.*?)',(\\d+),(\\d+),'(.*?)'\\.split\\('\\|'\\),0,\\{\\}\\)\\)", RegexOption.DOT_MATCHES_ALL)
     private val word = Regex("\\b[0-9a-zA-Z]+\\b")
     private val mediaUrl = Regex("https?://[^\\s'\"\\\\<>]+\\.m3u8(?:\\?[^\\s'\"\\\\<>]*)?")
@@ -36,11 +43,15 @@ object Asmr18Parser {
         return WorkRef(SourceId.ASMR18, URI(url).path.trim('/'), url)
     }
 
+    private fun trustedCdn(uri: URI): Boolean =
+        uri.scheme == "https" && uri.rawUserInfo == null && uri.port == -1 &&
+            cdnHost.matches(uri.host.orEmpty())
+
     fun validMediaUrl(raw: String): Boolean = try {
         val uri = URI(raw)
-        uri.scheme == "https" && uri.rawUserInfo == null && uri.port == -1 &&
-            cdnHost.matches(uri.host.orEmpty()) && uri.path.startsWith("/file/") &&
-            uri.path.endsWith(".m3u8")
+        trustedCdn(uri) && uri.path.endsWith(".m3u8") &&
+            (uri.rawPath.startsWith("/file/") || signedDirectory.containsMatchIn(uri.rawPath)) &&
+            uri.path.split('/').none { it == ".." || it == "." }
     } catch (_: Exception) { false }
 
     private fun taxonomy(kind: FacetKind): String = when (kind) {
@@ -234,7 +245,68 @@ object Asmr18Parser {
         return CatalogPage(works.values.toList(), page, next)
     }
 
-    fun parseWork(raw: String, html: String): WorkDetail {
+    /** A published stream is either a legacy CDN URL or a file relative to the server's signed directory. */
+    internal data class Stream(
+        val id: String,
+        val title: String,
+        val chapters: List<Chapter>,
+        val location: String,
+        val needsBase: Boolean,
+    )
+
+    internal class WorkPage(val summary: WorkSummary, private val streams: List<Stream>) {
+        // Never take the API origin or the work number from an arbitrary script.
+        val playbackApi: String? = if (streams.any { it.needsBase }) {
+            "$baseUrl/wp-content/themes/ASMR18/api/play.php?v=${summary.workNumber}"
+        } else null
+
+        fun detail(response: String? = null): WorkDetail {
+            val base = if (playbackApi != null) signedBase(response.orEmpty(), summary.workNumber) else ""
+            val tracks = streams.flatMap { stream ->
+                val track = AudioTrack(
+                    id = stream.id,
+                    title = stream.title,
+                    url = if (stream.needsBase) base + stream.location else stream.location,
+                    directory = listOf(stream.id),
+                    isHls = true,
+                    chapters = stream.chapters,
+                )
+                splitChapters(track) ?: listOf(
+                    track.copy(chapters = track.chapters.distinctBy { it.startMs }.sortedBy { it.startMs }),
+                )
+            }
+            return WorkDetail(summary, tracks)
+        }
+    }
+
+    private fun signedBase(response: String, number: String): String {
+        val base = try {
+            val json = Json.parseToJsonElement(response) as? JsonObject
+            (json?.get("u") as? JsonPrimitive)?.content?.let { URI(it) }
+        } catch (_: SerializationException) {
+            null
+        } catch (_: java.net.URISyntaxException) {
+            null
+        }
+        if (base == null || !trustedCdn(base) || base.rawQuery != null || base.rawFragment != null ||
+            signedDirectory.matchEntire(base.rawPath)?.groupValues?.get(1) != number
+        ) throw SourceException("ASMR18 未返回有效的播放地址，请重试")
+        return base.toString()
+    }
+
+    // The player stores reversed ASCII strings as unpadded URL-safe Base64.
+    private fun playerField(value: String): String? {
+        if (value.length !in 1..1024) return null
+        return try {
+            Base64.getUrlDecoder().decode(value).toString(Charsets.US_ASCII).reversed()
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    fun parseWork(raw: String, html: String): WorkDetail = parseWorkPage(raw, html).detail()
+
+    internal fun parseWorkPage(raw: String, html: String): WorkPage {
         val workRef = ref(raw)
         rejectChallenge(html)
         val document = Jsoup.parse(html, workRef.pageUrl)
@@ -263,12 +335,16 @@ object Asmr18Parser {
         val tabs: List<Element> = if (selectedTabs.isEmpty()) listOf(document) else selectedTabs.toList()
         val chapterAnchors = document.select("#chapter a[data-value]").groupBy { it.closest(".tab_content") }
         val seen = mutableSetOf<String>()
-        val tracks = mutableListOf<AudioTrack>()
+        val streams = mutableListOf<Stream>()
         tabs.forEachIndexed { index, tab ->
-            val decoded = unpack(tab.html())
-            val urls = mediaUrl.findAll(decoded).map { it.value }.filter(::validMediaUrl)
-                .filter { seen.add(it) }.toList()
-            if (urls.isEmpty()) return@forEachIndexed
+            val files = tab.select("video[data-hls][data-file]").mapNotNull { video ->
+                if (playerField(video.attr("data-hls")) != number) return@mapNotNull null
+                playerField(video.attr("data-file"))?.takeIf(playlistFile::matches)
+            }
+            val locations = files.ifEmpty {
+                mediaUrl.findAll(unpack(tab.html())).map { it.value }.filter(::validMediaUrl).toList()
+            }.filter { seen.add(it) }
+            if (locations.isEmpty()) return@forEachIndexed
             val chapters = if (tab === document) emptyList() else {
                 parseChapterAnchors(chapterAnchors[tab].orEmpty())
                     .ifEmpty { parseAsmr18DescriptionChapters(tab) }
@@ -277,35 +353,25 @@ object Asmr18Parser {
             val labelFor = slot.removeSuffix("_content")
             val label = document.select("label[for]").firstOrNull { it.attr("for") == labelFor }
                 ?.text().orEmpty().trim().takeUnless { it == number || it.isBlank() } ?: title
-            urls.forEachIndexed { urlIndex, url ->
-                val stableId = "$slot-${urlIndex + 1}"
-                tracks += AudioTrack(
-                    id = stableId,
-                    title = if (urls.size > 1) "$label (${urlIndex + 1})" else label,
-                    url = url,
-                    // Tabs (and alternative URLs within a tab) remain separate versions.
-                    directory = listOf(stableId),
-                    isHls = true,
+            locations.forEachIndexed { urlIndex, location ->
+                streams += Stream(
+                    id = "$slot-${urlIndex + 1}",
+                    title = if (locations.size > 1) "$label (${urlIndex + 1})" else label,
                     chapters = chapters,
+                    location = location,
+                    needsBase = files.isNotEmpty(),
                 )
             }
         }
-        if (tracks.isEmpty()) throw SourceException("ASMR18 未找到受支持的 HLS 播放源，页面或 CDN 可能已变化")
+        if (streams.isEmpty()) throw SourceException("ASMR18 未找到受支持的 HLS 播放源，页面或 CDN 可能已变化")
         // Page-level cues cannot be assigned to a particular version on multi-stream pages.
-        val onlyTrack = tracks.singleOrNull()
-        val scopedTracks = if (onlyTrack != null && onlyTrack.chapters.isEmpty()) {
+        val single = streams.singleOrNull()
+        if (single != null && single.chapters.isEmpty()) {
             val chapters = parseChapterAnchors(chapterAnchors[null].orEmpty())
                 .ifEmpty { parseAsmr18DescriptionChapters(document) }
-            listOf(onlyTrack.copy(chapters = chapters))
-        } else {
-            tracks
+            streams[0] = single.copy(chapters = chapters)
         }
-        val playableTracks = scopedTracks.flatMap { track ->
-            splitChapters(track) ?: listOf(
-                track.copy(chapters = track.chapters.distinctBy { it.startMs }.sortedBy { it.startMs }),
-            )
-        }
-        return WorkDetail(summary, playableTracks)
+        return WorkPage(summary, streams)
     }
 
     // Follow Otoha's ASMR18SegmentsFromChapters: source cues must cover the

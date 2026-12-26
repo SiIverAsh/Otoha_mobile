@@ -922,6 +922,25 @@ class MainViewModelSourceTest {
     }
 
     @Test
+    fun asmr18PlaybackLookupFailureClearsLoadingAndAllowsReopeningTheSameWork() {
+        val pending = CompletableDeferred<WorkDetail>()
+        eighteen.loadDetail = { pending.await() }
+        viewModel.selectSource(eighteen.source)
+        viewModel.open(eighteen.work)
+        assertTrue(viewModel.state.value.detailLoading)
+        pending.completeExceptionally(IOException("Playback unavailable"))
+        assertFalse(viewModel.state.value.detailLoading)
+        assertNull(viewModel.state.value.detail)
+        assertEquals("Playback unavailable", viewModel.state.value.message)
+
+        eighteen.loadDetail = { eighteen.detail }
+        viewModel.open(eighteen.work)
+        assertEquals(eighteen.detail, viewModel.state.value.detail)
+        assertFalse(viewModel.state.value.detailLoading)
+        assertEquals(listOf(eighteen.work.ref, eighteen.work.ref), eighteen.detailRequests)
+    }
+
+    @Test
     fun sparseDetailShowsTracksBeforeItsSeriesArrivesAndReusesTheSeriesOnReopen() {
         val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
         var pending: Continuation<FacetValue?>? = null

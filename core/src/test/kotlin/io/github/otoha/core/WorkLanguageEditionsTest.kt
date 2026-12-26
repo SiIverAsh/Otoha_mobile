@@ -130,7 +130,7 @@ class WorkLanguageEditionsTest {
                 }]"""
                 "https://asmr18.fans/boys/rj01671143/" -> 200 to """
                     <h1>原版タイトル</h1>
-                    <script>const src='https://cdn3.cloudintech.net/file/RJ01671143/main.m3u8';</script>
+                    <video data-hls="MzQxMTc2MTBKUg" data-file="OHUzbS4zNDExNzYxMEpS"></video>
                 """.trimIndent()
                 "https://asmr18.fans/boys/rj01683353/" -> 404 to "Not found"
                 else -> error("Unexpected URL: $url")
@@ -156,6 +156,7 @@ class WorkLanguageEditionsTest {
             info.languageEditions.map { it.ref.id },
         )
         assertFalse(requests.any { "workno=RJ01671143" in it })
+        assertFalse(requests.any { "/api/play.php" in it })
         assertNull(http.getAsmr18LanguageEditions(current.copy(ref = WorkRef(SourceId.ASMR_ONE, "1683351"))))
     }
 

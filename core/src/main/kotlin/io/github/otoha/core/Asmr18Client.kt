@@ -147,7 +147,10 @@ class Asmr18Client(
     override suspend fun detail(ref: WorkRef): WorkDetail {
         require(ref.source == source) { "作品音源不匹配" }
         val url = Asmr18Parser.pageUrl(ref.pageUrl.ifBlank { "${Asmr18Parser.baseUrl}/${ref.id}/" })
-        val detail = Asmr18Parser.parseWork(url, request(url, source))
+        val html = request(url, source)
+        val page = withContext(Dispatchers.Default) { Asmr18Parser.parseWorkPage(url, html) }
+        // One fresh directory per detail request, shared by all versions and chapters.
+        val detail = page.detail(page.playbackApi?.let { request(it, source) })
         val candidates = detail.tracks.filter { it.clipStartMs == null }
         if (candidates.isEmpty()) return detail
 

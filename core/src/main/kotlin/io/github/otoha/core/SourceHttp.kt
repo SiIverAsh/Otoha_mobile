@@ -185,8 +185,9 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
         for (target in probeTargets.values.take(MAX_ASMR18_EDITION_PROBES)) {
             val candidateUrl = "${Asmr18Parser.baseUrl}/$category/${target.workNumber.lowercase( java.util.Locale.ROOT )}/"
             val html = readPublishedPage { readAsmr18Page(candidateUrl) } ?: continue
+            // Check for a supported player without requesting short-lived URLs for unselected editions.
             val parsed = withContext(Dispatchers.Default) {
-                runCatching { Asmr18Parser.parseWork(candidateUrl, html) }.getOrNull()
+                runCatching { Asmr18Parser.parseWorkPage(candidateUrl, html) }.getOrNull()
             } ?: continue
             siblings += PlayableEditionCandidate(
                 ref = parsed.summary.ref,
