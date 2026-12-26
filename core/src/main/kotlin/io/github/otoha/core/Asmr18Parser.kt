@@ -38,6 +38,29 @@ object Asmr18Parser {
         return "$baseUrl/embed/$id/"
     }
 
+    private val mediaCandidate =
+        Regex("https?://([^\\s'\"\\\\<>/]+)[^\\s'\"\\\\<>]*?\\.(m3u8|mp3|m4a|aac|ogg|mp4)\\b")
+
+    /**
+     * Host-level summary of every media-looking URL on the pages, for the
+     * no-source error. Paths and query strings are never included.
+     */
+    fun diagnoseNoSource(html: String, embedHtml: String?): String {
+        fun page(name: String, pageHtml: String?): String {
+            if (pageHtml == null) return "$name 未抓取"
+            val decoded = unpack(pageHtml)
+            val candidates = mediaCandidate.findAll(decoded)
+                .map { "${it.groupValues[1]}/*.${it.groupValues[2]}" }
+                .distinct().take(6).toList()
+            val packedCount = packed.findAll(pageHtml).count()
+            val m3u8Count = decoded.split(".m3u8").size - 1
+            return "$name ${pageHtml.length} 字符，打包脚本 $packedCount 个，" +
+                ".m3u8 出现 $m3u8Count 次，媒体候选 " +
+                if (candidates.isEmpty()) "无" else candidates.joinToString("、")
+        }
+        return "诊断：${page("主页面", html)}；${page("embed", embedHtml)}"
+    }
+
     fun pageUrl(raw: String): String {
         val uri = try { URI(raw.trim()) } catch (_: Exception) {
             throw IllegalArgumentException("请输入有效的 ASMR18 作品链接")

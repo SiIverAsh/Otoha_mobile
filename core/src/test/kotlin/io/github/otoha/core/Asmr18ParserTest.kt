@@ -223,6 +223,24 @@ class Asmr18ParserTest {
         assertEquals(listOf("Intro", "Second"), detail.tracks.map { it.title })
     }
 
+    @Test fun noSourceErrorCarriesHostLevelDiagnostics() = runBlocking {
+        val client = Asmr18Client(request = { url, _ ->
+            when (url) {
+                "https://asmr18.fans/boys/rj01726963/" ->
+                    "<body class='postid-33666'><h1>New Work</h1><video></video></body>"
+                "https://asmr18.fans/embed/33666/" ->
+                    "<script>const src='https://cdn9.example.net/media/full.m3u8?token=secret';</script>"
+                else -> error("Unexpected URL $url")
+            }
+        })
+        val error = expectFailure<SourceException> {
+            runBlocking { client.detail(Asmr18Parser.ref("https://asmr18.fans/boys/rj01726963/")) }
+        }
+        assertTrue(error.message.orEmpty().contains("cdn9.example.net/*.m3u8"))
+        assertFalse(error.message.orEmpty().contains("secret"))
+        assertFalse(error.message.orEmpty().contains("/media/"))
+    }
+
     @Test fun catalogDeduplicatesCardsAndDoesNotFollowRelatedCategories() {
         val html = """
             <link rel="next" href="https://asmr18.fans/allages/page/2/">

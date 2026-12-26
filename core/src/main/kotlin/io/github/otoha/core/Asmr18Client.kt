@@ -154,8 +154,21 @@ class Asmr18Client(
             // Newer works carry no statically parseable source on the main
             // page; the standalone embed player still does.
             val embed = if (error.noPlayableSource) Asmr18Parser.embedUrl(html) else null
-            if (embed == null) throw error
-            Asmr18Parser.parseWork(url, html, request(embed, source))
+            if (embed == null) {
+                if (!error.noPlayableSource) throw error
+                throw SourceException(
+                    "${error.message}（未找到 post id，${Asmr18Parser.diagnoseNoSource(html, null)}）",
+                    noPlayableSource = true)
+            }
+            val embedHtml = request(embed, source)
+            try {
+                Asmr18Parser.parseWork(url, html, embedHtml)
+            } catch (fallbackError: SourceException) {
+                if (!fallbackError.noPlayableSource) throw fallbackError
+                throw SourceException(
+                    "${fallbackError.message}（${Asmr18Parser.diagnoseNoSource(html, embedHtml)}）",
+                    noPlayableSource = true)
+            }
         }
         val candidates = detail.tracks.filter { it.clipStartMs == null }
         if (candidates.isEmpty()) return detail
