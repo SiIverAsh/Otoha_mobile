@@ -45,6 +45,19 @@ class WorkMetadataRequestTest {
     }
 
     @Test
+    fun releasedPreviewUsesTheProductPageForItsOriginalText() = runBlocking {
+        val requests = ConcurrentLinkedQueue<String>()
+        val productUrl = "https://www.dlsite.com/girls/work/=/product_id/RJ123456.html"
+        val http = respondWith(requests, """
+            <link rel="canonical" href="$productUrl">
+            <section class="c-productContent"><p>発売中</p></section>
+        """.trimIndent())
+        assertEquals(listOf<IntroductionBlock>(IntroductionBlock.Paragraph("発売中")),
+            http.getAnnouncementIntroduction(preview.onSale()))
+        assertEquals(productUrl, requests.single())
+    }
+
+    @Test
     fun previewLoadsTheOriginalAnnouncementAndRejectsAnotherEdition() = runBlocking {
         val requests = ConcurrentLinkedQueue<String>()
         val page = """

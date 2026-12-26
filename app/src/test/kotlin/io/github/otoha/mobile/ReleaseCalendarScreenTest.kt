@@ -172,6 +172,63 @@ class ReleaseCalendarScreenTest {
         }
     }
 
+    @Test
+    fun releasedWorksOfTheCurrentMonthGroupByPeriod() {
+        val month = YearMonth.from(LocalDate.now(releaseTimeZone))
+        val released = preview(month, 2).onSale()
+        val catalog = CalendarCatalog(
+            read = { window, _ ->
+                val works = if (window.month == month && window.season == 1) listOf(released) else emptyList()
+                DlsiteCalendarPage(works, hasNext = false)
+            },
+            introduction = { error("Introductions must be loaded on demand") },
+            onLoaded = {},
+        )
+        withCalendar(catalog) {
+            assertNotNull(node("即将发售 · 0 部"))
+            assertNotNull(node("${month.monthValue}月上旬 · 已发售 · 1 部"))
+            assertNotNull(node("已发售"))
+            assertNotNull(node("预告 2"))
+            click("上旬 · 1")
+            assertNotNull(node("上旬 · 已发售 · 1 部"))
+            assertNull(node("即将发售 · 0 部"))
+            click("查看整月")
+            assertNotNull(node("即将发售 · 0 部"))
+        }
+    }
+
+    @Test
+    fun previousMonthShowsReleasesByPeriodAndTodayResetsTheFilter() {
+        val today = LocalDate.now(releaseTimeZone)
+        val last = YearMonth.from(today).minusMonths(1)
+        val reads = mutableListOf<CalendarWindow>()
+        val catalog = CalendarCatalog(
+            read = { window, _ ->
+                reads += window
+                val works = if (window.month == last && window.season != 21) {
+                    listOf(preview(last, window.season).onSale())
+                } else emptyList()
+                DlsiteCalendarPage(works, hasNext = false)
+            },
+            introduction = { error("Unexpected introduction") },
+            onLoaded = {},
+        )
+        withCalendar(catalog) {
+            click("上个月")
+            assertEquals(listOf(1, 11, 21), reads.filter { it.month == last }.map { it.season })
+            assertNotNull(node("${last.year}年${last.monthValue}月"))
+            assertNull(node("即将发售 · 0 部"))
+            assertNotNull(node("预告 1"))
+            assertNotNull(node("预告 11"))
+            click("中旬 · 1")
+            assertNull(node("预告 1"))
+            assertNotNull(node("预告 11"))
+            click("今天")
+            assertNotNull(node("${today.monthValue}月${today.dayOfMonth}日 · 0 部"))
+            assertNull(node("预告 11"))
+        }
+    }
+
     private fun assertDayCentered(day: String, label: String) {
         val cell = checkNotNull(node(label)).boundsInRoot
         val number = checkNotNull(root).semanticsOwner
@@ -219,9 +276,9 @@ class ReleaseCalendarScreenTest {
     }
 
     private fun preview(month: YearMonth, day: Int) = DlsiteAnnouncement(
-        workNumber = "RJ12345$day",
+        workNumber = "RJ${123450 + day}",
         title = "预告 $day",
-        url = "https://www.dlsite.com/home/announce/=/product_id/RJ12345$day.html",
+        url = "https://www.dlsite.com/home/announce/=/product_id/RJ${123450 + day}.html",
         circle = "社团",
         actors = emptyList(),
         description = "",
@@ -229,6 +286,6 @@ class ReleaseCalendarScreenTest {
         releaseDate = month.atDay(day).toString(),
         rating = ContentRating.GENERAL,
         month = month.toString(),
-        season = 1,
+        season = seasonStarts.last { it <= day },
     )
 }

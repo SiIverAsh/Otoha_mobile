@@ -16,7 +16,7 @@ class DlsiteCalendarTest {
     private val month = YearMonth.of(2027, 1)
     private val query = DlsiteCalendarQuery(month, "home", 11)
 
-    @Test fun readsOnlyUpcomingVoiceWorksAndKeepsApproximateDatesSeparate() {
+    @Test fun readsVoiceWorksMarksOnSaleAsReleasedAndKeepsApproximateDatesSeparate() {
         val html = results(
             card("RJ01000001") +
                 card("RJ123456", "2027年01月中旬 発売予定") +
@@ -28,7 +28,7 @@ class DlsiteCalendarTest {
 
         assertFalse(page.hasNext)
         assertEquals(0, page.skippedCount)
-        assertEquals(listOf("RJ01000001", "RJ123456"), page.announcements.map { it.workNumber })
+        assertEquals(listOf("RJ01000001", "RJ123456", "RJ123457"), page.announcements.map { it.workNumber })
         val exact = page.announcements.first()
         assertEquals("星の声", exact.title)
         assertEquals("月光", exact.circle)
@@ -38,10 +38,15 @@ class DlsiteCalendarTest {
         assertEquals("https://www.dlsite.com/home/announce/=/product_id/RJ01000001.html", exact.url)
         assertEquals("2027-01-11", exact.releaseDate)
         assertEquals(ContentRating.GENERAL, exact.rating)
-        val approximate = page.announcements.last()
+        val approximate = page.announcements[1]
         assertEquals("", approximate.releaseDate)
         assertEquals("2027-01", approximate.month)
         assertEquals(11, approximate.season)
+        assertFalse(approximate.released)
+        val onSale = page.announcements.last()
+        assertTrue(onSale.released)
+        assertEquals("", onSale.releaseDate)
+        assertEquals(11, onSale.season)
     }
 
     @Test fun malformedCardsDoNotHideValidNeighborsOrLaterPages() {
@@ -55,14 +60,14 @@ class DlsiteCalendarTest {
             card("RJ123463", "発売予定時期：未定") +
             card("RJ123464")
         val page = query.parse(results(rows, pager(1, 2)), page = 1)
-        assertEquals(listOf("RJ123456", "RJ123464"), page.announcements.map { it.workNumber })
+        assertEquals(listOf("RJ123456", "RJ123462", "RJ123464"), page.announcements.map { it.workNumber })
         assertTrue(page.hasNext)
         assertEquals(4, page.skippedCount)
         assertFailsWith<SourceException> { query.parse(results(rows, pager(2, 1)), page = 1) }
     }
 
     @Test fun rejectsBrokenTemplatesButContinuesPastPagesWithNoEligibleWorks() {
-        val filtered = card("RJ123456", type = "AMT") + card("RJ123457", "販売中")
+        val filtered = card("RJ123456", type = "AMT") + card("RJ123457", "発売予定時期：未定")
         val bad = card("RJ123458", "invalid") + card("RJ123459").replace("work_category", "missing")
         assertFailsWith<SourceException> { query.parse(results(bad), page = 1) }
 
@@ -133,6 +138,8 @@ class DlsiteCalendarTest {
         val announcement = query.parse(html, page = 1).announcements.single()
         assertFalse(announcement.copy(workNumber = "RJ654321").isValid())
         assertFalse(announcement.copy(releaseDate = "2027-01-21").isValid())
+        assertFalse(announcement.copy(released = true).isValid())
+        assertTrue(announcement.copy(released = true, releaseDate = "").isValid())
         assertFalse(announcement.copy(month = "2027-13", releaseDate = "").isValid())
         assertFalse(announcement.copy(url = "https://www.dlsite.com.evil.test").isValid())
         assertFalse(announcement.copy(coverUrl = "http://img.dlsite.jp/cover.jpg").isValid())

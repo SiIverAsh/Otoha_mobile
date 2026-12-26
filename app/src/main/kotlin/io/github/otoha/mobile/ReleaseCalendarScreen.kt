@@ -144,7 +144,7 @@ internal fun ReleaseCalendarScreen(
                 CalendarSection.SCHEDULE -> CalendarMonth(
                     catalog = catalog,
                     personal = personal,
-                    saved = saved.keys,
+                    saved = saved,
                     onOpen = { preview = it },
                 )
             }
@@ -181,18 +181,20 @@ private fun rememberReleaseDay(): LocalDate {
 private fun CalendarMonth(
     catalog: CalendarCatalog,
     personal: PersonalData,
-    saved: Set<String>,
+    saved: Map<String, CalendarBookmark>,
     onOpen: (DlsiteAnnouncement) -> Unit,
 ) {
     val today = rememberReleaseDay()
     val current = YearMonth.from(today)
     val last = current.plusMonths(LAST_MONTH_OFFSET)
-    var chosenMonth by rememberSaveable { mutableStateOf(current) }
-    val month = chosenMonth.coerceIn(current, last)
+    var chosenMonth by rememberSaveable { mutableStateOf<YearMonth?>(null) }
+    val month = chosenMonth?.coerceAtMost(last) ?: current
     var store by rememberSaveable { mutableStateOf(CalendarStore.HOME) }
     val storefront = if (personal.showRestricted) store else CalendarStore.HOME
     var following by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    var selectedPeriod by rememberSaveable(month, storefront) { mutableStateOf<Int?>(null) }
+    val period = selectedPeriod
     val day = selected?.takeIf { YearMonth.from(it) == month && it >= today }
     val query = CalendarQuery(month, storefront.path, today)
     var results by remember(query) { mutableStateOf(CalendarResults()) }
@@ -202,10 +204,18 @@ private fun CalendarMonth(
         results = results.copy(loading = true, failures = emptyList())
         catalog.load(query, refresh) { results = it }
     }
-    val schedule = remember(results.works, personal.showRestricted, personal.follows, following) {
-        CalendarSchedule(results.works, personal.showRestricted, personal.follows, following)
+    val schedule = remember(results.works, personal.showRestricted, personal.follows, following, today, saved) {
+        val announcements = results.works.map { work ->
+            if (saved[work.workNumber]?.released == true) work.onSale() else work
+        }
+        CalendarSchedule(announcements, personal.showRestricted, personal.follows, following, today)
     }
-    val works = if (day == null) schedule.dated else schedule.byDate[day].orEmpty()
+    val wholeMonth = day == null && period == null
+    val works = when {
+        day != null -> schedule.byDate[day].orEmpty()
+        period != null -> schedule.releasedBySeason[period].orEmpty()
+        else -> schedule.dated
+    }
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -216,12 +226,16 @@ private fun CalendarMonth(
                 selected = day,
                 schedule = schedule,
                 onMonth = {
-                    chosenMonth = it
+                    chosenMonth = it.takeUnless { target -> target == current }
                     selected = null
                 },
-                onSelect = { selected = if (day == it) null else it },
+                onSelect = {
+                    selectedPeriod = null
+                    selected = if (day == it) null else it
+                },
                 onToday = {
-                    chosenMonth = current
+                    selectedPeriod = null
+                    chosenMonth = null
                     selected = today
                 },
             )
@@ -241,10 +255,32 @@ private fun CalendarMonth(
                     OtohaTextButton(onClick = { request++ }, label = if (results.failed) "重试" else "刷新")
                 }
             }
+            if (schedule.releasedBySeason.isNotEmpty() || period != null) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("发售记录", style = MaterialTheme.typography.labelLarge)
+                    seasonStarts.forEach { start ->
+                        val count = schedule.releasedBySeason[start].orEmpty().size
+                        if (count > 0 || period == start) {
+                            OtohaFilterChip(
+                                selected = period == start,
+                                onClick = {
+                                    selected = null
+                                    selectedPeriod = if (period == start) null else start
+                                },
+                                label = "${calendarSeasonLabel(start)} · $count",
+                            )
+                        }
+                    }
+                }
+            }
             results.failures.forEach { failure ->
-                val period = calendarSeasonLabel(failure.season)
+                val label = calendarSeasonLabel(failure.season)
                 Text(
-                    "${period}第 ${failure.page} 页加载失败 · ${failure.reason}",
+                    "${label}第 ${failure.page} 页加载失败 · ${failure.reason}",
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -257,19 +293,30 @@ private fun CalendarMonth(
                 )
             }
         }
-        item(key = "day-heading") {
+        if (month >= current || !wholeMonth) item(key = "day-heading") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val label = if (day == null) "即将发售" else "${day.monthValue}月${day.dayOfMonth}日"
+                val label = when {
+                    day != null -> "${day.monthValue}月${day.dayOfMonth}日"
+                    period != null -> "${calendarSeasonLabel(period)} · 已发售"
+                    else -> "即将发售"
+                }
                 CalendarHeading("$label · ${works.size} 部", Modifier.weight(1f))
-                if (day != null) {
-                    OtohaTextButton(onClick = { selected = null }, label = "查看整月")
+                if (!wholeMonth) {
+                    OtohaTextButton(onClick = {
+                        selected = null
+                        selectedPeriod = null
+                    }, label = "查看整月")
                 } else {
                     Text("预计日期 · 日本时间", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.secondary)
                 }
             }
         }
-        if (works.isEmpty() && (day != null || schedule.pending.isEmpty()) && !results.failed) {
+        if (
+            works.isEmpty() &&
+            (!wholeMonth || (schedule.pending.isEmpty() && schedule.releasedBySeason.isEmpty())) &&
+            !results.failed
+        ) {
             item(key = "empty") {
                 EmptyState(
                     when {
@@ -277,7 +324,8 @@ private fun CalendarMonth(
                         following && personal.follows.isEmpty() -> "关注社团或声优后，就能在这里查看他们的预告。"
                         following -> "所选时间暂无关注的社团或声优预告"
                         day != null -> "这一天暂无音声预告"
-                        else -> "这个月暂无新的音声预告"
+                        period != null -> "这一旬暂无已发售作品"
+                        else -> "这个月暂无音声预告"
                     },
                 )
             }
@@ -285,10 +333,24 @@ private fun CalendarMonth(
         items(works, key = { it.workNumber }) { work ->
             AnnouncementCard(work, saved = work.workNumber in saved, onOpen = { onOpen(work) })
         }
-        if (day == null && schedule.pending.isNotEmpty()) {
+        if (wholeMonth && schedule.pending.isNotEmpty()) {
             item(key = "pending") { CalendarHeading("具体日期待定 · ${schedule.pending.size} 部") }
             items(schedule.pending, key = { it.workNumber }) { work ->
                 AnnouncementCard(work, saved = work.workNumber in saved, onOpen = { onOpen(work) })
+            }
+        }
+        if (wholeMonth) {
+            // Released works only know their period, so they group by period
+            // instead of landing on a specific day.
+            schedule.releasedBySeason.forEach { (season, releasedWorks) ->
+                item(key = "released-$season") {
+                    CalendarHeading(
+                        "${month.monthValue}月${calendarSeasonLabel(season)} · 已发售 · ${releasedWorks.size} 部",
+                    )
+                }
+                items(releasedWorks, key = { it.workNumber }) { work ->
+                    AnnouncementCard(work, saved = work.workNumber in saved, onOpen = { onOpen(work) })
+                }
             }
         }
     }
@@ -344,7 +406,7 @@ private fun MonthGrid(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 CalendarHeading("${month.year}年${month.monthValue}月", Modifier.weight(1f).padding(start = 8.dp))
                 OtohaTextButton(onClick = onToday, label = "今天")
-                OtohaIconButton(onClick = { onMonth(month.minusMonths(1)) }, enabled = month > current) {
+                OtohaIconButton(onClick = { onMonth(month.minusMonths(1)) }, enabled = month > YearMonth.of(1, 1)) {
                     Icon(painterResource(R.drawable.ic_player_expand), "上个月", Modifier.rotate(90f))
                 }
                 OtohaIconButton(
@@ -354,6 +416,8 @@ private fun MonthGrid(
                     Icon(painterResource(R.drawable.ic_player_expand), "下个月", Modifier.rotate(-90f))
                 }
             }
+            // Historical announcements only have a period. Use the period controls below the header.
+            if (month < current) return@Column
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 weekdays.forEach {
                     Text(it, Modifier.weight(1f), textAlign = TextAlign.Center,

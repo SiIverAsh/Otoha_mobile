@@ -19,6 +19,7 @@ private const val MAX_CALENDAR_PAGES = 100
  * A voice work announced for [month] (yyyy-MM) on DLsite.
  * [season] is the first day of the published period (1, 11 or 21).
  * [releaseDate] is yyyy-MM-dd or empty for an approximate date.
+ * DLsite replaces the scheduled date with a sale label for [released] works.
  */
 @Serializable
 data class DlsiteAnnouncement(
@@ -33,7 +34,14 @@ data class DlsiteAnnouncement(
     val rating: ContentRating,
     val month: String,
     val season: Int,
+    val released: Boolean = false,
 ) {
+    val productUrl: String get() = url.replace("/announce/", "/work/")
+    val detailUrl: String get() = if (released) productUrl else url
+
+    /** Apply a confirmed sale without presenting a scheduled date as the actual release day. */
+    fun onSale(): DlsiteAnnouncement = if (released) this else copy(releaseDate = "", released = true)
+
     /** Checks an imported edition's dates and external links. */
     fun isValid(): Boolean {
         if (!announcementNumber.matches(workNumber) || title.isBlank() || season !in seasonNames) return false
@@ -45,6 +53,7 @@ data class DlsiteAnnouncement(
             return false
         }
         if (period.year !in 1..9999) return false
+        if (released && releaseDate.isNotEmpty()) return false
         if (releaseDate.isEmpty()) return true
         val day = releaseDate.takeLast(2).toIntOrNull() ?: return false
         if (!period.isValidDay(day) || period.atDay(day).toString() != releaseDate) return false
@@ -136,9 +145,10 @@ internal class DlsiteCalendarQuery(
         val category = card.selectFirst(".work_category") ?: throw SourceException("DLsite 预告缺少作品类型")
         if (!category.hasClass("type_SOU")) return null
         val expected = card.selectFirst(".expected_date")?.text() ?: throw SourceException("DLsite 预告缺少预计发售日")
-        // Past periods still contain works already on sale or postponed.
-        if (expected == "販売中" || expected.endsWith("未定")) return null
-        val date = parseDate(expected)
+        // DLsite keeps on-sale and postponed works in the original period.
+        val onSale = expected == "販売中"
+        if (expected.endsWith("未定")) return null
+        val date = if (onSale) "" else parseDate(expected)
         val link = card.selectFirst(".work_name > a[href]") ?: throw SourceException("DLsite 预告缺少作品链接")
         val url = link.absUrl("href")
         val number = url.substringAfterLast('/').removeSuffix(".html")
@@ -166,6 +176,7 @@ internal class DlsiteCalendarQuery(
             },
             month = month.toString(),
             season = season,
+            released = onSale,
         )
         if (!announcement.isValid()) throw SourceException("DLsite 预告作品资料无效")
         return announcement

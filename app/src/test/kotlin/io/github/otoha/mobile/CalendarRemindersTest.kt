@@ -29,6 +29,23 @@ class CalendarRemindersTest {
     private var now = Instant.parse("2027-01-10T15:00:00Z").toEpochMilli()
 
     @Test
+    fun archivedBookmarksStayReadAndExistingPreviewsNotifyOnceOnSale() = runBlocking {
+        val store = openStore()
+        store.setCalendarBookmarked(midMonth.onSale(), bookmarked = true)
+        store.setCalendarBookmarked(exact, bookmarked = true)
+        store.refreshCalendarBookmarks(listOf(exact.onSale(), midMonth.onSale()))
+        assertEquals(listOf(exact.onSale()), store.unread())
+        assertTrue(store.data.value.calendarBookmarks.all { it.released })
+        store.acknowledgeCalendarReleases(setOf(exact.workNumber))
+        store.refreshCalendarBookmarks(listOf(exact, midMonth.onSale()))
+        val reopened = openStore()
+        val checker = checker(reopened) { error("Confirmed releases should not be checked again") }
+        assertEquals(0, checker.check(force = true))
+        assertTrue(reopened.unread().isEmpty())
+        assertTrue(reopened.data.value.calendarBookmarks.all { it.released })
+    }
+
+    @Test
     fun scheduledDatesStartChecksInJapanAndOnlyConfirmedReleasesBecomeUnread() = runBlocking {
         val store = openStore()
         val later = exact.copy(releaseDate = "2027-01-12")
@@ -74,6 +91,7 @@ class CalendarRemindersTest {
         store.setCalendarBookmarked(exact, bookmarked = true)
         store.setCalendarBookmarked(restricted, bookmarked = true)
         val checker = checker(store) { true }
+        store.refreshCalendarBookmarks(listOf(restricted.onSale()))
         checker.check()
         assertEquals(listOf(exact), store.unread())
         store.setRestricted(true)

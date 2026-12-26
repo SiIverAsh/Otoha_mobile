@@ -393,7 +393,7 @@ class AppStore(
             val current = bookmarks.firstOrNull { it.announcement.workNumber == announcement.workNumber }
             when {
                 bookmarked && current == null -> data.copy(
-                    calendarBookmarks = listOf(CalendarBookmark(announcement)) + bookmarks,
+                    calendarBookmarks = listOf(CalendarBookmark(announcement, released = announcement.released)) + bookmarks,
                 )
                 !bookmarked && current != null -> data.copy(calendarBookmarks = bookmarks - current)
                 else -> data
@@ -408,7 +408,10 @@ class AppStore(
             val bookmarks = data.calendarBookmarks.map { bookmark ->
                 val previous = bookmark.announcement
                 val next = latest[previous.workNumber] ?: return@map bookmark
-                if (bookmark.released || next == previous) return@map bookmark
+                if (bookmark.released || next == previous || !bookmark.visible(data.showRestricted)) return@map bookmark
+                if (next.released) {
+                    return@map bookmark.copy(announcement = next, released = true, unread = true)
+                }
                 val rescheduled = next.month != previous.month || next.season != previous.season ||
                     next.releaseDate != previous.releaseDate
                 bookmark.copy(announcement = next, checkedAtMs = if (rescheduled) null else bookmark.checkedAtMs)

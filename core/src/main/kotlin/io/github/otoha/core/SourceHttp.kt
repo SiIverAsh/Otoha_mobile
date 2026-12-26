@@ -241,7 +241,7 @@ class SourceHttp(private val client: OkHttpClient = OkHttpClient.Builder()
 
     /** Fetches original text and illustrations only for the opened preview. */
     suspend fun getAnnouncementIntroduction(announcement: DlsiteAnnouncement): List<IntroductionBlock> {
-        val url = announcement.url.toHttpUrl()
+        val url = announcement.detailUrl.toHttpUrl()
         require(url.isHttps && url.host == "www.dlsite.com" && url.port == 443)
         val html = readPublishedPage { fetchDlsitePage(url) } ?: return emptyList()
         return withContext(Dispatchers.Default) {

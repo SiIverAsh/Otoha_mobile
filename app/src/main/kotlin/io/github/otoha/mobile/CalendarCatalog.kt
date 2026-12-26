@@ -17,16 +17,15 @@ import kotlinx.coroutines.ensureActive
 
 private const val MAX_CACHED_WINDOWS = 9
 private const val CALENDAR_CACHE_MS = 15 * 60 * 1_000L
-private val seasonStarts = listOf(1, 11, 21)
+internal val seasonStarts = listOf(1, 11, 21)
 
 internal data class CalendarWindow(val month: YearMonth, val storefront: String, val season: Int)
 
 internal data class CalendarQuery(val month: YearMonth, val storefront: String, val today: LocalDate) {
-    // DLsite groups previews by ten-day periods, including the full last week.
-    val windows: List<CalendarWindow> = seasonStarts.mapIndexedNotNull { index, start ->
-        val end = seasonStarts.getOrNull(index + 1)?.minus(1) ?: month.lengthOfMonth()
-        if (month.atDay(end) < today) null else CalendarWindow(month, storefront, start)
-    }
+    // A long archive must not delay the current and upcoming previews.
+    private val currentSeason = seasonStarts.last { it <= today.dayOfMonth }
+    val windows = seasonStarts.sortedBy { month == YearMonth.from(today) && it < currentSeason }
+        .map { CalendarWindow(month, storefront, it) }
 }
 
 internal data class CalendarPageFailure(val season: Int, val page: Int, val reason: String)
@@ -64,12 +63,17 @@ internal class CalendarCatalog(
     suspend fun load(query: CalendarQuery, refresh: Boolean, publish: (CalendarResults) -> Unit) {
         val windows = prepareWindows(query, refresh)
         val failures = mutableListOf<CalendarPageFailure>()
-        val today = query.today.toString()
         fun emit(loading: Boolean) {
             val works = linkedMapOf<String, DlsiteAnnouncement>()
             for (entry in windows.values) works.putAll(entry.visible)
-            val visible = works.values.filter { it.releaseDate.isEmpty() || it.releaseDate >= today }
-            publish(CalendarResults(visible, loading, failures.toList(), windows.values.sumOf { it.skippedCount }))
+            publish(
+                CalendarResults(
+                    works.values.toList(),
+                    loading,
+                    failures.toList(),
+                    windows.values.sumOf { it.skippedCount },
+                ),
+            )
         }
 
         if (windows.values.any { it.works.isNotEmpty() || it.previous.isNotEmpty() }) emit(loading = true)
@@ -133,12 +137,16 @@ internal class CalendarCatalog(
     }
 }
 
-/** Groups each visible voice work once, keeping approximate dates off the day grid. */
+/**
+ * Groups each visible voice work once, keeping approximate dates off the day
+ * grid and released works in their own period sections.
+ */
 internal class CalendarSchedule(
     works: List<DlsiteAnnouncement>,
     showRestricted: Boolean,
     follows: List<FollowSubscription>,
     onlyFollowing: Boolean,
+    today: LocalDate,
 ) {
     private val names = follows.groupBy({ it.facet.kind }, { it.facet.name.trim().lowercase() })
         .mapValues { it.value.toSet() }
@@ -150,13 +158,21 @@ internal class CalendarSchedule(
     private val visible = works.filter {
         (showRestricted || it.rating == ContentRating.GENERAL) && (!onlyFollowing || isFollowed(it))
     }
-    val dated = visible.filter { it.releaseDate.isNotEmpty() }.sortedBy { it.releaseDate }
-    val byDate = dated.groupBy { LocalDate.parse(it.releaseDate) }
-    val pending = visible.filter { it.releaseDate.isEmpty() }.sortedBy { it.season }
-}
 
-internal val DlsiteAnnouncement.productUrl: String
-    get() = url.replace("/announce/", "/work/")
+    // A scheduled day can pass before a delayed work goes on sale.
+    private val todayLabel = today.toString()
+    private val scheduled = visible.filterNot { it.released }.partition {
+        it.releaseDate.isNotEmpty() && it.releaseDate >= todayLabel
+    }
+    val dated = scheduled.first.sortedBy { it.releaseDate }
+    val byDate = dated.groupBy { LocalDate.parse(it.releaseDate) }
+    val pending = scheduled.second.sortedBy { it.season }
+
+    /** Released works grouped by period start (1, 11 or 21), in period order. */
+    val releasedBySeason = visible.filter { it.released }
+        .groupBy { it.season }
+        .toSortedMap()
+}
 
 /** Combines creator notices and saved previews without double-counting the same DLsite sale. */
 internal fun PersonalData.calendarUpdates(): List<FollowUpdate> {

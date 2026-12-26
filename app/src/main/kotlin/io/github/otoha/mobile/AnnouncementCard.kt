@@ -69,7 +69,7 @@ internal fun SavedPreviews(bookmarks: List<CalendarBookmark>, onOpen: (DlsiteAnn
             AnnouncementCard(
                 work = bookmark.announcement,
                 saved = true,
-                released = bookmark.released,
+                released = bookmark.released || bookmark.announcement.released,
                 onOpen = { onOpen(bookmark.announcement) },
             )
         }
@@ -80,7 +80,7 @@ internal fun SavedPreviews(bookmarks: List<CalendarBookmark>, onOpen: (DlsiteAnn
 internal fun AnnouncementCard(
     work: DlsiteAnnouncement,
     saved: Boolean,
-    released: Boolean = false,
+    released: Boolean = work.released,
     onOpen: () -> Unit,
 ) {
     val press = rememberButtonPress()
@@ -155,14 +155,14 @@ internal fun AnnouncementSheet(
     onDismiss: () -> Unit,
 ) {
     val uri = LocalUriHandler.current
-    val released = bookmark?.released == true
+    val released = bookmark?.released == true || work.released
     var expanded by remember(work) { mutableStateOf(false) }
     var introduction by remember(work) { mutableStateOf<IntroductionState>(IntroductionState.Loading) }
     var request by remember(work) { mutableIntStateOf(0) }
-    LaunchedEffect(work, request) {
+    LaunchedEffect(work, released, request) {
         if (request > 0) {
             introduction = IntroductionState.Loading
-            introduction = loadWorkIntroduction(work, catalog.introduction)
+            introduction = loadWorkIntroduction(if (released) work.onSale() else work, catalog.introduction)
         }
     }
     ModalBottomSheet(
