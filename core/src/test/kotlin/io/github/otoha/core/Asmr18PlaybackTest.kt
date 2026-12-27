@@ -15,6 +15,7 @@ class Asmr18PlaybackTest {
     private val ref = Asmr18Parser.ref(pageUrl)
     private val api = "https://asmr18.fans/wp-content/themes/ASMR18/api/play.php?v=RJ01784580"
     private val base = "https://cdn3.cloudintech.net/s/test_-token/1900000000/RJ01784580/"
+    private val hlsBase = "https://hls.asmr18.fans/s/fresh_-token/1900000001/RJ01784580/"
     private val html = """
         <h1>Example</h1>
         <label for="file1">RJ01784580</label>
@@ -37,7 +38,7 @@ class Asmr18PlaybackTest {
             }
         })
         val first = client.detail(ref)
-        directory = base.replace("test_-token", "renewed")
+        directory = hlsBase
         val refreshed = client.detail(ref)
 
         assertEquals(listOf(pageUrl, api, pageUrl, api), requests)
@@ -45,6 +46,8 @@ class Asmr18PlaybackTest {
         assertEquals(first.tracks, first.queueFor(first.tracks.last()))
         assertTrue(first.tracks.all { it.url == base + "RJ01784580.m3u8" && it.isHls })
         assertTrue(refreshed.tracks.all { it.url == directory + "RJ01784580.m3u8" })
+        assertEquals(first.tracks.map { it.id }, refreshed.tracks.map { it.id })
+        assertEquals(first.tracks.map { it.clipStartMs }, refreshed.tracks.map { it.clipStartMs })
         val legacy = Asmr18Parser.parseWork(pageUrl, html.replace(
             Regex("<video.*?</video>"),
             "<script>src='https://cdn3.cloudintech.net/file/RJ01784580/RJ01784580.m3u8'</script>",
@@ -107,11 +110,30 @@ class Asmr18PlaybackTest {
         }
     }
 
+    @Test fun firstPartyHlsHostOnlyAcceptsSignedPlaylistsForTheRequestedWork() {
+        val page = Asmr18Parser.parseWorkPage(pageUrl, html)
+        val detail = page.detail("""{"u":"$hlsBase"}""")
+        assertEquals(2, detail.tracks.size)
+        assertTrue(detail.tracks.all { Asmr18Parser.validMediaUrl(it.url) })
+        for (bad in listOf(
+            hlsBase.replace("https:", "http:"), hlsBase.replace("hls.", "user@hls."),
+            hlsBase.replace(".fans/", ".fans.evil.test/"), hlsBase.replace(".fans/", ".fans:9443/"),
+            hlsBase.replace("hls.", "other."), hlsBase.replace("/s/", "/file/"),
+        )) {
+            assertFailsWith<SourceException> { page.detail("""{"u":"$bad"}""") }
+            assertFalse(Asmr18Parser.validMediaUrl(bad + "index.m3u8"))
+        }
+        val mismatch = hlsBase.replace("RJ01784580", "RJ01784581")
+        assertFailsWith<SourceException> { page.detail("""{"u":"$mismatch"}""") }
+    }
+
     @Test fun variantLookupsSupportSignedPathsAndStillCheckTheCdn() {
-        val master = base + "master.m3u8"
         val manifest = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500\n"
-        assertEquals(base + "audio/main.m3u8", resolveAsmr18VariantPlaylistUrl(master, manifest + "audio/main.m3u8"))
-        assertNull(resolveAsmr18VariantPlaylistUrl(master, manifest + "https://example.org/audio.m3u8"))
+        for (directory in listOf(base, hlsBase)) {
+            val master = directory + "master.m3u8"
+            assertEquals(directory + "audio/main.m3u8", resolveAsmr18VariantPlaylistUrl(master, manifest + "audio/main.m3u8"))
+            assertNull(resolveAsmr18VariantPlaylistUrl(master, manifest + "https://example.org/audio.m3u8"))
+        }
     }
 
     private fun field(text: String): String =

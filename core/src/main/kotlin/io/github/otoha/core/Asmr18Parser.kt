@@ -19,7 +19,7 @@ object Asmr18Parser {
     private const val MAX_CHAPTER_START_MS = Long.MAX_VALUE / 1_000
     val categories = setOf("allages", "boys", "girls")
     private val workPath = Regex("^/(boys|girls|allages)/(rj(?:[0-9]{8}|[0-9]{6}))/$")
-    private val cdnHost = Regex("^cdn[0-9]+\\.cloudintech\\.net$")
+    private val numberedCdnHost = Regex("^cdn[0-9]+\\.cloudintech\\.net$")
     private val signedDirectory = Regex("^/s/[A-Za-z0-9_-]+/[0-9]+/(RJ(?:[0-9]{8}|[0-9]{6}))/")
     private val playlistFile = Regex("""[A-Za-z0-9_+().~-]+\.m3u8""")
     private val packed = Regex("\\}\\('(.*?)',(\\d+),(\\d+),'(.*?)'\\.split\\('\\|'\\),0,\\{\\}\\)\\)", RegexOption.DOT_MATCHES_ALL)
@@ -45,7 +45,8 @@ object Asmr18Parser {
 
     private fun trustedCdn(uri: URI): Boolean =
         uri.scheme == "https" && uri.rawUserInfo == null && uri.port == -1 &&
-            cdnHost.matches(uri.host.orEmpty())
+            (numberedCdnHost.matches(uri.host.orEmpty()) ||
+                (uri.host == "hls.asmr18.fans" && uri.rawPath.startsWith("/s/")))
 
     fun validMediaUrl(raw: String): Boolean = try {
         val uri = URI(raw)
