@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.otoha.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 38
-        versionName = "1.9.7"
+        versionCode = 39
+        versionName = "1.9.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures {
