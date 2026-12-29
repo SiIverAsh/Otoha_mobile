@@ -5,6 +5,7 @@ import io.github.otoha.core.BrowseFilters
 import io.github.otoha.core.FacetValue
 import io.github.otoha.core.SourceClient
 import io.github.otoha.core.SourceId
+import io.github.otoha.core.WorkSummary
 import java.io.IOException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -18,6 +19,12 @@ private const val RECOMMENDATION_PAGE_CACHE_SIZE = 12
 internal data class RecommendationBatch(
     val candidates: List<RecommendationCandidate>,
     val incomplete: Boolean,
+)
+
+/** Ranked matches for one detail page, including any partial results. */
+internal data class SimilarWorks(
+    val works: List<WorkSummary> = emptyList(),
+    val incomplete: Boolean = false,
 )
 
 /** Gets a bounded set of tagged works without downloading individual details. */

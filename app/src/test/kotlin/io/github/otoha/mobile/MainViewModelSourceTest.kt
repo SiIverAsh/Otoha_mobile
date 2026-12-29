@@ -23,6 +23,7 @@ import io.github.otoha.core.CatalogPage
 import io.github.otoha.core.ContentRating
 import io.github.otoha.core.FacetKind
 import io.github.otoha.core.FacetValue
+import io.github.otoha.core.LanguageEdition
 import io.github.otoha.core.PlaybackSnapshot
 import io.github.otoha.core.ReleaseOrder
 import io.github.otoha.core.SeriesMemberRetry
@@ -1068,6 +1069,103 @@ class MainViewModelSourceTest {
         assertThrows(CancellationException::class.java) {
             runBlocking { viewModel.loadWorkMetadata(one.work) }
         }
+    }
+
+    @Test
+    fun similarWorksRankByThisWorksTagsAndLimitAfterFilteringAndDeduplication() = runBlocking {
+        val rain = one.tag.copy(id = "rain", name = "雨", queryValue = "雨")
+        val seed = one.work.copy(facets = listOf(one.tag, rain))
+        val matches = (1..12).map { index ->
+            val id = (200000 + index).toString()
+            seed.copy(ref = WorkRef(one.source, id), workNumber = "RJ$id", title = id)
+        }
+        val weak = matches.last().copy(facets = listOf(one.tag))
+        val hidden = matches[10].copy(rating = ContentRating.UNKNOWN)
+        val copy = matches.first().copy(ref = WorkRef(one.source, "duplicate"))
+        one.taggedPages = mapOf(1 to listOf(seed, weak, hidden, copy) + matches.take(10))
+        viewModel.store.recordTagClick(one.tag.copy(id = "music", name = "音楽", queryValue = "音楽"))
+
+        val result = viewModel.loadSimilarWorks(seed)
+
+        assertFalse(result.incomplete)
+        assertEquals(listOf(copy) + matches.subList(1, 10), result.works)
+        assertEquals(setOf(one.tag, rain), one.filteredRequests.map { it.values.single() }.toSet())
+        assertTrue(eighteen.filteredRequests.isEmpty())
+        assertTrue(one.detailRequests.isEmpty())
+        assertTrue(viewModel.state.value.recommendations.isEmpty())
+    }
+
+    @Test
+    fun similarWorksUseArchiveTagsAndExcludeSiblingsBeforeRequestingAnotherPage() = runBlocking {
+        val sibling = eighteen.work.copy(ref = WorkRef(eighteen.source, "allages/rj234567"), workNumber = "RJ234567")
+        val edition = LanguageEdition(sibling.ref, label = "简体中文", workNumber = sibling.workNumber)
+        val seed = eighteen.work.copy(facets = listOf(eighteen.tag), languageEditions = listOf(edition))
+        val match = eighteen.work.copy(ref = WorkRef(eighteen.source, "allages/rj345678"), workNumber = "RJ345678")
+        eighteen.taggedPages = mapOf(1 to listOf(eighteen.work, sibling), 2 to listOf(match))
+
+        assertEquals(listOf(match), viewModel.loadSimilarWorks(seed).works)
+        assertEquals(listOf(match), viewModel.loadSimilarWorks(seed).works)
+        assertEquals(listOf(1, 2), eighteen.pagesRequested)
+        assertTrue(eighteen.detailRequests.isEmpty())
+    }
+
+    @Test
+    fun similarWorksSkipIncognitoAndMissingTagsAndKeepLocalMatchesWhileOffline() = runBlocking {
+        val seed = one.work.copy(facets = listOf(one.tag))
+        val local = seed.copy(ref = WorkRef(one.source, "234567"), workNumber = "RJ234567")
+        one.pageWorks = listOf(local)
+        one.failedFilteredPage = 1
+        assertTrue(viewModel.loadSimilarWorks(one.work).works.isEmpty())
+        viewModel.store.setIncognito(true)
+        assertTrue(viewModel.loadSimilarWorks(seed).works.isEmpty())
+        assertTrue(one.filteredRequests.isEmpty())
+
+        viewModel.store.setIncognito(false)
+        assertEquals(SimilarWorks(listOf(local), incomplete = true), viewModel.loadSimilarWorks(seed))
+        one.failedFilteredPage = null
+        one.taggedPages = mapOf(1 to listOf(seed))
+        assertEquals(SimilarWorks(listOf(local)), viewModel.loadSimilarWorks(seed))
+    }
+
+    @Test
+    fun openingASimilarWorkRestoresTheParentOnFailureOrBackDuringLoading() {
+        val application = RuntimeEnvironment.getApplication()
+        shadowOf(application).declareComponentUnbindable(ComponentName(application, PlaybackService::class.java))
+        viewModel.open(one.work)
+        val other = one.work.copy(ref = WorkRef(one.source, "234567"), workNumber = "RJ234567")
+        one.loadDetail = { throw IOException("offline") }
+        viewModel.openSimilarWork(other)
+        assertEquals(one.detail, viewModel.state.value.detail)
+        assertEquals("offline", viewModel.state.value.message)
+        assertFalse(viewModel.backToPreviousDetail())
+
+        val pending = CompletableDeferred<WorkDetail>()
+        one.loadDetail = { pending.await() }
+        viewModel.openSimilarWork(other)
+        assertTrue(viewModel.state.value.detailLoading)
+        assertTrue(viewModel.backToPreviousDetail())
+        pending.complete(one.detail.copy(summary = other))
+        assertEquals(one.detail, viewModel.state.value.detail)
+        assertFalse(viewModel.backToPreviousDetail())
+        assertEquals(listOf(one.work.ref, other.ref, other.ref), one.detailRequests)
+    }
+
+    @Test
+    fun returningFromASimilarWorkResumesTheInterruptedSeriesLookup() {
+        val series = FacetValue(one.source, FacetKind.SERIES, "SRI001", "夜航", "home")
+        val pending = CompletableDeferred<FacetValue>()
+        one.seriesFor = { pending.await() }
+        val other = eighteen.work.copy(ref = WorkRef(eighteen.source, "allages/rj234567"), workNumber = "RJ234567")
+        eighteen.loadDetail = { eighteen.detail.copy(summary = other) }
+
+        viewModel.open(one.work)
+        viewModel.openSimilarWork(other)
+        assertEquals(other, viewModel.state.value.detail?.summary)
+        assertTrue(viewModel.backToPreviousDetail())
+        pending.complete(series)
+
+        assertEquals(series, viewModel.state.value.detail?.summary?.series)
+        assertEquals(listOf(one.work.ref), one.detailRequests)
     }
 
     @Test

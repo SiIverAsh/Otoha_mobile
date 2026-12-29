@@ -30,8 +30,8 @@ private val CoverBounds = BoundsTransform { _, _ ->
     tween(durationMillis = COVER_DURATION_MS, easing = FastOutSlowInEasing)
 }
 
-/** Disambiguates the same cover in two sections of discovery. */
-internal enum class WorkCardOrigin { GRID, RECOMMENDATION }
+/** Separates covers that can coexist during a page transition. */
+internal enum class WorkCardOrigin { GRID, RECOMMENDATION, SIMILAR }
 
 private data class CoverKey(val workKey: String, val origin: WorkCardOrigin)
 private data class SelectedCover(val work: WorkSummary, val key: CoverKey)

@@ -54,6 +54,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val RECOMMENDATION_LIMIT = 15
+private const val SIMILAR_WORKS_LIMIT = 10
+private const val DETAIL_HISTORY_LIMIT = 10
 private const val RECOMMENDATION_REFERENCE_LIMIT = 200
 private const val MAX_KNOWN_WORKS = 600
 private const val SERIES_LOOKUP_CONCURRENCY = 3
@@ -231,6 +233,7 @@ class MainViewModel internal constructor(
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var detailRef: WorkRef? = null
+    private val detailHistory = ArrayDeque<WorkDetail>()
     private var restoreJob: Job? = null
     private var restoreSource: SourceId? = null
     private var asmrOneRevision = 0
@@ -264,6 +267,31 @@ class MainViewModel internal constructor(
         recommendationsVisible.value = visible
     }
 
+    /** Queries the current work's tags without using personal interests. */
+    internal suspend fun loadSimilarWorks(work: WorkSummary): SimilarWorks {
+        if (store.incognito.value || !visible(work)) return SimilarWorks()
+        val showRestricted = store.data.value.showRestricted
+        val references = recommendationReferences()
+        val (ranking, weights, queries) = withContext(computationDispatcher) {
+            val tags = (listOf(work) + references).flatMap { it.facets }.filter {
+                it.source == work.ref.source && it.kind == FacetKind.TAG && it.queryValue.isNotBlank()
+            }
+            val ranking = WorkRecommendations(tags, references, excludedWorks = listOf(work))
+            val weights = ranking.tagKeys(work).associateWith { 1.0 }
+            Triple(ranking, weights, ranking.queryTags(weights))
+        }
+        if (weights.isEmpty()) return SimilarWorks()
+        val remote = recommendationCatalog.load(ranking, queries, showRestricted = showRestricted)
+        return withContext(computationDispatcher) {
+            val visible = remote.candidates.filter { showRestricted || it.work.rating == ContentRating.GENERAL }
+            val candidates = references.map { RecommendationCandidate(it) } + visible
+            SimilarWorks(ranking.rank(weights, candidates).take(SIMILAR_WORKS_LIMIT), incomplete = remote.incomplete)
+        }
+    }
+
+    private fun recommendationReferences(): List<WorkSummary> =
+        knownWorks.values.toList().takeLast(RECOMMENDATION_REFERENCE_LIMIT).filter(::visible)
+
     private suspend fun refreshRecommendations(preferences: RecommendationPreferences) {
         val favorites = CatalogVisibility.from(preferences.favorites, preferences.showRestricted).visible
         if (favorites.isEmpty() && preferences.tagClicks.isEmpty()) {
@@ -291,7 +319,7 @@ class MainViewModel internal constructor(
         favorites: List<WorkSummary>,
     ): Boolean {
         val nowMs = System.currentTimeMillis()
-        val referenceWorks = knownWorks.values.toList().takeLast(RECOMMENDATION_REFERENCE_LIMIT).filter(::visible)
+        val referenceWorks = recommendationReferences()
         val localCandidates = referenceWorks.map { RecommendationCandidate(it) }
         val excluded = preferences.favorites + preferences.recent
         val localTags = ((favorites + referenceWorks).flatMap { it.facets } + preferences.tagClicks.map { it.tag })
@@ -963,6 +991,41 @@ class MainViewModel internal constructor(
         open(work.ref, knownWork = work)
     }
 
+    /** Keeps the parent detail available even if the next request fails. */
+    internal fun openSimilarWork(work: WorkSummary) {
+        val current = state.value.detail ?: return
+        if (store.incognito.value || !visible(work) || current.summary.ref.key == work.ref.key) return
+        if (detailHistory.size == DETAIL_HISTORY_LIMIT) detailHistory.removeFirst()
+        detailHistory.addLast(current)
+        loadDetail(work.ref, knownWork = work)
+    }
+
+    /** Returns to the previous work without fetching its tracks again. */
+    internal fun backToPreviousDetail(): Boolean {
+        if (detailHistory.isEmpty()) return false
+        detailJob?.cancel()
+        detailJob = viewModelScope.launch { restorePreviousDetail() }
+        return true
+    }
+
+    private suspend fun restorePreviousDetail(error: String? = null) {
+        val previous = detailHistory.removeLastOrNull()?.let { it.copy(summary = withKnownSeries(it.summary)) }
+        detailRef = previous?.summary?.ref
+        mutableState.value = state.value.copy(
+            detail = previous,
+            loadingDetailRef = null,
+            switchingEditionRef = null,
+            message = error,
+        )
+        // A quick tap may have interrupted the parent's metadata lookup.
+        if (previous != null) discoverDetailMetadata(sourceFor(previous.summary.ref.source), previous.summary)
+    }
+
+    private suspend fun discoverDetailMetadata(client: SourceClient, work: WorkSummary) {
+        if (work.ref.source == SourceId.ASMR_ONE) discoverSeries(client, work)
+        if (work.languageEditions.isEmpty()) discoverLanguageEditions(client, work)
+    }
+
     /** Switches to another language edition of the currently opened work in place. */
     fun selectEdition(edition: LanguageEdition) {
         val currentDetail = state.value.detail ?: return
@@ -980,6 +1043,7 @@ class MainViewModel internal constructor(
         if (detailRef?.key == ref.key &&
             (state.value.detailLoading || (state.value.detail != null && state.value.switchingEditionRef == null))
         ) return
+        detailHistory.clear()
         loadDetail(ref, knownWork = knownWork, previousEdition = null)
     }
 
@@ -1032,8 +1096,7 @@ class MainViewModel internal constructor(
                         mutableState.value = state.value.copy(switchingEditionRef = null)
                         message("此语言版本的分级信息不在当前显示范围内")
                     } else {
-                        mutableState.value = state.value.copy(loadingDetailRef = null, switchingEditionRef = null)
-                        message("此作品的分级信息不在当前显示范围内")
+                        restorePreviousDetail("此作品的分级信息不在当前显示范围内")
                     }
                     return@launch
                 }
@@ -1042,8 +1105,7 @@ class MainViewModel internal constructor(
                     loadingDetailRef = null,
                     switchingEditionRef = null,
                 )
-                if (ref.source == SourceId.ASMR_ONE) discoverSeries(client, result.summary)
-                if (result.summary.languageEditions.isEmpty()) discoverLanguageEditions(client, result.summary)
+                discoverDetailMetadata(client, result.summary)
             } catch (cancel: CancellationException) { throw cancel
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
@@ -1055,11 +1117,8 @@ class MainViewModel internal constructor(
                             message = error.message ?: "语言版本加载失败，请重试",
                         )
                     } else {
-                        mutableState.value = state.value.copy(
-                            loadingDetailRef = null,
-                            switchingEditionRef = null,
-                            message = error.message ?: "作品加载失败，请重试",
-                        )
+                        val reason = error.message ?: "作品加载失败，请重试"
+                        if (state.value.detailLoading) restorePreviousDetail(reason) else message(reason)
                     }
                 }
             }
@@ -1122,6 +1181,7 @@ class MainViewModel internal constructor(
     fun closeDetail() {
         detailJob?.cancel()
         detailRef = null
+        detailHistory.clear()
         mutableState.value = state.value.copy(detail = null, loadingDetailRef = null, switchingEditionRef = null)
     }
     fun play(detail: WorkDetail, track: AudioTrack, positionMs: Long = 0L, speed: Float = 1f) {
@@ -1136,6 +1196,7 @@ class MainViewModel internal constructor(
     fun setRestricted(enabled: Boolean) {
         store.setRestricted(enabled)
         if (!enabled) {
+            detailHistory.removeAll { !visible(it.summary) }
             if (state.value.detail?.summary?.let { !visible(it) } == true) closeDetail()
             if (player.state.value.work?.let { !visible(it) } == true) player.clear()
             if (state.value.category != "allages") switchCatalog(CatalogSelection(state.value.source, "allages", state.value.filters))
@@ -1186,6 +1247,7 @@ class MainViewModel internal constructor(
             asmrOneRevision++
             catalogs.invalidate { it.source == SourceId.ASMR_ONE }
             recommendationCatalog.invalidate(SourceId.ASMR_ONE)
+            detailHistory.removeAll { it.summary.ref.source == SourceId.ASMR_ONE }
             searchPages.invalidate { it.source == SourceId.ASMR_ONE }
             FacetKind.entries.forEach { facetCache.remove(SourceId.ASMR_ONE to it) }
             if (state.value.facetPicker?.source == SourceId.ASMR_ONE) closeFacetPicker()

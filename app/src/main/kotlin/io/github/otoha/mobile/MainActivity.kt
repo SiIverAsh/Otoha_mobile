@@ -354,8 +354,10 @@ private fun OtohaAppContent(vm: MainViewModel) {
     val inListeningStats = tab == 2 && !inDetail && !searchOpen && (weeklyListeningOpen || selectedListeningDay != null)
     val navigateBack: () -> Unit = {
         if (inDetail) {
-            closingDetail = detail
-            vm.closeDetail()
+            if (!vm.backToPreviousDetail()) {
+                closingDetail = detail
+                vm.closeDetail()
+            }
         } else if (!isDetailDismissing) {
             if (searchOpen) searchOpen = false
             else if (inPlaylistDetail) selectedPlaylistId = null
@@ -753,6 +755,7 @@ private fun OtohaAppContent(vm: MainViewModel) {
                 onDismissed = { closingDetail = null },
                 list = listContent,
             ) { selectedWork ->
+                val detailStates = rememberSaveableStateHolder()
                 val loadingRef = state.loadingDetailRef
                 if (loadingRef != null) {
                     Column(Modifier.fillMaxSize().padding(20.dp)) {
@@ -764,7 +767,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
                         Loading("正在读取作品与曲目…")
                     }
                 } else if (displayedDetail != null) {
-                    Box(Modifier.fillMaxSize().otohaBackdrop()) {
+                    val detailKey = "${displayedDetail.summary.ref.key}:${personal.showRestricted}"
+                    detailStates.SaveableStateProvider(detailKey) {
                         DetailScreen(
                             displayedDetail,
                             favorite = displayedDetail.summary.ref.key in favoriteKeys,
@@ -783,6 +787,8 @@ private fun OtohaAppContent(vm: MainViewModel) {
                             switchingEditionKey = state.switchingEditionRef?.key,
                             onSelectEdition = vm::selectEdition,
                             translatedNames = translation?.displayNames.orEmpty(),
+                            loadSimilarWorks = if (incognito) null else vm::loadSimilarWorks,
+                            onOpenSimilarWork = vm::openSimilarWork,
                             followCredits = {
                                 FollowCreditsButton(displayedDetail.summary.facets, followedFacetKeys, vm::setFollowed)
                             },
@@ -1026,7 +1032,7 @@ internal fun CatalogScreen(
         }
         if (recommendations.isNotEmpty()) {
             item(key = "recommendations", span = { GridItemSpan(maxLineSpan) }) {
-                RecommendationStrip(recommendations, onOpen)
+                RecommendationStrip(recommendations, onOpen = onOpen)
             }
         }
         item(key = "catalog-work-list", span = { GridItemSpan(maxLineSpan) }) {
@@ -1050,9 +1056,14 @@ internal fun CatalogScreen(
     }
 }
 
-/** Shows personalized recommendations with the provider identified on each card. */
+/** Shows a horizontal row of recommendations with source labels. */
 @Composable
-internal fun RecommendationStrip(works: List<WorkSummary>, onOpen: (WorkSummary) -> Unit) {
+internal fun RecommendationStrip(
+    works: List<WorkSummary>,
+    title: String = "猜你喜欢",
+    origin: WorkCardOrigin = WorkCardOrigin.RECOMMENDATION,
+    onOpen: (WorkSummary) -> Unit,
+) {
     val typography = MaterialTheme.typography
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
@@ -1082,7 +1093,7 @@ internal fun RecommendationStrip(works: List<WorkSummary>, onOpen: (WorkSummary)
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "猜你喜欢",
+            title,
             modifier = Modifier.semantics { heading() },
             style = MaterialTheme.typography.titleMedium,
         )
@@ -1092,7 +1103,7 @@ internal fun RecommendationStrip(works: List<WorkSummary>, onOpen: (WorkSummary)
                     work = work,
                     modifier = Modifier.size(width = RecommendationCardWidth, height = cardHeight),
                     showSource = true,
-                    origin = WorkCardOrigin.RECOMMENDATION,
+                    origin = origin,
                 ) { onOpen(work) }
             }
         }
@@ -1526,12 +1537,18 @@ internal fun DetailScreen(
     savedProgress: WorkProgress? = null,
     onResumeProgress: ((WorkProgress) -> Unit)? = null,
     translatedNames: Map<String, String> = emptyMap(),
+    loadSimilarWorks: (suspend (WorkSummary) -> SimilarWorks)? = null,
+    onOpenSimilarWork: (WorkSummary) -> Unit = {},
     fetchIntroduction: suspend (WorkSummary) -> List<IntroductionBlock> =
         LocalContext.current.otohaApplication.http::getWorkIntroduction,
 ) {
     fun displayName(original: String): String = translatedNames[original] ?: original
 
     val work = detail.summary
+    // Keep a completed request when the last row scrolls off screen.
+    val similar = remember(work.ref.key, work.originalWorkNumber, work.languageEditions, loadSimilarWorks) {
+        mutableStateOf<SimilarWorks?>(null)
+    }
     val number = AsmrOneParser.canonicalWorkNumber(work.workNumber)
     var expanded by rememberSaveable(work.ref.key, number) { mutableStateOf(false) }
     var introduction by remember(work.ref.key, number) {
@@ -1554,7 +1571,11 @@ internal fun DetailScreen(
                 ?.let { track -> track to progress }
         }
     }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().otohaBackdrop(),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
         item {
             WorkCoverHeader(detail.summary) {
                 val workNumber = detail.summary.workNumber
@@ -1715,6 +1736,36 @@ internal fun DetailScreen(
             }
         }
         if (detail.tracks.isEmpty()) item { EmptyState("此作品暂无可播放的音轨") }
+        val hasTags = work.tags.isNotEmpty() || work.facets.any { it.kind == FacetKind.TAG }
+        if (loadSimilarWorks != null && hasTags) {
+            item(key = "similar:${work.ref.key}") {
+                val result = similar.value
+                if (result == null) {
+                    LaunchedEffect(similar) { similar.value = loadSimilarWorks(work) }
+                    Text("正在查找相似作品…", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    SimilarWorksSection(result, onOpenSimilarWork, onRetry = { similar.value = null })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SimilarWorksSection(result: SimilarWorks, onOpen: (WorkSummary) -> Unit, onRetry: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (result.works.isNotEmpty()) {
+            RecommendationStrip(
+                works = result.works,
+                title = "相似作品",
+                origin = WorkCardOrigin.SIMILAR,
+                onOpen = onOpen,
+            )
+        }
+        if (result.incomplete) {
+            val message = if (result.works.isEmpty()) "相似作品加载失败" else "部分相似作品加载失败"
+            ErrorCard(message, onRetry)
+        }
     }
 }
 

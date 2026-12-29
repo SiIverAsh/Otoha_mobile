@@ -41,8 +41,17 @@ internal class WorkRecommendations(
             listOf(normalizeTag(tag.name) to key, normalizeTag(tag.queryValue) to key)
         }.groupBy({ it.first }, { it.second }).mapValues { (_, keys) -> keys.distinct().singleOrNull() }
     }
-    private val excluded = excludedWorks.flatMapTo(mutableSetOf()) {
-        listOfNotNull(it.ref.key, workIdentity(it), editionNumber(it))
+    private val excluded = buildSet {
+        for (work in excludedWorks) {
+            add(work.ref.key)
+            add(workIdentity(work))
+            editionNumber(work.workNumber)?.let(::add)
+            // Archive cards may only identify a translated edition.
+            for (edition in work.languageEditions) {
+                add(edition.ref.key)
+                editionNumber(edition.workNumber)?.let(::add)
+            }
+        }
     }
     private val referenceIdf = inverseDocumentFrequency(
         groupByOriginal(referenceWorks) { it }.map { copies -> copies.flatMapTo(mutableSetOf(), ::tagKeys) },
@@ -56,7 +65,7 @@ internal class WorkRecommendations(
 
     /** Checks both the listed edition and the linked original. */
     fun isExcluded(work: WorkSummary): Boolean =
-        work.ref.key in excluded || workIdentity(work) in excluded || editionNumber(work) in excluded
+        work.ref.key in excluded || workIdentity(work) in excluded || editionNumber(work.workNumber) in excluded
 
     /** Chooses distinctive interests within each source's limit. */
     fun queryTags(interests: Map<String, Double>): List<FacetValue> {
@@ -174,8 +183,8 @@ internal class WorkRecommendations(
     private fun workIdentity(work: WorkSummary): String =
         work.canonicalWorkNumber.takeIf { it.startsWith("RJ") } ?: work.ref.key
 
-    private fun editionNumber(work: WorkSummary): String? =
-        AsmrOneParser.canonicalWorkNumber(work.workNumber).takeIf { it.startsWith("RJ") }
+    private fun editionNumber(number: String): String? =
+        AsmrOneParser.canonicalWorkNumber(number).takeIf { it.startsWith("RJ") }
 
     // Only one source may know the original RJ for an edition.
     private fun <T> groupByOriginal(items: List<T>, workOf: (T) -> WorkSummary): Collection<List<T>> {
@@ -185,7 +194,7 @@ internal class WorkRecommendations(
             val identity = workIdentity(work)
             if (identity == work.ref.key) continue
             identities[work.ref.key] = identity
-            val edition = editionNumber(work)
+            val edition = editionNumber(work.workNumber)
             if (edition != null && edition != identity) identities[edition] = identity
         }
         return items.groupBy { item ->
